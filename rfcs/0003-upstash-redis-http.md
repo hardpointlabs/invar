@@ -1,6 +1,6 @@
 # Upstash-compatible Redis-over-HTTP listener
 
-Status: Draft
+Status: Implemented
 
 Authors:
 
