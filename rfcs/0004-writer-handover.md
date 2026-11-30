@@ -1,6 +1,6 @@
 # Writer handover for rolling updates
 
-Status: Draft
+Status: Implemented
 
 Authors:
 
