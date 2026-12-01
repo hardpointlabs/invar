@@ -2,6 +2,8 @@
 
 Status: Implemented
 
+Updated by: [RFC 0005](0005-read-replicas.md), which lets followers serve reads and report ready.
+
 Authors:
 
 * Chris Mowforth
