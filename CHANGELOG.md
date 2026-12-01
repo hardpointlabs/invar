@@ -1,4 +1,28 @@
 
+# [1.1.7](https://github.com/hardpointlabs/invar/compare/v1.1.6...v1.1.7) (2026-12-01)
+
+### Bug Fixes
+
+* **redis:** Close the WATCH/EXEC double-commit race ([1f75dbc](https://github.com/hardpointlabs/invar/commit/1f75dbc6b1dd5c526088e4c53b4dd5cae86792da))
+* **redis:** Invalidate WATCH on writes made by Lua scripts ([f7967c7](https://github.com/hardpointlabs/invar/commit/f7967c730601dd0755b3caa2d26bec5511168000))
+* **redis:** Keep WATCH after a conflicting plain command ([741bb1d](https://github.com/hardpointlabs/invar/commit/741bb1d69e5eac35c1ef11794755e6e1e6b1c4c0))
+
+
+### Features
+
+* **kv:** Add durable acknowledgements and a promotable SlateDB follower ([9c30f58](https://github.com/hardpointlabs/invar/commit/9c30f585c82e6f97df66ee09931dd1de8c760fb2))
+* Handle SIGTERM, follower mode and promotion ([d072377](https://github.com/hardpointlabs/invar/commit/d0723771f20a76f422debe4af5582b1d5ad4769b))
+
+
+### Rfc
+
+* **handover:** Add RFC 0004 for writer handover during rolling updates ([d026153](https://github.com/hardpointlabs/invar/commit/d0261539a29e11f8146dffcd9d248e97818b0d41))
+* **handover:** Make RFC 0004 forward-compatible with read replicas ([a8900f9](https://github.com/hardpointlabs/invar/commit/a8900f99a12d193b642e1f9c5ef5b865735ef70a))
+* **handover:** Acknowledge writes durably during handover and shutdown ([3a10dd6](https://github.com/hardpointlabs/invar/commit/3a10dd6c331a768f3da4d9daa8038a15fbd7fff1))
+* **handover:** Simplify RFC 0004 to follower promotion after shutdown ([10090ec](https://github.com/hardpointlabs/invar/commit/10090ec857c04a081b33901d2f07ef376483294c))
+* **handover:** Resolve RFC 0004 open questions ([1799a86](https://github.com/hardpointlabs/invar/commit/1799a862904eafa1af160e78066d8ae2237c5a59))
+
+
 # [1.1.6](https://github.com/hardpointlabs/invar/compare/v1.1.5...v1.1.6) (2026-11-27)
 
 ### Bug Fixes
