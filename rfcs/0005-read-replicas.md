@@ -18,8 +18,8 @@ the exception: they are told to reconnect. The result is that one process can se
 become the writer with a pause, not an outage, for the clients already connected to it.
 
 Replicas need a consistent view of the store for any command that reads more than one physical key, which is most
-commands. SlateDB 0.18 does not offer that to readers, so this RFC depends on a change to SlateDB (see *Consistent
-reads*).
+commands. SlateDB 0.18 does not offer that to readers. An open upstream pull request adds it, and until a release
+includes it, Invar builds against a fork of SlateDB with that change applied (see *Consistent reads*).
 
 This RFC changes some rules set by RFC 0004; see *Changes to RFC 0004*.
 
@@ -136,12 +136,43 @@ data that never existed together, or follow a list link to a node that has since
 A `DbReader` refreshes its view in the background, and in SlateDB 0.18.1 it offers only `get` and `scan`: there is no
 snapshot, and `ReadOptions` cannot pin a read to a sequence number. A replica's reads would therefore not be
 consistent. This RFC requires a consistent snapshot on `DbReader`, with the same guarantee `Db::snapshot` gives a
-writer: every read through it sees the store as of one point, regardless of refreshes that happen meanwhile.
+writer: every read through it sees the store as of one point, regardless of refreshes that happen meanwhile. Replicas
+must not serve reads without it.
 
-The proposed route is to add `DbReader::snapshot()` to SlateDB. Its read path appears to limit reads to a maximum
-sequence number already, so a snapshot could keep a reference to the reader state current when it was taken and read
-at that state's sequence number. Until it is released upstream, Invar can depend on a patched SlateDB. Replicas must not
-serve reads without it.
+### `DbReader::snapshot`
+
+An open SlateDB pull request, [slatedb#2162](https://github.com/slatedb/slatedb/pull/2162), adds exactly this:
+
+* `DbReader::snapshot()` returns an `Arc<DbReaderSnapshot>`, which implements `DbReadOps` (`get`, `scan` and their
+  variants).
+* A snapshot holds the reader's state as it was when taken (manifest and replayed WAL), so reads through it are
+  unaffected by later polls and refreshes.
+* In `ManagedCheckpoint` mode, the reader keeps the checkpoint a live snapshot reads from until the snapshot is
+  dropped, so the writer's garbage collector cannot delete objects the snapshot still needs.
+
+Invar uses only that public API: one reader snapshot per transaction, taken in `begin` and dropped when the
+transaction ends. A command's snapshot lives for the length of the command, so the checkpoints it keeps alive are
+short-lived.
+
+### Vendoring until it is released
+
+The pull request has no release date. Until a SlateDB release includes it, Invar builds against a fork:
+
+* **Branch:** SlateDB's `v0.18.1` tag with the pull request's two commits applied. They apply to the tag without
+  conflicts, and SlateDB's reader tests (including the pull request's seven snapshot tests) pass on the result.
+* **Dependency:** a `[patch.crates-io]` section in the workspace `Cargo.toml`, pinned to a commit of the fork, covering
+  every SlateDB crate Invar resolves (`slatedb`, `slatedb-common`, `slatedb-txn-obj`). They must all come from the same
+  tree: Invar passes `slatedb-common` types to `slatedb`, so mixing a patched `slatedb` with the published
+  `slatedb-common` would not compile. Invar is not published to crates.io, so a patch section is allowed.
+* **Upgrades:** moving to a newer SlateDB release while the pull request is still open means re-applying its commits
+  to the new tag.
+* **Exit:** once a release includes `DbReader::snapshot`, the patch section is removed and the dependency points at
+  that release. If the API changes before merging, only the reader store's `begin` is affected, because nothing else
+  in Invar uses it.
+
+The pull request duplicates some of the existing snapshot manager's logic in its new reader snapshot manager. That
+is a matter for its review upstream; the fork carries it unchanged so that Invar's dependency matches what upstream
+merges as closely as possible.
 
 ## Store indirection
 
@@ -205,7 +236,8 @@ follower being not ready, so that it received no traffic, has to route writes wi
 
 # Drawbacks
 
-* **Depends on a change to SlateDB.** Replicas cannot ship without consistent reader snapshots.
+* **Depends on a change to SlateDB.** Until a release includes `DbReader::snapshot`, Invar builds against a fork,
+  which has to be kept in step with any SlateDB upgrade.
 * **Stale reads.** Replica reads lag the writer by up to a flush interval plus a poll interval, and a client cannot
   read its own writes from a replica.
 * **Routing gets harder.** Deployments have to separate writes from reads; a single readiness-routed endpoint is no
