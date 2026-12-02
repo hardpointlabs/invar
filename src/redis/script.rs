@@ -1851,6 +1851,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn string_method_call_resolves_through_string_library() {
+        // `s:sub(n)` is `string.sub(s, n)` in Lua; Inngest's queue scripts rely on it.
+        let reply = exec(eval_op("local s = 'abc:-'; return s:sub(-2)", &[], &[])).await;
+        assert_eq!(expect_bulk(&reply).as_deref(), Some(b":-".as_slice()));
+
+        let reply = exec(eval_op("return ('abc'):len()", &[], &[])).await;
+        assert_eq!(expect_integer(&reply), 3);
+    }
+
+    #[tokio::test]
+    async fn string_method_call_survives_overwriting_string_global() {
+        // Method lookup must not depend on the `string` global, which scripts can reassign.
+        let reply = exec(eval_op(
+            "string = nil; return ('abc'):upper()",
+            &[],
+            &[],
+        ))
+        .await;
+        assert_eq!(expect_bulk(&reply).as_deref(), Some(b"ABC".as_slice()));
+    }
+
+    #[tokio::test]
+    async fn ends_with_helper_from_queue_scripts_runs() {
+        // The exact shape of the helper that made Inngest's enqueue script fail at boot.
+        let script = r#"
+            local function ends_with(str, ending)
+               return ending == "" or str:sub(-#ending) == ending
+            end
+            local function exists_without_ending(str, ending)
+               return str ~= "" and str ~= nil and ends_with(str, ending) == false
+            end
+            if exists_without_ending(KEYS[1], ":-") then return 1 end
+            return 0
+        "#;
+        let reply = exec(eval_op(script, &["{queue}:normalize:-"], &[])).await;
+        assert_eq!(expect_integer(&reply), 0);
+        let reply = exec(eval_op(script, &["{queue}:normalize"], &[])).await;
+        assert_eq!(expect_integer(&reply), 1);
+    }
+
+    #[tokio::test]
     async fn runtime_error_replies_with_message() {
         let reply = exec(eval_op("error('boom')", &[], &[])).await;
         expect_error_contains(&reply, "Error running script (new script): boom");

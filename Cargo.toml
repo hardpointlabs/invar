@@ -19,3 +19,8 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"]}
 
 [lints.rust]
 linker_messages = "allow"
+
+[patch.crates-io]
+# Vendored so Lua string method calls (`s:sub(...)`) resolve through the string
+# library; upstream piccolo 0.3.3 only indexes tables and userdata. See vendor/piccolo.
+piccolo = { path = "vendor/piccolo" }

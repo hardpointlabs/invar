@@ -2731,6 +2731,14 @@
     "description": "A script returning a string gets a bulk string reply"
   },
   {
+    "name": "EVAL string method call",
+    "command": ["EVAL", "local s = 'abc:-'; return s:sub(-2)", "0"],
+    "expected": ":-",
+    "type": "bulk_string",
+    "version": "7.2.0",
+    "description": "Method-call syntax on a string resolves through the string library, as in Lua"
+  },
+  {
     "name": "EVAL returns nil",
     "command": ["EVAL", "return nil", "0"],
     "expected": null,
