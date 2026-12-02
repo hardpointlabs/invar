@@ -1,5 +1,5 @@
 // Vendored from piccolo 0.3.3 (MIT/CC0) with a string-method lookup patch; see
-// meta_ops::index. The two lints below are upstream style warnings that cargo
+// meta_ops::index. The lints allowed below are upstream warnings that cargo
 // hides for registry dependencies but which `build.warnings = "deny"` surfaces
 // for path dependencies.
 #![allow(irrefutable_let_patterns, mismatched_lifetime_syntaxes)]

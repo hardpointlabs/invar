@@ -1,4 +1,4 @@
-use std::{cell::RefCell, f64, rc::Rc};
+use std::{cell::RefCell, rc::Rc};
 
 use gc_arena::Mutation;
 use rand::{rngs::SmallRng, Rng, SeedableRng};
@@ -96,7 +96,7 @@ pub fn load_math<'gc>(ctx: Context<'gc>) {
     math.set(
         ctx,
         "exp",
-        callback("exp", &ctx, |_, v: f64| Some(f64::consts::E.powf(v))),
+        callback("exp", &ctx, |_, v: f64| Some(std::f64::consts::E.powf(v))),
     )
     .unwrap();
 
@@ -182,7 +182,7 @@ pub fn load_math<'gc>(ctx: Context<'gc>) {
     )
     .unwrap();
 
-    math.set(ctx, "pi", Value::Number(f64::consts::PI)).unwrap();
+    math.set(ctx, "pi", Value::Number(std::f64::consts::PI)).unwrap();
 
     math.set(
         ctx,

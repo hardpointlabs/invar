@@ -1,5 +1,5 @@
 use std::{
-    char, fmt, i32, i64,
+    char, fmt,
     io::{self, Read},
     str,
 };
