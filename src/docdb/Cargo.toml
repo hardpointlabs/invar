@@ -1,0 +1,20 @@
+[package]
+name = "docdb"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+bson = "3.1"
+bytes = "1"
+futures = "0.3"
+rand = "0.10.2"
+thiserror = "2.0.20"
+tokio = { version = "1", features = ["net", "io-util", "rt", "sync", "time", "macros"] }
+tokio-util = { version = "0.7", features = ["codec"] }
+tracing = "0.1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }

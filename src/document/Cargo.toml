@@ -1,0 +1,13 @@
+[package]
+name = "document"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+bson = "3.1"
+bytes = "1"
+kv = { path = "../kv" }
+thiserror = "2.0.20"

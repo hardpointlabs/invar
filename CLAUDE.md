@@ -32,6 +32,8 @@ scripting.
 - `./src`: implementation source
 - `./src/kv`: vendor-neutral abstraction over LSM-tree-based key-value stores. Gives a single interface to build upon with common minimum consistency and isolation guarantees
 - `./src/redis` package: main implementation code for the Redis listener. This includes RESP protocol parsing and the command implementations themselves
+- `./src/document`: protocol-neutral embedded document storage engine (BSON documents, collections, indexes) over `kv`, per the document storage crate RFC
+- `./src/docdb`: MongoDB wire protocol listener (framing, command dispatch, ObjectIds). A clean-room implementation built only from the specs in `./mongo/papertrail/research`: do not consult MongoDB's own documentation or any non-Apache-licensed code when working on it
 - `test`: a test suite where Deno boots a test script containing a Redis client, and runs through a set of Redis commands with known expected responses, and evaluates the correctness of what comes back to the client
 
 ## Development
@@ -40,7 +42,7 @@ This is a normal Rust project. To build:
 
 `cargo build`
 
-To run, the storage backend is a mandatory subcommand. For example, invoke the resulting executable as `./target/debug/invar --backend fjall --redis` to spin up a daemon with Fjall listening on `:6379`. `--redis` is the only supported protocol flag at this time.
+To run, the storage backend is a mandatory subcommand. For example, invoke the resulting executable as `./target/debug/invar --backend fjall` to spin up a daemon with Fjall and the Redis listener on `:6379`. Pass `--docdb-addr <host:port>` to serve the MongoDB wire protocol instead: a process serves either Redis (with its optional HTTP listener) or docdb, never both, so `--docdb-addr` can't be combined with `--redis-addr` or `--http-addr`.
 
 ## Branching strategy
 
