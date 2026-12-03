@@ -451,7 +451,7 @@ pub struct IndexDefinition {
     pub name: String,
     pub kind: String,                 // "ordered" is built in
     pub fields: Vec<IndexField>,      // { path: DocumentPath, direction: Asc|Desc }
-    pub options: IndexOptions,        // unique, sparse, partial_filter: Option<Predicate>, comparator name
+    pub options: IndexOptions,        // unique, sparse, missing_as_null, partial_filter: Option<Predicate>, comparator name
     pub multikey: Vec<bool>,          // per field; monotonic, set when an array is first indexed
     pub state: IndexState,            // Building | Ready | Dropping
     pub format: u16,                  // entry encoding version
@@ -478,9 +478,13 @@ Only `ordered` ships in this RFC.
 For each indexed field: resolve the path (with `Implicit` array traversal), encode each distinct resolved
 value, de-duplicated per document (one entry per distinct value per document).
 
-* **Missing vs null.** A missing field encodes as `missing`, an explicit null as `null`. A **sparse** index
-  skips documents where *all* indexed fields are missing. A **partial** index skips documents that do not
-  satisfy `partial_filter`.
+* **Missing vs null.** A missing field encodes as `missing`, an explicit null as `null`, unless the index
+  sets `missing_as_null`, in which case a missing field encodes as `null` too. The option is per index and
+  is fixed at creation. A host whose predicates treat missing as null (`null_matches_missing`) sets it, so
+  its index keys follow its filters: docdb always sets it, and the Redis host leaves it off. A **sparse**
+  index skips documents where *all* indexed fields are missing, judged before any folding to `null`, so a
+  document with an explicit null is still indexed. A **partial** index skips documents that do not satisfy
+  `partial_filter`.
 * **Multikey.** An array at an indexed path contributes one value per element (an empty array contributes
   one `[]` entry so that a non-sparse index covers every document). The first time an array is indexed for
   a field, `multikey[field]` is set in the definition, in the same transaction.
@@ -561,8 +565,10 @@ races the stale owner `O` being updated or deleted: both transactions write `ent
 Equality is byte equality of the encoded key. So which values collide is decided by the comparator's
 encoding: an `Int32` 1, an `Int64` 1 and a `Double` 1.0 collide (numbers are encoded by value, as docdb's `_id` keys are),
 strings compare by bytes (no collation), and `null` is an ordinary value: two documents with `a: null`
-conflict, just as two with `a: 1` do. Whether a missing field is the same key as `null` is open (see
-Unresolved Questions); as written, they are different keys. With a multikey field, every distinct element is its own entry, so two documents conflict if
+conflict, just as two with `a: 1` do. With `missing_as_null` (see [Extraction](#extraction)) a missing field
+is the same key as `null`, so at most one document has a null or missing `a`, unless the index is sparse or
+partial and leaves it out. The rule applies per field of a compound index: `{a: 1}` and `{a: 1, b: null}`
+conflict on a unique `(a, b)` index. Without the option, missing and `null` are two different keys. With a multikey field, every distinct element is its own entry, so two documents conflict if
 they share any element. One document may repeat an element, because extraction de-duplicates per document.
 A sparse or partial unique index constrains only the documents it holds entries for.
 
@@ -817,17 +823,6 @@ as `SET` works). If that is not acceptable, use RFC 0001's two-release pattern (
 > and the numeric-field-name-as-index rule, plus type ordering in `NaturalOrder` and `null_matches_missing`)
 > are placeholders chosen from first principles. When the second `PathLanguage`/comparator is built I will
 > need the exact rules supplied rather than inferred.
-
-> **Open Question:** Missing fields in unique indexes. `null` is an indexed value like any other, so at
-> most one document has `a: null`. Not yet settled: is a document *without* `a` the same key as one with
-> `a: null`? Either
-> 1. *distinct keys* (as written): one document with `a: null` and one without `a` can coexist, but not two
->    of either; or
-> 2. *one key*: extraction encodes missing as `null`, so at most one document has a null or missing `a`. A
->    sparse or partial index can still leave missing-field documents out.
->
-> The two differ only in extraction, not in the entry format. For a compound index the rule applies per
-> field.
 
 > **Open Question:** Other unique semantics docdb must match: (a) whether a multikey unique index conflicts
 > on any shared element, as written; (b) the `DuplicateKey` reply beyond its numeric code (message wording,
