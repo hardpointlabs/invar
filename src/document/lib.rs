@@ -13,16 +13,19 @@
 //!
 //! * the value model ([`Value`], [`Document`], [`DocumentId`]);
 //! * the physical key layout ([`keyspace::Keyspace`]);
-//! * the record codec ([`record`]): format marker, revision and BSON body.
+//! * the record codec ([`record`]): format marker, revision and BSON body;
+//! * collections ([`Collection`]): point reads, inserts, deletes and scans.
 //!
 //! Still to come, per the RFC's phasing: paths and resolution, mutations,
-//! collection CRUD, then indexes, predicates and cursors.
+//! then indexes, predicates and cursors.
 
+pub mod collection;
 pub mod error;
 pub mod keyspace;
 pub mod model;
 pub mod record;
 
+pub use collection::{Collection, Scan, ScanSpec, Stored};
 pub use error::Error;
 pub use keyspace::Keyspace;
 pub use model::{Document, DocumentId, Value};
