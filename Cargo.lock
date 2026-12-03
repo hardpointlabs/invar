@@ -2018,14 +2018,14 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 [[package]]
 name = "piccolo"
 version = "0.3.3"
-source = "git+https://github.com/hardpointlabs/piccolo.git?rev=9825d87b342bc6c1c75bf194852dcf66a725c218#9825d87b342bc6c1c75bf194852dcf66a725c218"
+source = "git+https://github.com/hardpointlabs/piccolo.git?rev=dedac234aad3a0ee2173f052cccfc5cfd2d0b642#dedac234aad3a0ee2173f052cccfc5cfd2d0b642"
 dependencies = [
  "ahash",
  "anyhow",
  "gc-arena",
  "hashbrown 0.17.1",
  "rand 0.8.7",
- "thiserror 1.0.69",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
