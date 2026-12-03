@@ -1,4 +1,18 @@
 
+# [1.1.8](https://github.com/hardpointlabs/invar/compare/v1.1.7...v1.1.8) (2026-12-03)
+
+### Bug Fixes
+
+* **redis:** Resolve method calls on strings in Lua scripts ([3471c5a](https://github.com/hardpointlabs/invar/commit/3471c5a5e64d886056cb00d2498f3440c9d620ab))
+* **deps:** Depend on the hardpointlabs/piccolo fork instead of a vendored copy ([5fd7269](https://github.com/hardpointlabs/invar/commit/5fd7269be376ebb8f65290e4bfad08eeb4936fee))
+* **redis:** Use piccolo's table and string.match in Lua scripts ([c36217c](https://github.com/hardpointlabs/invar/commit/c36217ccd347cbb892fb8ec028ecab87c383589a))
+
+
+### Features
+
+* **redis:** Add ZSCAN ([bce298b](https://github.com/hardpointlabs/invar/commit/bce298bcb5d1b0ea83827edb2f7a99c6dc5cbf11))
+
+
 # [1.1.7](https://github.com/hardpointlabs/invar/compare/v1.1.6...v1.1.7) (2026-12-01)
 
 ### Bug Fixes

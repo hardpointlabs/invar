@@ -99,11 +99,9 @@ unsafe impl Send for ScriptContext {}
 unsafe impl Sync for ScriptContext {}
 
 // SAFETY: ScriptContext contains no GC pointers, only raw pointers and Arcs.
-// We implement Collect with needs_trace() = false to satisfy piccolo's requirements.
-unsafe impl Collect for ScriptContext {
-    fn needs_trace() -> bool {
-        false
-    }
+// We implement Collect with NEEDS_TRACE = false to satisfy piccolo's requirements.
+unsafe impl<'gc> Collect<'gc> for ScriptContext {
+    const NEEDS_TRACE: bool = false;
 }
 
 /// Converts a piccolo `Value` to a `Bytes` for use as a Redis command argument.
@@ -129,7 +127,7 @@ fn reply_table<'gc>(ctx: Context<'gc>, key: &[u8], msg: &[u8]) -> Value<'gc> {
     let table = piccolo::Table::new(&ctx);
     let k = Value::from(ctx.intern(key));
     let v = Value::from(ctx.intern(msg));
-    table.set_value(&ctx, k, v).ok();
+    table.set_raw(&ctx, k, v).ok();
     Value::Table(table)
 }
 
@@ -151,7 +149,7 @@ fn resp_to_piccolo<'gc>(ctx: Context<'gc>, resp: RespValue) -> Value<'gc> {
                 for (i, item) in items.into_iter().enumerate() {
                     let key = Value::Integer(i as i64 + 1);
                     let value = resp_to_piccolo(ctx, item);
-                    table.set_value(&ctx, key, value).ok();
+                    table.set_raw(&ctx, key, value).ok();
                 }
                 Value::Table(table)
             }
@@ -172,372 +170,6 @@ fn resp_to_piccolo<'gc>(ctx: Context<'gc>, resp: RespValue) -> Value<'gc> {
             resp_to_piccolo(ctx, resp)
         }
     }
-}
-
-// ---------------------------------------------------------------------------
-// Lua `string.match` pattern engine.
-//
-// piccolo's core stdlib only ships `string.len/lower/reverse/sub/upper`, but
-// Redis scripts (notably BullMQ's job key destructuring, `string.match(jobKey,
-// ".*:(.*)")`) depend on `string.match`. Redis's Lua is Lua 5.1, so we
-// implement a Lua-5.1-style pattern matcher over bytes rather than leaning on a
-// regex crate: patterns use `.` (any), `%a %d %p %s %w ...` classes (uppercase
-// = complement), `[...]` sets, `%x` literal escapes, `^`/`$` anchors, the
-// `* + - ?` quantifiers, and `( )` captures.
-// ---------------------------------------------------------------------------
-
-/// A single character class from a Lua pattern.
-#[derive(Clone, Debug)]
-enum PatClass {
-    /// A literal byte (including `%x` escapes).
-    Literal(u8),
-    /// `.` — matches any byte.
-    Any,
-    /// A `%a`, `%d`, ... class (or its uppercase complement).
-    Percent(u8),
-    /// `[...]` / `[^...]` character set.
-    Set { negated: bool, items: Vec<SetItem> },
-}
-
-/// A character-set member: a single byte or an inclusive range.
-#[derive(Clone, Debug)]
-enum SetItem {
-    Byte(u8),
-    Range(u8, u8),
-    Percent(u8),
-}
-
-impl PatClass {
-    fn matches(&self, c: u8) -> bool {
-        match self {
-            PatClass::Literal(l) => *l == c,
-            PatClass::Any => true,
-            PatClass::Percent(p) => percent_matches(*p, c),
-            PatClass::Set { negated, items } => {
-                let m = items.iter().any(|it| it.matches(c));
-                if *negated {
-                    !m
-                } else {
-                    m
-                }
-            }
-        }
-    }
-}
-
-impl SetItem {
-    fn matches(&self, c: u8) -> bool {
-        match self {
-            SetItem::Byte(b) => *b == c,
-            SetItem::Range(lo, hi) => c >= *lo && c <= *hi,
-            SetItem::Percent(p) => percent_matches(*p, c),
-        }
-    }
-}
-
-/// `%x` classifier. Alphabetic codes match the class, uppercase codes match the
-/// complement, and any other `%x` pair is handled as a literal escape before
-/// this is ever called.
-fn percent_matches(code: u8, c: u8) -> bool {
-    let base = match code.to_ascii_lowercase() {
-        b'a' => c.is_ascii_alphabetic(),
-        b'c' => c.is_ascii_control(),
-        b'd' => c.is_ascii_digit(),
-        b'l' => c.is_ascii_lowercase(),
-        b'p' => c.is_ascii_punctuation(),
-        b's' => c.is_ascii_whitespace(),
-        b'u' => c.is_ascii_uppercase(),
-        b'w' => c.is_ascii_alphanumeric(),
-        b'x' => c.is_ascii_hexdigit(),
-        b'z' => c == 0,
-        _ => {
-            // Unknown class char — should not happen (escapes handled earlier).
-            return false;
-        }
-    };
-    if code.is_ascii_uppercase() {
-        !base
-    } else {
-        base
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-enum Quant {
-    // `*`
-    Star,
-    // `+`
-    Plus,
-    // `-` (non-greedy 0+)
-    Minus,
-    // `?`
-    Question,
-}
-
-#[derive(Clone, Debug)]
-enum PatNode {
-    Open(usize),
-    Close(usize),
-    Match(PatClass, Option<Quant>),
-}
-
-/// Parses a Lua pattern `pat` into a node list (with `^`/`$` anchors stripped
-/// into the returned flags). Returns `None` on malformed patterns.
-fn parse_pattern(mut pat: &[u8]) -> Option<(Vec<PatNode>, bool, bool, usize)> {
-    let mut nodes = Vec::new();
-    let mut captures: Vec<Option<(usize, usize)>> = Vec::new();
-    let mut capture_count = 0;
-
-    let mut i = 0;
-    let mut anchored_start = false;
-    let mut anchored_end = false;
-
-    if pat.first() == Some(&b'^') {
-        anchored_start = true;
-        i = 1;
-    }
-    if pat.last() == Some(&b'$') {
-        anchored_end = true;
-        // Strip the trailing `$`, but only if there's more than just `^`/`$`.
-    }
-
-    if anchored_end {
-        // Determine effective length excluding trailing `$`.
-        let mut end = pat.len();
-        if end > 0 && pat[end - 1] == b'$' {
-            end -= 1;
-        }
-        pat = &pat[..end];
-    }
-
-    while i < pat.len() {
-        let b = pat[i];
-        match b {
-            b'(' => {
-                capture_count += 1;
-                nodes.push(PatNode::Open(capture_count - 1));
-                captures.push(None);
-                i += 1;
-            }
-            b')' => {
-                if capture_count == 0 {
-                    return None;
-                }
-                nodes.push(PatNode::Close(capture_count - 1));
-                i += 1;
-            }
-            _ => {
-                let class = parse_class(pat, &mut i)?;
-                // Check for a trailing quantifier.
-                let quant = match pat.get(i) {
-                    Some(b'*') => {
-                        i += 1;
-                        Some(Quant::Star)
-                    }
-                    Some(b'+') => {
-                        i += 1;
-                        Some(Quant::Plus)
-                    }
-                    Some(b'-') => {
-                        i += 1;
-                        Some(Quant::Minus)
-                    }
-                    Some(b'?') => {
-                        i += 1;
-                        Some(Quant::Question)
-                    }
-                    _ => None,
-                };
-                nodes.push(PatNode::Match(class, quant));
-            }
-        }
-    }
-
-    Some((nodes, anchored_start, anchored_end, capture_count))
-}
-
-/// Parses a single character class starting at `i`, advancing `i` past it.
-fn parse_class(pat: &[u8], i: &mut usize) -> Option<PatClass> {
-    let b = *pat.get(*i)?;
-    match b {
-        b'.' => {
-            *i += 1;
-            Some(PatClass::Any)
-        }
-        b'%' => {
-            let esc = *pat.get(*i + 1)?;
-            *i += 2;
-            // `%` followed by an alphabetic char is a class; otherwise it
-            // escapes the literal char (`%.`, `%*`, `%/`, `%%`).
-            if esc.is_ascii_alphabetic() {
-                Some(PatClass::Percent(esc))
-            } else {
-                let lit = if esc == b'%' { b'%' } else { esc };
-                Some(PatClass::Literal(lit))
-            }
-        }
-        b'[' => parse_set(pat, i),
-        c => {
-            *i += 1;
-            Some(PatClass::Literal(c))
-        }
-    }
-}
-
-fn parse_set(pat: &[u8], i: &mut usize) -> Option<PatClass> {
-    // `[` at *i
-    let mut j = *i + 1;
-    let mut negated = false;
-    if pat.get(j) == Some(&b'^') {
-        negated = true;
-        j += 1;
-    }
-    let mut items = Vec::new();
-    let mut first = true;
-    loop {
-        let c = *pat.get(j)?;
-        if c == b']' && !first {
-            break;
-        }
-        first = false;
-        if c == b'%' {
-            let esc = *pat.get(j + 1)?;
-            if esc.is_ascii_alphabetic() {
-                items.push(SetItem::Percent(esc));
-            } else {
-                items.push(SetItem::Byte(if esc == b'%' { b'%' } else { esc }));
-            }
-            j += 2;
-            continue;
-        }
-        // A `c-d` range (not a trailing range open at `]`).
-        if pat.get(j + 1) == Some(&b'-')
-            && pat.get(j + 2).is_some()
-            && pat.get(j + 2) != Some(&b']')
-        {
-            let hi = *pat.get(j + 2)?;
-            items.push(SetItem::Range(c, hi));
-            j += 3;
-            continue;
-        }
-        items.push(SetItem::Byte(c));
-        j += 1;
-    }
-    *i = j + 1;
-    Some(PatClass::Set { negated, items })
-}
-
-/// Matches `nodes[pi..]` against `s[si..]`, filling in capture positions in
-/// `caps`. Returns the first `si` at which the remainder of the pattern is
-/// satisfied, or `None`.
-fn match_nodes(
-    s: &[u8],
-    nodes: &[PatNode],
-    pi: usize,
-    si: usize,
-    caps: &mut [Option<(usize, usize)>],
-) -> Option<usize> {
-    if pi == nodes.len() {
-        return Some(si);
-    }
-    match &nodes[pi] {
-        PatNode::Open(idx) => {
-            let saved = caps[*idx];
-            caps[*idx] = Some((si, 0));
-            let r = match_nodes(s, nodes, pi + 1, si, caps);
-            if r.is_none() {
-                caps[*idx] = saved;
-            }
-            r
-        }
-        PatNode::Close(idx) => {
-            let prev = caps[*idx];
-            if let Some((start, _)) = prev {
-                caps[*idx] = Some((start, si));
-            }
-            let r = match_nodes(s, nodes, pi + 1, si, caps);
-            if r.is_none() {
-                caps[*idx] = prev;
-            }
-            r
-        }
-        PatNode::Match(class, quant) => {
-            let next_pi = pi + 1;
-            match quant {
-                None => {
-                    if si < s.len() && class.matches(s[si]) {
-                        match_nodes(s, nodes, next_pi, si + 1, caps)
-                    } else {
-                        None
-                    }
-                }
-                Some(Quant::Question) => {
-                    if si < s.len() && class.matches(s[si]) {
-                        if let Some(r) = match_nodes(s, nodes, next_pi, si + 1, caps) {
-                            return Some(r);
-                        }
-                    }
-                    match_nodes(s, nodes, next_pi, si, caps)
-                }
-                Some(Quant::Star) | Some(Quant::Plus) | Some(Quant::Minus) => {
-                    // Compute the maximal run of matching chars.
-                    let mut run = 0;
-                    while si + run < s.len() && class.matches(s[si + run]) {
-                        run += 1;
-                    }
-                    let min = if matches!(quant, Some(Quant::Plus)) {
-                        1
-                    } else {
-                        0
-                    };
-                    if run < min {
-                        return None;
-                    }
-                    let order: Vec<usize> = match quant {
-                        Some(Quant::Minus) => (min..=run).collect(),
-                        _ => (min..=run).rev().collect(),
-                    };
-                    for k in order {
-                        if let Some(r) = match_nodes(s, nodes, next_pi, si + k, caps) {
-                            return Some(r);
-                        }
-                    }
-                    None
-                }
-            }
-        }
-    }
-}
-
-/// A successful `string.match` result: the whole-match span plus any captures.
-struct PatternMatch {
-    whole: (usize, usize),
-    captures: Vec<Option<(usize, usize)>>,
-}
-
-/// Runs `string.match` semantics: returns the whole match plus any captures.
-fn lua_pattern_match(s: &[u8], pat: &[u8]) -> Option<PatternMatch> {
-    let (nodes, anchored_start, anchored_end, capture_count) = parse_pattern(pat)?;
-    // A trailing `$` is an anchor; strip it from the node match by requiring
-    // the match to reach the end of the string.
-    let starts: Vec<usize> = if anchored_start {
-        vec![0]
-    } else {
-        (0..=s.len()).collect()
-    };
-    for start in starts {
-        let mut caps = vec![None; capture_count];
-        if let Some(end) = match_nodes(s, &nodes, 0, start, &mut caps) {
-            if anchored_end && end != s.len() {
-                continue;
-            }
-            return Some(PatternMatch {
-                whole: (start, end),
-                captures: caps,
-            });
-        }
-    }
-    None
 }
 
 /// Executes a Redis command from within a Lua script, sharing the script's transaction.
@@ -889,8 +521,8 @@ fn run_script(op: &EvalOp, tx: &dyn Tx) -> Result<(EvalResult, Vec<Claim>), DbEr
         let closure = ctx.fetch(&closure);
         let keys_table = table_from_slice(ctx, keys)?;
         let argv_table = table_from_slice(ctx, argv)?;
-        ctx.set_global("KEYS", keys_table)?;
-        ctx.set_global("ARGV", argv_table)?;
+        ctx.set_global("KEYS", keys_table);
+        ctx.set_global("ARGV", argv_table);
 
         // Create the redis table with call() and pcall()
         let redis_table = piccolo::Table::new(&ctx);
@@ -912,7 +544,7 @@ fn run_script(op: &EvalOp, tx: &dyn Tx) -> Result<(EvalResult, Vec<Claim>), DbEr
         );
         let call_key = Value::from(ctx.intern(b"call"));
         redis_table
-            .set_value(&ctx, call_key, call_fn.into())
+            .set_raw(&ctx, call_key, call_fn.into())
             .map_err(|e| PicError::from(Value::String(ctx.intern(e.to_string().as_bytes()))))?;
 
         // Create the pcall function
@@ -944,7 +576,7 @@ fn run_script(op: &EvalOp, tx: &dyn Tx) -> Result<(EvalResult, Vec<Claim>), DbEr
         );
         let pcall_key = Value::from(ctx.intern(b"pcall"));
         redis_table
-            .set_value(&ctx, pcall_key, pcall_fn.into())
+            .set_raw(&ctx, pcall_key, pcall_fn.into())
             .map_err(|e| PicError::from(Value::String(ctx.intern(e.to_string().as_bytes()))))?;
 
         // redis.error_reply(msg) -> a Lua table {err = msg} that becomes an
@@ -955,7 +587,7 @@ fn run_script(op: &EvalOp, tx: &dyn Tx) -> Result<(EvalResult, Vec<Claim>), DbEr
                 Value::Integer(n) => n.to_string().into_bytes(),
                 Value::Number(f) => f.to_string().into_bytes(),
                 Value::Nil => Vec::new(),
-                other => other.to_string().into_bytes(),
+                other => other.display().to_string().into_bytes(),
             };
             stack.clear();
             stack.push_back(reply_table(ctx, b"err", &msg));
@@ -963,7 +595,7 @@ fn run_script(op: &EvalOp, tx: &dyn Tx) -> Result<(EvalResult, Vec<Claim>), DbEr
         });
         let error_reply_key = Value::from(ctx.intern(b"error_reply"));
         redis_table
-            .set_value(&ctx, error_reply_key, error_reply_fn.into())
+            .set_raw(&ctx, error_reply_key, error_reply_fn.into())
             .map_err(|e| PicError::from(Value::String(ctx.intern(e.to_string().as_bytes()))))?;
 
         // redis.status_reply(msg) -> a Lua table {ok = msg} that becomes a
@@ -974,7 +606,7 @@ fn run_script(op: &EvalOp, tx: &dyn Tx) -> Result<(EvalResult, Vec<Claim>), DbEr
                 Value::Integer(n) => n.to_string().into_bytes(),
                 Value::Number(f) => f.to_string().into_bytes(),
                 Value::Nil => Vec::new(),
-                other => other.to_string().into_bytes(),
+                other => other.display().to_string().into_bytes(),
             };
             stack.clear();
             stack.push_back(reply_table(ctx, b"ok", &msg));
@@ -982,10 +614,10 @@ fn run_script(op: &EvalOp, tx: &dyn Tx) -> Result<(EvalResult, Vec<Claim>), DbEr
         });
         let status_reply_key = Value::from(ctx.intern(b"status_reply"));
         redis_table
-            .set_value(&ctx, status_reply_key, status_reply_fn.into())
+            .set_raw(&ctx, status_reply_key, status_reply_fn.into())
             .map_err(|e| PicError::from(Value::String(ctx.intern(e.to_string().as_bytes()))))?;
 
-        ctx.set_global("redis", redis_table)?;
+        ctx.set_global("redis", redis_table);
 
         // Add `tonumber` — piccolo's core stdlib omits it, but Redis/Lua scripts
         // rely on it heavily (e.g. `tonumber(ARGV[1])`).
@@ -1044,239 +676,20 @@ fn run_script(op: &EvalOp, tx: &dyn Tx) -> Result<(EvalResult, Vec<Claim>), DbEr
             }
             Ok(CallbackReturn::Return)
         });
-        ctx.set_global("tonumber", Value::from(tonumber_fn))?;
+        ctx.set_global("tonumber", Value::from(tonumber_fn));
 
         // Add `unpack` as a top-level global (alias for table.unpack).
         // Lua 5.1 had `unpack` as a global; Lua 5.2+ moved it to table.unpack.
         // BullMQ scripts and many Redis scripts use the bare `unpack` form.
-        let table_val = ctx.get_global("table");
+        let table_val = ctx.get_global_value("table");
         let unpack_fn = match table_val {
             Value::Table(table) => {
                 let unpack_key = Value::from(ctx.intern(b"unpack"));
-                table.get_value(unpack_key)
+                table.get_raw(unpack_key)
             }
             _ => Value::Nil,
         };
-        ctx.set_global("unpack", unpack_fn)?;
-
-        // Supplement the `table` global with standard Lua functions missing from
-        // piccolo's core (which only provides pack/unpack). BullMQ and many other
-        // Redis scripts depend on insert, remove, sort, concat, and move.
-        if let Value::Table(table) = table_val {
-            let insert_fn = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
-                // table.insert(table, [pos,] value)
-                let nargs = stack.len();
-                if nargs < 2 {
-                    return Err(PicError::from(Value::String(
-                        ctx.intern(b"table.insert: wrong number of arguments"),
-                    )));
-                }
-                let tbl = match stack.get(0) {
-                    Value::Table(t) => t,
-                    _ => {
-                        return Err(PicError::from(Value::String(
-                            ctx.intern(b"table.insert: bad argument #1 (table expected)"),
-                        )));
-                    }
-                };
-                if nargs == 2 {
-                    // table.insert(tbl, value) — append at end
-                    let len = tbl.length();
-                    let val = stack.get(1);
-                    tbl.set_value(&ctx, Value::Integer(len + 1), val)
-                        .map_err(|e| {
-                            PicError::from(Value::String(ctx.intern(e.to_string().as_bytes())))
-                        })?;
-                } else {
-                    // table.insert(tbl, pos, value)
-                    let pos = match stack.get(1) {
-                        Value::Integer(n) => n,
-                        _ => {
-                            return Err(PicError::from(Value::String(
-                                ctx.intern(b"table.insert: bad argument #2 (number expected)"),
-                            )));
-                        }
-                    };
-                    let val = stack.get(2);
-                    let len = tbl.length();
-                    for i in (pos..=len).rev() {
-                        let v = tbl.get_value(Value::Integer(i));
-                        tbl.set_value(&ctx, Value::Integer(i + 1), v).map_err(|e| {
-                            PicError::from(Value::String(ctx.intern(e.to_string().as_bytes())))
-                        })?;
-                    }
-                    tbl.set_value(&ctx, Value::Integer(pos), val).map_err(|e| {
-                        PicError::from(Value::String(ctx.intern(e.to_string().as_bytes())))
-                    })?;
-                }
-                stack.clear();
-                Ok(CallbackReturn::Return)
-            });
-            table
-                .set(ctx, "insert", insert_fn)
-                .map_err(|e| PicError::from(Value::String(ctx.intern(e.to_string().as_bytes()))))?;
-
-            let remove_fn = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
-                // table.remove(tbl [, pos])
-                let tbl = match stack.get(0) {
-                    Value::Table(t) => t,
-                    _ => {
-                        return Err(PicError::from(Value::String(
-                            ctx.intern(b"table.remove: bad argument #1 (table expected)"),
-                        )));
-                    }
-                };
-                let len = tbl.length();
-                let pos = match stack.get(1) {
-                    Value::Integer(n) => n,
-                    Value::Nil => len,
-                    _ => len,
-                };
-                let removed = tbl.get_value(Value::Integer(pos));
-                for i in pos..len {
-                    let v = tbl.get_value(Value::Integer(i + 1));
-                    tbl.set_value(&ctx, Value::Integer(i), v).map_err(|e| {
-                        PicError::from(Value::String(ctx.intern(e.to_string().as_bytes())))
-                    })?;
-                }
-                tbl.set_value(&ctx, Value::Integer(len), Value::Nil)
-                    .map_err(|e| {
-                        PicError::from(Value::String(ctx.intern(e.to_string().as_bytes())))
-                    })?;
-                stack.clear();
-                stack.push_back(removed);
-                Ok(CallbackReturn::Return)
-            });
-            table
-                .set(ctx, "remove", remove_fn)
-                .map_err(|e| PicError::from(Value::String(ctx.intern(e.to_string().as_bytes()))))?;
-
-            let sort_fn = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
-                let tbl = match stack.get(0) {
-                    Value::Table(t) => t,
-                    _ => {
-                        return Err(PicError::from(Value::String(
-                            ctx.intern(b"table.sort: bad argument #1 (table expected)"),
-                        )));
-                    }
-                };
-                stack.clear();
-                let len = tbl.length();
-                if len < 2 {
-                    return Ok(CallbackReturn::Return);
-                }
-                let mut vals: Vec<Value> = (1..=len)
-                    .map(|i| tbl.get_value(Value::Integer(i)))
-                    .collect();
-                // Insertion sort (no comparator support — Lua comparators require
-                // piccolo executor access which isn't available in callbacks).
-                // Redis scripts rarely sort with comparators.
-                vals.sort_by(|a, b| {
-                    let sa = a.to_string();
-                    let sb = b.to_string();
-                    sa.partial_cmp(&sb).unwrap_or(std::cmp::Ordering::Equal)
-                });
-                for (i, v) in vals.into_iter().enumerate() {
-                    tbl.set_value(&ctx, Value::Integer(i as i64 + 1), v)
-                        .map_err(|e| {
-                            PicError::from(Value::String(ctx.intern(e.to_string().as_bytes())))
-                        })?;
-                }
-                Ok(CallbackReturn::Return)
-            });
-            table
-                .set(ctx, "sort", sort_fn)
-                .map_err(|e| PicError::from(Value::String(ctx.intern(e.to_string().as_bytes()))))?;
-
-            let concat_fn = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
-                let tbl = match stack.get(0) {
-                    Value::Table(t) => t,
-                    _ => {
-                        return Err(PicError::from(Value::String(
-                            ctx.intern(b"table.concat: bad argument #1 (table expected)"),
-                        )));
-                    }
-                };
-                let sep_str = match stack.get(1) {
-                    Value::String(s) => s.as_bytes().to_vec(),
-                    _ => Vec::new(),
-                };
-                let start = match stack.get(2) {
-                    Value::Integer(n) => n,
-                    _ => 1,
-                };
-                let end = match stack.get(3) {
-                    Value::Integer(n) => n,
-                    _ => tbl.length(),
-                };
-                stack.clear();
-                let mut result = Vec::new();
-                for idx in start..=end {
-                    let v = tbl.get_value(Value::Integer(idx));
-                    match v {
-                        Value::String(s) => result.extend_from_slice(s.as_bytes()),
-                        Value::Integer(n) => result.extend_from_slice(n.to_string().as_bytes()),
-                        Value::Number(f) => result.extend_from_slice(f.to_string().as_bytes()),
-                        Value::Boolean(b) => {
-                            result.extend_from_slice(if b { b"true" } else { b"false" });
-                        }
-                        Value::Nil => {}
-                        _ => {}
-                    }
-                    if idx < end && !sep_str.is_empty() {
-                        result.extend_from_slice(&sep_str);
-                    }
-                }
-                stack.push_back(Value::from(ctx.intern(&result)));
-                Ok(CallbackReturn::Return)
-            });
-            table
-                .set(ctx, "concat", concat_fn)
-                .map_err(|e| PicError::from(Value::String(ctx.intern(e.to_string().as_bytes()))))?;
-        }
-
-        // Add `string.match` — piccolo's core stdlib omits it, but Redis scripts
-        // rely on it (e.g. BullMQ's destructureJobKey: string.match(jobKey, ".*:(.*)")).
-        if let Value::Table(string_table) = ctx.get_global("string") {
-            let match_fn = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
-                let subj = match stack.get(0) {
-                    Value::String(s) => s.as_bytes().to_vec(),
-                    other => other.to_string().into_bytes(),
-                };
-                let pat = match stack.get(1) {
-                    Value::String(s) => s.as_bytes().to_vec(),
-                    other => other.to_string().into_bytes(),
-                };
-                stack.clear();
-                match lua_pattern_match(&subj, &pat) {
-                    None => {
-                        stack.push_back(Value::Nil);
-                    }
-                    Some(m) => {
-                        if m.captures.is_empty() {
-                            let slice = &subj[m.whole.0..m.whole.1];
-                            stack.push_back(Value::from(ctx.intern(slice)));
-                        } else {
-                            // Push each capture as a separate return value,
-                            // matching real Lua `string.match`.
-                            for cap in &m.captures {
-                                match cap {
-                                    Some((s, e)) => {
-                                        let slice = &subj[*s..*e];
-                                        stack.push_back(Value::from(ctx.intern(slice)));
-                                    }
-                                    None => stack.push_back(Value::Nil),
-                                }
-                            }
-                        }
-                    }
-                }
-                Ok(CallbackReturn::Return)
-            });
-            string_table
-                .set(ctx, "match", match_fn)
-                .map_err(|e| PicError::from(Value::String(ctx.intern(e.to_string().as_bytes()))))?;
-        }
+        ctx.set_global("unpack", unpack_fn);
 
         // Add `cmsgpack` table with `unpack` (MessagePack decoder).
         // BullMQ uses cmsgpack.unpack(ARGV[n]) to deserialize job options.
@@ -1296,7 +709,7 @@ fn run_script(op: &EvalOp, tx: &dyn Tx) -> Result<(EvalResult, Vec<Claim>), DbEr
                 }
                 _ => {
                     // Non-string input: try to_string it first
-                    let s = data.to_string();
+                    let s = data.display().to_string();
                     let bytes = s.into_bytes();
                     let decoded = msgpack_to_lua(ctx, &bytes)?;
                     stack.push_back(decoded);
@@ -1305,13 +718,13 @@ fn run_script(op: &EvalOp, tx: &dyn Tx) -> Result<(EvalResult, Vec<Claim>), DbEr
             }
         });
         cmsgpack_table
-            .set_value(
+            .set_raw(
                 &ctx,
                 Value::from(ctx.intern(b"unpack")),
                 cmsgpack_unpack_fn.into(),
             )
             .map_err(|e| PicError::from(Value::String(ctx.intern(e.to_string().as_bytes()))))?;
-        ctx.set_global("cmsgpack", cmsgpack_table)?;
+        ctx.set_global("cmsgpack", cmsgpack_table);
 
         // Add `cjson` table with `encode` (JSON encoder).
         // BullMQ uses cjson.encode(opts) and cjson.encode(parent) in job scripts.
@@ -1325,7 +738,7 @@ fn run_script(op: &EvalOp, tx: &dyn Tx) -> Result<(EvalResult, Vec<Claim>), DbEr
             Ok(CallbackReturn::Return)
         });
         cjson_table
-            .set_value(
+            .set_raw(
                 &ctx,
                 Value::from(ctx.intern(b"encode")),
                 cjson_encode_fn.into(),
@@ -1343,7 +756,7 @@ fn run_script(op: &EvalOp, tx: &dyn Tx) -> Result<(EvalResult, Vec<Claim>), DbEr
                     return Ok(CallbackReturn::Return);
                 }
                 Value::String(s) => String::from_utf8_lossy(s.as_bytes()).to_string(),
-                other => other.to_string(),
+                other => other.display().to_string(),
             };
             let json: serde_json::Value = serde_json::from_str(&json_str).map_err(|e| {
                 PicError::from(Value::String(
@@ -1355,13 +768,13 @@ fn run_script(op: &EvalOp, tx: &dyn Tx) -> Result<(EvalResult, Vec<Claim>), DbEr
             Ok(CallbackReturn::Return)
         });
         cjson_table
-            .set_value(
+            .set_raw(
                 &ctx,
                 Value::from(ctx.intern(b"decode")),
                 cjson_decode_fn.into(),
             )
             .map_err(|e| PicError::from(Value::String(ctx.intern(e.to_string().as_bytes()))))?;
-        ctx.set_global("cjson", cjson_table)?;
+        ctx.set_global("cjson", cjson_table);
 
         run_executor(ctx, closure)
     });
@@ -1393,12 +806,12 @@ fn run_script(op: &EvalOp, tx: &dyn Tx) -> Result<(EvalResult, Vec<Claim>), DbEr
     }
 }
 
-/// Renders the message of a [`piccolo::StaticError`] without piccolo's
+/// Renders the message of a [`piccolo::ExternError`] without piccolo's
 /// `lua error:` / `runtime error:` prefixes.
-fn static_error_message(err: &piccolo::StaticError) -> String {
+fn static_error_message(err: &piccolo::ExternError) -> String {
     match err {
-        piccolo::StaticError::Lua(e) => e.to_string(),
-        piccolo::StaticError::Runtime(e) => e.to_string(),
+        piccolo::ExternError::Lua(e) => e.to_string(),
+        piccolo::ExternError::Runtime(e) => e.to_string(),
     }
 }
 
@@ -1411,7 +824,10 @@ fn run_executor<'gc>(
     let deadline = Instant::now() + MAX_EXECUTION_TIME;
     let mut fuel = Fuel::with(FUEL_PER_TICK);
     loop {
-        if executor.step(ctx, &mut fuel) {
+        let finished = executor
+            .step(ctx, &mut fuel)
+            .map_err(|e| PicError::from(Value::String(ctx.intern(e.to_string().as_bytes()))))?;
+        if finished {
             break;
         }
         if Instant::now() >= deadline {
@@ -1440,7 +856,7 @@ fn table_from_slice<'gc>(
         let key = Value::Integer(i as i64 + 1);
         let value = Value::from(ctx.intern(value.as_ref()));
         table
-            .set_value(&ctx, key, value)
+            .set_raw(&ctx, key, value)
             .map_err(|err| PicError::from(Value::String(ctx.intern(err.to_string().as_bytes()))))?;
     }
     Ok(table)
@@ -1477,7 +893,7 @@ fn mp_value_to_lua<'gc>(ctx: Context<'gc>, val: rmpv::Value) -> Result<Value<'gc
             for (i, item) in arr.into_iter().enumerate() {
                 let key = Value::Integer(i as i64 + 1);
                 let value = mp_value_to_lua(ctx, item)?;
-                table.set_value(&ctx, key, value).map_err(|e| {
+                table.set_raw(&ctx, key, value).map_err(|e| {
                     PicError::from(Value::String(ctx.intern(e.to_string().as_bytes())))
                 })?;
             }
@@ -1488,7 +904,7 @@ fn mp_value_to_lua<'gc>(ctx: Context<'gc>, val: rmpv::Value) -> Result<Value<'gc
             for (k, v) in map {
                 let key = mp_value_to_lua(ctx, k)?;
                 let value = mp_value_to_lua(ctx, v)?;
-                table.set_value(&ctx, key, value).map_err(|e| {
+                table.set_raw(&ctx, key, value).map_err(|e| {
                     PicError::from(Value::String(ctx.intern(e.to_string().as_bytes())))
                 })?;
             }
@@ -1525,7 +941,7 @@ fn piccolo_to_json<'gc>(
                 // Check if it's a sequential array (keys 1..len all present)
                 let mut arr = Vec::with_capacity(len as usize);
                 for i in 1..=len {
-                    let v = table.get_value(Value::Integer(i));
+                    let v = table.get_raw(Value::Integer(i));
                     arr.push(piccolo_to_json(_ctx, v)?);
                 }
                 Ok(serde_json::Value::Array(arr))
@@ -1543,7 +959,7 @@ fn piccolo_to_json<'gc>(
                             map.insert(n.to_string(), json_val);
                         }
                         _ => {
-                            let key_str = k.to_string();
+                            let key_str = k.display().to_string();
                             map.insert(key_str, json_val);
                         }
                     }
@@ -1581,7 +997,7 @@ fn json_to_lua<'gc>(
             for (i, item) in arr.into_iter().enumerate() {
                 let key = Value::Integer(i as i64 + 1);
                 let value = json_to_lua(ctx, item)?;
-                table.set_value(&ctx, key, value).map_err(|e| {
+                table.set_raw(&ctx, key, value).map_err(|e| {
                     PicError::from(Value::String(ctx.intern(e.to_string().as_bytes())))
                 })?;
             }
@@ -1592,7 +1008,7 @@ fn json_to_lua<'gc>(
             for (k, v) in map {
                 let value = json_to_lua(ctx, v)?;
                 table
-                    .set_value(&ctx, Value::from(ctx.intern(k.as_bytes())), value)
+                    .set_raw(&ctx, Value::from(ctx.intern(k.as_bytes())), value)
                     .map_err(|e| {
                         PicError::from(Value::String(ctx.intern(e.to_string().as_bytes())))
                     })?;
@@ -1645,11 +1061,11 @@ fn table_to_result<'gc>(
     table: piccolo::Table<'gc>,
 ) -> Result<EvalResult, PicError<'gc>> {
     // `{err = "..."}` / `{ok = "..."}` reply tables.
-    let err_val = table.get(ctx, "err");
+    let err_val = table.get_value(ctx, "err");
     if !matches!(err_val, Value::Nil) {
         return Ok(EvalResult::Err(reply_payload(ctx, err_val)?));
     }
-    let ok_val = table.get(ctx, "ok");
+    let ok_val = table.get_value(ctx, "ok");
     if !matches!(ok_val, Value::Nil) {
         return Ok(EvalResult::Status(reply_payload(ctx, ok_val)?));
     }
@@ -1658,7 +1074,7 @@ fn table_to_result<'gc>(
     if len > 0 {
         let mut items = Vec::with_capacity(len as usize);
         for i in 1..=len {
-            items.push(value_to_result(ctx, table.get(ctx, i))?);
+            items.push(value_to_result(ctx, table.get_value(ctx, i))?);
         }
         Ok(EvalResult::Array(items))
     } else {
@@ -1848,6 +1264,47 @@ mod tests {
     async fn script_has_no_io_library() {
         let reply = exec(eval_op("return io", &[], &[])).await;
         assert_eq!(expect_bulk(&reply), None);
+    }
+
+    #[tokio::test]
+    async fn string_method_call_resolves_through_string_library() {
+        // `s:sub(n)` is `string.sub(s, n)` in Lua; Inngest's queue scripts rely on it.
+        let reply = exec(eval_op("local s = 'abc:-'; return s:sub(-2)", &[], &[])).await;
+        assert_eq!(expect_bulk(&reply).as_deref(), Some(b":-".as_slice()));
+
+        let reply = exec(eval_op("return ('abc'):len()", &[], &[])).await;
+        assert_eq!(expect_integer(&reply), 3);
+    }
+
+    #[tokio::test]
+    async fn string_method_call_survives_overwriting_string_global() {
+        // Method lookup must not depend on the `string` global, which scripts can reassign.
+        let reply = exec(eval_op(
+            "string = nil; return ('abc'):upper()",
+            &[],
+            &[],
+        ))
+        .await;
+        assert_eq!(expect_bulk(&reply).as_deref(), Some(b"ABC".as_slice()));
+    }
+
+    #[tokio::test]
+    async fn ends_with_helper_from_queue_scripts_runs() {
+        // The exact shape of the helper that made Inngest's enqueue script fail at boot.
+        let script = r#"
+            local function ends_with(str, ending)
+               return ending == "" or str:sub(-#ending) == ending
+            end
+            local function exists_without_ending(str, ending)
+               return str ~= "" and str ~= nil and ends_with(str, ending) == false
+            end
+            if exists_without_ending(KEYS[1], ":-") then return 1 end
+            return 0
+        "#;
+        let reply = exec(eval_op(script, &["{queue}:normalize:-"], &[])).await;
+        assert_eq!(expect_integer(&reply), 0);
+        let reply = exec(eval_op(script, &["{queue}:normalize"], &[])).await;
+        assert_eq!(expect_integer(&reply), 1);
     }
 
     #[tokio::test]
