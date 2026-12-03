@@ -559,7 +559,7 @@ which is consistent with it being ordered before any concurrent change to `O`. T
 races the stale owner `O` being updated or deleted: both transactions write `entry(k)`.
 
 Equality is byte equality of the encoded key. So which values collide is decided by the comparator's
-encoding: `1`, `1.0` and `NumberLong(1)` collide (numbers are encoded by value, as docdb's `_id` keys are),
+encoding: an `Int32` 1, an `Int64` 1 and a `Double` 1.0 collide (numbers are encoded by value, as docdb's `_id` keys are),
 strings compare by bytes (no collation), and `missing` and `null` are different keys (but see Unresolved
 Questions). With a multikey field, every distinct element is its own entry, so two documents conflict if
 they share any element. One document may repeat an element, because extraction de-duplicates per document.
@@ -817,13 +817,25 @@ as `SET` works). If that is not acceptable, use RFC 0001's two-release pattern (
 > are placeholders chosen from first principles. When the second `PathLanguage`/comparator is built I will
 > need the exact rules supplied rather than inferred.
 
-> **Open Question:** Unique semantics docdb must match, which the papertrail does not cover and which I
-> will not infer: (a) whether a missing field and an explicit `null` are the same key in a unique index (as
-> written they are not, so one document without `a` and one with `a: null` can coexist; making them one key
-> is an extraction option, not a format change); (b) whether a multikey unique index conflicts on any
-> shared element, as written; (c) the `DuplicateKey` reply beyond code 11000 (errmsg wording, and any
-> fields naming the index or key); (d) what `createIndexes` replies when a name is reused with a
-> different spec, or a spec under a different name.
+> **Open Question:** Null and missing values in unique indexes. The rules docdb must follow are not in its
+> source material, and I will not infer them. The candidates are:
+> 1. *Distinct keys* (as written): `null` and missing are two different keys, so one document with
+>    `a: null` and one without `a` can coexist, but not two of either.
+> 2. *One key*: extraction encodes missing as `null`, so at most one document in the collection has a null
+>    or missing `a`. A sparse or partial index can still exclude missing-field documents from this.
+> 3. *Exempt*: `null` and missing take part in the index but not in the uniqueness check, so any number of
+>    documents can have them. Their entries would use the non-unique form (id in the key, value format
+>    `00`) inside a unique index. The entry value format byte then tells the two forms apart, and the
+>    add/remove rules skip the ownership check for them.
+>
+> 1 and 2 need no format change and differ only in extraction. 3 changes key shape per value, so it needs
+> deciding before the format is fixed. For a compound index, each option also has to say whether it applies
+> when *any* indexed field is null/missing or only when *all* are.
+
+> **Open Question:** Other unique semantics docdb must match: (a) whether a multikey unique index conflicts
+> on any shared element, as written; (b) the `DuplicateKey` reply beyond its numeric code (message wording,
+> and any fields naming the index or key); (c) what index creation replies when a name is reused with a
+> different spec, or a spec is given under a different name.
 
 > **Open Question:** Online unique builds. The offline build blocks writes to the collection. An online
 > build needs a rule for writers that meet a duplicate while the index is `Building`: fail the write, or
