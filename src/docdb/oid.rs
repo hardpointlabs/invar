@@ -94,8 +94,10 @@ pub fn parse_hex(s: &str) -> Result<ObjectId, ParseError> {
         }
     };
     let mut out = [0u8; 12];
-    for (i, pair) in s.as_bytes().chunks_exact(2).enumerate() {
-        out[i] = (digit(pair[0])? << 4) | digit(pair[1])?;
+    // The length check above leaves no remainder.
+    let (pairs, _) = s.as_bytes().as_chunks::<2>();
+    for (i, [hi, lo]) in pairs.iter().enumerate() {
+        out[i] = (digit(*hi)? << 4) | digit(*lo)?;
     }
     Ok(ObjectId::from_bytes(out))
 }
