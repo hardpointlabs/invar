@@ -56,10 +56,9 @@ use crate::common::namespace::{
 };
 use crate::common::op::{err_resp, DbError, DbOp, DbResult, QueuedOp, WireOp};
 use crate::common::session::Session;
-use crate::common::{
-    BlockResult, BlockingSignal, Claim, PopResult, RedisStore, ValueType, WatchRegistry,
-};
+use crate::common::{BlockResult, BlockingSignal, Claim, PopResult, ValueType, WatchRegistry};
 use crate::resp::{format_f64, RespValue};
+use kv::kv::KeyValueStore;
 use smallvec::{smallvec, SmallVec};
 
 /// Metadata type byte stamped on every zset sentinel, matching
@@ -2650,7 +2649,7 @@ async fn try_pop(
 }
 
 struct BzpopOp {
-    store: Arc<dyn RedisStore>,
+    store: Arc<dyn KeyValueStore>,
     registry: Arc<WatchRegistry>,
     nodes: Vec<(NodeRef, Vec<u8>)>,
     timeout: f64,
@@ -2801,11 +2800,11 @@ mod tests {
 
     /// Like [`exec`] but takes owned data so it can be spawned as a `'static`
     /// task (needed for blocking-pop tests).
-    async fn exec_owned(op: QueuedOp, store: Arc<dyn RedisStore>) -> RespValue {
+    async fn exec_owned(op: QueuedOp, store: Arc<dyn KeyValueStore>) -> RespValue {
         crate::testutil::resp2(exec_owned_raw(op, store).await)
     }
 
-    async fn exec_owned_raw(op: QueuedOp, store: Arc<dyn RedisStore>) -> RespValue {
+    async fn exec_owned_raw(op: QueuedOp, store: Arc<dyn KeyValueStore>) -> RespValue {
         let tx = store
             .begin(op.is_mutating, TxIsolation::Snapshot)
             .await

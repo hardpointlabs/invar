@@ -34,8 +34,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::kv::{
-    write_handle, AckLevel, AckState, BoxFuture, Entry, Error, Item, KeyValueIterator,
-    KeyValueStore, Tx, TxIsolation, WriteHandle,
+    write_handle, AckLevel, AckState, Entry, Error, Item, KeyValueIterator, KeyValueStore, Tx,
+    TxIsolation, WriteHandle,
 };
 use crate::metrics::MetricsRsRecorder;
 use crate::time::now_millis;
@@ -448,38 +448,6 @@ impl KeyValueStore for SlateDb {
             db: self.db.clone(),
             acks: self.acks.clone(),
         }))
-    }
-
-    async fn update<F>(&self, f: F) -> Result<Option<WriteHandle>, Error>
-    where
-        F: for<'a> FnOnce(&'a dyn Tx) -> BoxFuture<'a, Result<(), Error>> + Send + 'static,
-    {
-        let tx = self.begin(true, TxIsolation::Snapshot).await?;
-        match f(&*tx).await {
-            Ok(()) => tx.commit().await,
-            Err(e) => {
-                tx.discard();
-                Err(e)
-            }
-        }
-    }
-
-    async fn read<R, F>(&self, f: F) -> Result<R, Error>
-    where
-        R: Send + 'static,
-        F: for<'a> FnOnce(&'a dyn Tx) -> BoxFuture<'a, Result<R, Error>> + Send + 'static,
-    {
-        let tx = self.begin(false, TxIsolation::Snapshot).await?;
-        match f(&*tx).await {
-            Ok(v) => {
-                tx.discard();
-                Ok(v)
-            }
-            Err(e) => {
-                tx.discard();
-                Err(e)
-            }
-        }
     }
 
     async fn close(&self) -> Result<(), Error> {

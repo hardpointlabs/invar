@@ -40,15 +40,15 @@ fn next_request_id() -> i32 {
 }
 
 /// Accepts MongoDB wire protocol connections on a TCP address.
-pub struct DocDbListener<S> {
+pub struct DocDbListener {
     addr: SocketAddr,
-    store: Arc<S>,
+    store: Arc<dyn KeyValueStore>,
     shutdown: CancellationToken,
 }
 
-impl<S: KeyValueStore> DocDbListener<S> {
+impl DocDbListener {
     /// A listener on `addr` serving `store`, which may be any backend.
-    pub fn new(addr: SocketAddr, store: Arc<S>) -> Self {
+    pub fn new(addr: SocketAddr, store: Arc<dyn KeyValueStore>) -> Self {
         Self {
             addr,
             store,
@@ -106,10 +106,10 @@ impl<S: KeyValueStore> DocDbListener<S> {
     }
 }
 
-async fn handle_connection<S: KeyValueStore>(
+async fn handle_connection(
     sock: TcpStream,
     id: i32,
-    store: Arc<S>,
+    store: Arc<dyn KeyValueStore>,
     shutdown: CancellationToken,
 ) -> Result<(), WireError> {
     let _ = sock.set_nodelay(true);
@@ -139,8 +139,8 @@ async fn handle_connection<S: KeyValueStore>(
 
 /// Runs the command a message carries. Returns the reply to send, if the
 /// client wants one.
-async fn respond<S: KeyValueStore>(
-    store: &S,
+async fn respond(
+    store: &dyn KeyValueStore,
     conn: &mut Connection,
     msg: Message,
 ) -> Result<Option<Reply>, WireError> {

@@ -1502,7 +1502,6 @@ dependencies = [
  "metrics-exporter-prometheus",
  "redis",
  "tokio",
- "tokio-util",
  "tracing",
  "tracing-subscriber",
 ]

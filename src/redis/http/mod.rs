@@ -37,9 +37,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::commands::enqueue_command;
 use crate::common::session::DEFAULT_CONFLICT_RETRY_COUNT;
-use crate::common::{RedisStore, Session, WatchRegistry};
+use crate::common::{Session, WatchRegistry};
 use crate::pubsub::{PubSubMsg, PubSubRegistry};
 use crate::resp::RespValue;
+use kv::kv::KeyValueStore;
 
 /// Default `--http-max-body`: 10 MiB.
 pub const DEFAULT_MAX_BODY: usize = 10 * 1024 * 1024;
@@ -59,7 +60,7 @@ pub struct HttpListener {
 }
 
 struct Ctx {
-    store: Arc<dyn RedisStore>,
+    store: Arc<dyn KeyValueStore>,
     registry: Arc<WatchRegistry>,
     pubsub: Arc<PubSubRegistry>,
     conflict_retry_count: usize,
@@ -82,7 +83,7 @@ impl Ctx {
 impl HttpListener {
     pub fn new(
         addr: SocketAddr,
-        store: Arc<dyn RedisStore>,
+        store: Arc<dyn KeyValueStore>,
         registry: Arc<WatchRegistry>,
         pubsub: Arc<PubSubRegistry>,
     ) -> Self {

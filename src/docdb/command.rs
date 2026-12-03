@@ -50,7 +50,7 @@ pub struct Command<'a> {
 
 /// Runs a command against `store` and returns the reply document, which
 /// carries any error.
-pub async fn run<S: KeyValueStore>(store: &S, conn: &mut Connection, cmd: Command<'_>) -> Document {
+pub async fn run(store: &dyn KeyValueStore, conn: &mut Connection, cmd: Command<'_>) -> Document {
     match execute(store, conn, cmd).await {
         Ok(reply) => reply,
         Err(e) => {
@@ -61,8 +61,8 @@ pub async fn run<S: KeyValueStore>(store: &S, conn: &mut Connection, cmd: Comman
 }
 
 // No command reads or writes data yet; `_store` is where those will.
-async fn execute<S: KeyValueStore>(
-    _store: &S,
+async fn execute(
+    _store: &dyn KeyValueStore,
     conn: &mut Connection,
     cmd: Command<'_>,
 ) -> Result<Document, CommandError> {
