@@ -2739,6 +2739,46 @@
     "description": "Method-call syntax on a string resolves through the string library, as in Lua"
   },
   {
+    "name": "EVAL table.sort orders numbers numerically",
+    "command": ["EVAL", "local t = {10, 9, 1}; table.sort(t); return t", "0"],
+    "expected": [1, 9, 10],
+    "type": "array",
+    "version": "7.2.0",
+    "description": "table.sort compares numbers by value, not by their string form"
+  },
+  {
+    "name": "EVAL table.sort with comparator",
+    "command": ["EVAL", "local t = {1, 3, 2}; table.sort(t, function(a, b) return a > b end); return t", "0"],
+    "expected": [3, 2, 1],
+    "type": "array",
+    "version": "7.2.0",
+    "description": "table.sort honours a custom comparator function"
+  },
+  {
+    "name": "EVAL table.concat with separator",
+    "command": ["EVAL", "return table.concat({1, 'a', 2.5}, '-')", "0"],
+    "expected": "1-a-2.5",
+    "type": "bulk_string",
+    "version": "7.2.0",
+    "description": "table.concat joins strings and numbers with the separator"
+  },
+  {
+    "name": "EVAL table.remove on empty table",
+    "command": ["EVAL", "local t = {}; return table.remove(t)", "0"],
+    "expected": null,
+    "type": "null",
+    "version": "7.2.0",
+    "description": "table.remove on an empty table returns nil without error"
+  },
+  {
+    "name": "EVAL string.gsub",
+    "command": ["EVAL", "return string.gsub('hello world', 'o', '0')", "0"],
+    "expected": "hell0 w0rld",
+    "type": "bulk_string",
+    "version": "7.2.0",
+    "description": "string.gsub uses Lua patterns; only the first return value becomes the reply"
+  },
+  {
     "name": "EVAL returns nil",
     "command": ["EVAL", "return nil", "0"],
     "expected": null,
