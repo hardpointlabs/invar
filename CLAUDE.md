@@ -51,6 +51,20 @@ them. Allowed types: feat, fix, perf, revert, docs, test, ci, build, chore, styl
 `perf`, `revert` and `rfc` appear in the changelog. Hidden types are still valid in commit messages. Enforced locally by `.githooks/commit-msg` (enable in a fresh
 clone with `git config core.hooksPath .githooks`) and in CI by the `commit_messages` job on PRs; GitHub merge commits are exempt.
 
+### Exception: `docdb` (MongoDB wire compatibility) work
+
+MongoDB wire-protocol compatibility (internally called `docdb`, e.g. the `docdb` crate and related names) is a
+long-running feature developed on the long-lived `docdb` branch, deliberately kept away from `master` for now. The
+maintainer periodically merges `master` *into* `docdb`; `docdb` is never merged into `master` as part of regular work.
+
+For any task that touches `docdb`/MongoDB-related work:
+
+* Branch from the latest `docdb` branch, **not** `master`
+* Open PRs targeting `docdb`, **never** `master`
+* Before submitting the PR, check whether `docdb` is behind `master`; if so, rebase your branch onto the latest `master`
+  changes first (i.e. bring master's new commits into your branch), then open the PR against `docdb`
+* Everything else in this document (Conventional Commits, tests, clippy, etc.) still applies
+
 ## Test
 
 As a general rule, prefer the highest level of test abstraction available- this means the repertoire of integration tests
