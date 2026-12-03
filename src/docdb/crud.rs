@@ -1,5 +1,5 @@
-//! `find`, `getMore`, `killCursors`, `insert` and `delete`
-//! (`mongo/papertrail/research/05-core-command-specifications.md`).
+//! `find`, `getMore`, `killCursors`, `insert`, `update`, `delete` and
+//! `findAndModify` (`mongo/papertrail/research/05-core-command-specifications.md`).
 //!
 //! # Reads
 //!
@@ -27,7 +27,7 @@
 //! a write conflict to a concurrent writer, the whole command reruns, up to
 //! the configured retry count.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{BTreeSet, HashSet, VecDeque};
 
 use bson::{doc, Bson, Document};
 use document::{Collection, DocumentId, Scan, ScanSpec};
@@ -38,7 +38,9 @@ use crate::cursor::{CursorSource, CursorState};
 use crate::error::{write_error, CommandError, ErrorCode};
 use crate::filter::Filter;
 use crate::namespace::{encode_id, id_lookup_is_exact, prepare_insert, Namespace};
+use crate::projection::{project_all, Projection};
 use crate::sort::SortSpec;
+use crate::update::Update;
 use crate::wire::MAX_BSON_OBJECT_SIZE;
 
 /// A batch stops growing once its documents add up to this many bytes.
@@ -51,7 +53,6 @@ pub const MAX_SORT_BYTES: usize = 100 * 1024 * 1024;
 /// `find` options that would change which documents come back, or in what
 /// order, and aren't implemented. Rejected rather than ignored.
 const UNSUPPORTED_FIND_OPTIONS: &[&str] = &[
-    "projection",
     "hint",
     "collation",
     "min",
@@ -90,6 +91,7 @@ pub async fn find(ctx: &Context, cmd: Command<'_>) -> Result<Document, CommandEr
         Some(Bson::Document(d)) => SortSpec::parse(d)?,
         Some(_) => return Err(bad_value("'sort' must be a document")),
     };
+    let projection = parse_projection(body.get("projection"), "projection")?;
 
     let collection = Collection::open(ns.keyspace());
     let tx = ctx.store.begin(false, TxIsolation::Snapshot).await?;
@@ -98,6 +100,7 @@ pub async fn find(ctx: &Context, cmd: Command<'_>) -> Result<Document, CommandEr
         tx.discard();
         let mut buffer = sorted?;
         let docs = take_batch(&mut buffer, min_some(batch_size, limit));
+        let docs = project_all(projection.as_ref(), docs);
         let id = if buffer.is_empty() || single_batch {
             0
         } else {
@@ -105,6 +108,7 @@ pub async fn find(ctx: &Context, cmd: Command<'_>) -> Result<Document, CommandEr
                 ns: ns.clone(),
                 source: CursorSource::Sorted(buffer),
                 remaining: None,
+                projection,
             })
         };
         return Ok(cursor_reply(id, &ns, "firstBatch", docs));
@@ -122,6 +126,7 @@ pub async fn find(ctx: &Context, cmd: Command<'_>) -> Result<Document, CommandEr
     let batch = batch?;
 
     let remaining = limit.map(|l| l - batch.docs.len() as u64);
+    let docs = project_all(projection.as_ref(), batch.docs);
     let id = match batch.resume_after {
         Some(resume_after) if !single_batch && remaining != Some(0) => {
             ctx.cursors.open(CursorState {
@@ -131,11 +136,12 @@ pub async fn find(ctx: &Context, cmd: Command<'_>) -> Result<Document, CommandEr
                     resume_after,
                 },
                 remaining,
+                projection,
             })
         }
         _ => 0,
     };
-    Ok(cursor_reply(id, &ns, "firstBatch", batch.docs))
+    Ok(cursor_reply(id, &ns, "firstBatch", docs))
 }
 
 pub async fn get_more(ctx: &Context, cmd: Command<'_>) -> Result<Document, CommandError> {
@@ -166,7 +172,7 @@ pub async fn get_more(ctx: &Context, cmd: Command<'_>) -> Result<Document, Comma
     let (filter, resume_after) = match &mut state.source {
         CursorSource::Sorted(buffer) => {
             // Nothing to read: the documents were taken at the `find`.
-            let docs = take_batch(buffer, batch_size);
+            let docs = project_all(state.projection.as_ref(), take_batch(buffer, batch_size));
             if buffer.is_empty() {
                 // Exhausted: the cursor stays closed.
                 return Ok(cursor_reply(0, &state.ns, "nextBatch", docs));
@@ -198,18 +204,19 @@ pub async fn get_more(ctx: &Context, cmd: Command<'_>) -> Result<Document, Comma
     };
 
     state.remaining = state.remaining.map(|r| r - batch.docs.len() as u64);
+    let docs = project_all(state.projection.as_ref(), batch.docs);
     match batch.resume_after {
         Some(next) if state.remaining != Some(0) => {
             state.source = CursorSource::Scan {
                 filter,
                 resume_after: next,
             };
-            let reply = cursor_reply(id, &state.ns, "nextBatch", batch.docs);
+            let reply = cursor_reply(id, &state.ns, "nextBatch", docs);
             ctx.cursors.restore(id, state);
             Ok(reply)
         }
         // Exhausted: the cursor stays closed.
-        _ => Ok(cursor_reply(0, &state.ns, "nextBatch", batch.docs)),
+        _ => Ok(cursor_reply(0, &state.ns, "nextBatch", docs)),
     }
 }
 
@@ -457,6 +464,463 @@ async fn matching_ids(
     result.map(|()| ids)
 }
 
+/// An update statement: `{q: <filter>, u: <update>, multi, upsert}`.
+#[derive(Debug)]
+struct UpdateStatement {
+    filter: Filter,
+    update: Update,
+    multi: bool,
+    upsert: bool,
+}
+
+fn parse_update(statement: &Document) -> Result<UpdateStatement, CommandError> {
+    let filter = match statement.get("q") {
+        Some(Bson::Document(q)) => Filter::parse(q)?,
+        _ => return Err(bad_value("update statement needs a 'q' document")),
+    };
+    let update = match statement.get("u") {
+        Some(u) => Update::parse(u)?,
+        None => return Err(bad_value("update statement needs a 'u'")),
+    };
+    let multi = bool_field(statement, "multi", false)?;
+    let upsert = bool_field(statement, "upsert", false)?;
+    for option in ["collation", "arrayFilters", "hint", "sort"] {
+        if is_set(statement.get(option)) {
+            return Err(bad_value(format!(
+                "update option '{option}' is not supported"
+            )));
+        }
+    }
+    if multi && matches!(update, Update::Replacement(_)) {
+        return Err(bad_value(
+            "a multi update must use update operators, not a replacement",
+        ));
+    }
+    if upsert {
+        // Fails now, rather than only once nothing matches.
+        update.upsert_document(&filter)?;
+    }
+    Ok(UpdateStatement {
+        filter,
+        update,
+        multi,
+        upsert,
+    })
+}
+
+pub async fn update(ctx: &Context, cmd: Command<'_>) -> Result<Document, CommandError> {
+    let body = cmd.body;
+    let ns = Namespace::new(cmd.db, string_field(body, "update")?)?;
+    let ordered = bool_field(body, "ordered", true)?;
+    if is_set(body.get("let")) {
+        return Err(bad_value("update option 'let' is not supported"));
+    }
+    let statements: Vec<Result<UpdateStatement, Document>> = statements(cmd, "updates")?
+        .iter()
+        .enumerate()
+        .map(|(i, s)| parse_update(s).map_err(|e| write_error(i, e.code, e.message)))
+        .collect();
+
+    let collection = Collection::open(ns.keyspace());
+    let mut attempt = 0;
+    loop {
+        let tx = ctx.store.begin(true, TxIsolation::Snapshot).await?;
+        let outcome = match update_all(&*tx, &collection, &ns, &statements, ordered).await {
+            Ok(outcome) => outcome,
+            Err(e) => {
+                tx.discard();
+                return Err(e);
+            }
+        };
+        match tx.commit().await {
+            Ok(_) => {
+                let mut reply = doc! {
+                    "n": outcome.matched as i32,
+                    "nModified": outcome.modified as i32,
+                };
+                if !outcome.upserted.is_empty() {
+                    reply.insert("upserted", outcome.upserted);
+                }
+                if !outcome.errors.is_empty() {
+                    reply.insert("writeErrors", outcome.errors);
+                }
+                reply.insert("ok", 1);
+                return Ok(reply);
+            }
+            Err(kv::kv::Error::Conflict) if attempt < ctx.conflict_retry_count => {
+                attempt += 1;
+                tracing::debug!(ns = %ns.full_name(), attempt, "write conflict, rerunning");
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+}
+
+#[derive(Default)]
+struct UpdateOutcome {
+    /// Documents matched, plus documents upserted.
+    matched: usize,
+    modified: usize,
+    /// `{index, _id}` for each upsert that inserted.
+    upserted: Vec<Document>,
+    errors: Vec<Document>,
+}
+
+async fn update_all(
+    tx: &dyn Tx,
+    collection: &Collection,
+    ns: &Namespace,
+    statements: &[Result<UpdateStatement, Document>],
+    ordered: bool,
+) -> Result<UpdateOutcome, CommandError> {
+    let mut outcome = UpdateOutcome::default();
+    // Documents written by earlier statements.
+    let mut touched = BTreeSet::new();
+    for (i, statement) in statements.iter().enumerate() {
+        let failure = match statement {
+            Err(write_error) => write_error.clone(),
+            Ok(s) => match update_one(tx, collection, ns, s, &mut touched).await? {
+                Ok(UpdateResult::Updated { matched, modified }) => {
+                    outcome.matched += matched;
+                    outcome.modified += modified;
+                    continue;
+                }
+                Ok(UpdateResult::Upserted(id)) => {
+                    outcome.matched += 1;
+                    outcome.upserted.push(doc! { "index": i as i32, "_id": id });
+                    continue;
+                }
+                Err(e) => write_error(i, e.code, e.message),
+            },
+        };
+        outcome.errors.push(failure);
+        if ordered {
+            break;
+        }
+    }
+    Ok(outcome)
+}
+
+enum UpdateResult {
+    Updated {
+        matched: usize,
+        modified: usize,
+    },
+    /// Nothing matched, so the upsert inserted a document with this `_id`.
+    Upserted(Bson),
+}
+
+/// Runs one update statement. The outer error fails the command; the inner
+/// one is the statement's write error, and leaves nothing written.
+async fn update_one(
+    tx: &dyn Tx,
+    collection: &Collection,
+    ns: &Namespace,
+    s: &UpdateStatement,
+    touched: &mut BTreeSet<DocumentId>,
+) -> Result<Result<UpdateResult, CommandError>, CommandError> {
+    let matches = find_matches(tx, collection, &s.filter, !s.multi, touched).await?;
+    if matches.is_empty() {
+        if !s.upsert {
+            return Ok(Ok(UpdateResult::Updated {
+                matched: 0,
+                modified: 0,
+            }));
+        }
+        return Ok(
+            match upsert(tx, collection, ns, &s.update, &s.filter).await? {
+                Ok((id, doc)) => {
+                    touched.insert(id);
+                    Ok(UpdateResult::Upserted(
+                        doc.get("_id").cloned().unwrap_or(Bson::Null),
+                    ))
+                }
+                Err(e) => Err(e),
+            },
+        );
+    }
+    // Work out every new document before writing any.
+    let mut writes = vec![];
+    for (id, old) in &matches {
+        let new = match apply_update(&s.update, old) {
+            Ok(new) => new,
+            Err(e) => return Ok(Err(e)),
+        };
+        if let Some(new) = new {
+            writes.push((id, new));
+        }
+    }
+    let modified = writes.len();
+    for (id, new) in writes {
+        collection.put(tx, id, new).await?;
+        touched.insert(id.clone());
+    }
+    Ok(Ok(UpdateResult::Updated {
+        matched: matches.len(),
+        modified,
+    }))
+}
+
+/// The document `update` turns `old` into, or `None` if it leaves it as it
+/// is (byte for byte, field order included).
+fn apply_update(update: &Update, old: &Document) -> Result<Option<Document>, CommandError> {
+    let new = update.apply(old)?;
+    let bytes = |doc: &Document| {
+        let mut out = Vec::new();
+        doc.to_writer(&mut out).map(|()| out)
+    };
+    let (old_bytes, new_bytes) = (bytes(old), bytes(&new));
+    if matches!((&old_bytes, &new_bytes), (Ok(a), Ok(b)) if a == b) {
+        return Ok(None);
+    }
+    if new_bytes.map_or(usize::MAX, |b| b.len()) > MAX_BSON_OBJECT_SIZE {
+        return Err(bad_value(format!(
+            "document is larger than {MAX_BSON_OBJECT_SIZE} bytes after the update"
+        )));
+    }
+    Ok(Some(new))
+}
+
+/// Inserts the document an upsert makes when `filter` matched nothing. The
+/// outer error fails the command; the inner one is the statement's.
+async fn upsert(
+    tx: &dyn Tx,
+    collection: &Collection,
+    ns: &Namespace,
+    update: &Update,
+    filter: &Filter,
+) -> Result<Result<(DocumentId, Document), CommandError>, CommandError> {
+    let prepared = update
+        .upsert_document(filter)
+        .and_then(|doc| prepare_insert(&doc));
+    let (id, doc) = match prepared {
+        Ok(prepared) => prepared,
+        Err(e) => return Ok(Err(e)),
+    };
+    if encoded_len(&doc) > MAX_BSON_OBJECT_SIZE {
+        return Ok(Err(bad_value(format!(
+            "document is larger than {MAX_BSON_OBJECT_SIZE} bytes"
+        ))));
+    }
+    collection.create(tx).await?;
+    match collection.insert(tx, &id, doc.clone()).await {
+        Ok(_) => Ok(Ok((id, doc))),
+        Err(document::Error::AlreadyExists) => Ok(Err(CommandError::new(
+            ErrorCode::DuplicateKey,
+            format!(
+                "E11000 duplicate key error collection: {} dup key: {{ _id: {} }}",
+                ns.full_name(),
+                doc.get("_id").expect("prepared documents have an _id")
+            ),
+        ))),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// The documents `filter` matches as `tx` sees them, in id order: all of
+/// them, or only the first. `touched` are the ids this command has already
+/// written in `tx`. A scan isn't relied on to show a transaction's own
+/// writes, so those documents are read with point reads instead.
+async fn find_matches(
+    tx: &dyn Tx,
+    collection: &Collection,
+    filter: &Filter,
+    one: bool,
+    touched: &BTreeSet<DocumentId>,
+) -> Result<Vec<(DocumentId, Document)>, CommandError> {
+    if let Some(id) = filter.id_equality().filter(|id| id_lookup_is_exact(id)) {
+        let id = encode_id(id)?;
+        return Ok(match collection.get(tx, &id).await? {
+            Some(stored) if filter.matches(&stored.doc) => vec![(id, stored.doc)],
+            _ => vec![],
+        });
+    }
+    let mut found = vec![];
+    let mut scan = collection.scan(tx, ScanSpec::default()).await?;
+    let scanned = async {
+        while let Some(stored) = scan.next().await? {
+            if !touched.contains(&stored.id) && filter.matches(&stored.doc) {
+                found.push((stored.id, stored.doc));
+                if one {
+                    break;
+                }
+            }
+        }
+        Ok::<_, CommandError>(())
+    }
+    .await;
+    scan.close().await?;
+    scanned?;
+    for id in touched {
+        if let Some(stored) = collection.get(tx, id).await? {
+            if filter.matches(&stored.doc) {
+                found.push((stored.id, stored.doc));
+            }
+        }
+    }
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    if one {
+        found.truncate(1);
+    }
+    Ok(found)
+}
+
+/// `findAndModify` options that aren't implemented. Rejected rather than
+/// ignored.
+const UNSUPPORTED_FIND_AND_MODIFY_OPTIONS: &[&str] = &["arrayFilters", "collation", "hint", "let"];
+
+/// `findAndModify`: updates or removes one document and returns it, before
+/// or after the change. With a `sort`, the first match in that order is the
+/// one changed; otherwise the first in id order.
+pub async fn find_and_modify(ctx: &Context, cmd: Command<'_>) -> Result<Document, CommandError> {
+    let body = cmd.body;
+    let ns = Namespace::new(cmd.db, string_field(body, "findAndModify")?)?;
+    let filter = parse_filter(body.get("query"))?;
+    let sort = match body.get("sort") {
+        None | Some(Bson::Null) => None,
+        Some(Bson::Document(d)) => SortSpec::parse(d)?,
+        Some(_) => return Err(bad_value("'sort' must be a document")),
+    };
+    let remove = bool_field(body, "remove", false)?;
+    let return_new = bool_field(body, "new", false)?;
+    let upsert_requested = bool_field(body, "upsert", false)?;
+    let projection = parse_projection(body.get("fields"), "fields")?;
+    let update = match body.get("update") {
+        None | Some(Bson::Null) => None,
+        Some(u) => Some(Update::parse(u)?),
+    };
+    for option in UNSUPPORTED_FIND_AND_MODIFY_OPTIONS {
+        if is_set(body.get(*option)) {
+            return Err(bad_value(format!(
+                "findAndModify option '{option}' is not supported"
+            )));
+        }
+    }
+    let change = match (remove, update) {
+        (true, Some(_)) => return Err(bad_value("findAndModify can't both remove and update")),
+        (false, None) => return Err(bad_value("findAndModify needs 'remove' or 'update'")),
+        (true, None) if return_new || upsert_requested => {
+            return Err(bad_value(
+                "findAndModify can't remove with 'new' or 'upsert'",
+            ))
+        }
+        (true, None) => None,
+        (false, Some(update)) => {
+            if upsert_requested {
+                update.upsert_document(&filter)?;
+            }
+            Some(update)
+        }
+    };
+
+    let collection = Collection::open(ns.keyspace());
+    let mut attempt = 0;
+    loop {
+        let tx = ctx.store.begin(true, TxIsolation::Snapshot).await?;
+        let modified = modify_one(
+            &*tx,
+            &collection,
+            &ns,
+            &filter,
+            sort.as_ref(),
+            change.as_ref(),
+            upsert_requested,
+            return_new,
+        )
+        .await;
+        let (value, last_error) = match modified {
+            Ok(modified) => modified,
+            Err(e) => {
+                tx.discard();
+                return Err(e);
+            }
+        };
+        match tx.commit().await {
+            Ok(_) => {
+                let value = match value {
+                    Some(doc) => Bson::Document(match &projection {
+                        Some(p) => p.apply(doc),
+                        None => doc,
+                    }),
+                    None => Bson::Null,
+                };
+                return Ok(doc! { "lastErrorObject": last_error, "value": value, "ok": 1 });
+            }
+            Err(kv::kv::Error::Conflict) if attempt < ctx.conflict_retry_count => {
+                attempt += 1;
+                tracing::debug!(ns = %ns.full_name(), attempt, "write conflict, rerunning");
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+}
+
+/// Makes `findAndModify`'s change in `tx`. Returns the document to reply
+/// with (unprojected) and the `lastErrorObject`.
+#[allow(clippy::too_many_arguments)]
+async fn modify_one(
+    tx: &dyn Tx,
+    collection: &Collection,
+    ns: &Namespace,
+    filter: &Filter,
+    sort: Option<&SortSpec>,
+    update: Option<&Update>,
+    upsert_requested: bool,
+    return_new: bool,
+) -> Result<(Option<Document>, Document), CommandError> {
+    let target = match sort {
+        Some(sort) => match read_sorted(tx, collection, filter, sort, 0, Some(1))
+            .await?
+            .pop_front()
+        {
+            Some(doc) => {
+                let id = doc.get("_id").ok_or_else(|| {
+                    CommandError::new(ErrorCode::InternalError, "stored document has no _id")
+                })?;
+                Some((encode_id(id)?, doc))
+            }
+            None => None,
+        },
+        None => find_matches(tx, collection, filter, true, &BTreeSet::new())
+            .await?
+            .pop(),
+    };
+
+    let Some(update) = update else {
+        // Remove.
+        return Ok(match target {
+            Some((id, old)) => {
+                collection.delete(tx, &id).await?;
+                (Some(old), doc! { "n": 1 })
+            }
+            None => (None, doc! { "n": 0 }),
+        });
+    };
+    match target {
+        Some((id, old)) => {
+            let new = match apply_update(update, &old)? {
+                Some(new) => {
+                    collection.put(tx, &id, new.clone()).await?;
+                    new
+                }
+                None => old.clone(),
+            };
+            let value = if return_new { new } else { old };
+            Ok((Some(value), doc! { "n": 1, "updatedExisting": true }))
+        }
+        None if upsert_requested => {
+            let (_, doc) = upsert(tx, collection, ns, update, filter).await??;
+            let id = doc.get("_id").cloned().unwrap_or(Bson::Null);
+            let value = return_new.then_some(doc);
+            Ok((
+                value,
+                doc! { "n": 1, "updatedExisting": false, "upserted": id },
+            ))
+        }
+        None => Ok((None, doc! { "n": 0, "updatedExisting": false })),
+    }
+}
+
 /// One batch of a read.
 struct Batch {
     docs: Vec<Document>,
@@ -653,6 +1117,15 @@ fn statements<'a>(cmd: Command<'a>, field: &str) -> Result<Vec<&'a Document>, Co
         )));
     }
     Ok(docs)
+}
+
+/// A projection option (`find`'s `projection`, `findAndModify`'s `fields`).
+fn parse_projection(value: Option<&Bson>, field: &str) -> Result<Option<Projection>, CommandError> {
+    match value {
+        None | Some(Bson::Null) => Ok(None),
+        Some(Bson::Document(d)) => Projection::parse(d),
+        Some(_) => Err(bad_value(format!("'{field}' must be a document"))),
+    }
 }
 
 fn parse_filter(filter: Option<&Bson>) -> Result<Filter, CommandError> {

@@ -156,7 +156,7 @@ test("unsupported filters and options are rejected, not ignored", async (db) => 
     assertEquals(err.code, 2, JSON.stringify(filter));
   }
   const projected = await assertRejects(
-    () => people.find({}, { projection: { name: 1 } }).toArray(),
+    () => people.find({}, { projection: { "addr.city": 1 } }).toArray(),
     MongoServerError,
   );
   assertEquals(projected.code, 2);
@@ -436,5 +436,265 @@ test("find sort rejects what it can't do", async (db) => {
       MongoServerError,
     );
     assertEquals(err.codeName, "BadValue", JSON.stringify(sort));
+  }
+});
+
+// ---- projection ----
+
+test("find projections include or exclude top-level fields", async (db) => {
+  await seedPeople(db);
+  const people = db.collection<Doc>("people");
+  const find = (projection: object, filter: object = { _id: { $lte: 2 } }) =>
+    people.find(filter, { projection }).toArray();
+  assertEquals(await find({ name: 1 }), [{ _id: 1, name: "ann" }, { _id: 2, name: "bob" }]);
+  // Included fields come back in the document's own order.
+  assertEquals(await find({ age: 1, name: 1, _id: 0 }), [
+    { name: "ann", age: 31 },
+    { name: "bob", age: 25 },
+  ]);
+  assertEquals(await find({ tags: 0, addr: 0, age: 0 }), [
+    { _id: 1, name: "ann" },
+    { _id: 2, name: "bob" },
+  ]);
+  assertEquals(await find({ _id: 0, name: 0, tags: 0, addr: 0 }), [{ age: 31 }, { age: 25 }]);
+  // A missing included field is left out.
+  assertEquals(await find({ nick: 1 }, { _id: { $in: [1, 4] } }), [{ _id: 1 }, { _id: 4, nick: null }]);
+  // Projections apply to every batch, sorted or not.
+  const paged = await people.find({}, { projection: { _id: 1 }, batchSize: 2 }).toArray();
+  assertEquals(paged, [{ _id: 1 }, { _id: 2 }, { _id: 3 }, { _id: 4 }, { _id: 5 }]);
+  const sorted = await people.find({}, { projection: { name: 1, _id: 0 }, sort: { name: -1 }, batchSize: 2 })
+    .toArray();
+  assertEquals(sorted.map((d) => Object.keys(d)), [["name"], ["name"], ["name"], ["name"], ["name"]]);
+  assertEquals(sorted.map((d) => d.name), ["ed", "di", "cy", "bob", "ann"]);
+
+  for (const projection of [{ name: 1, age: 0 }, { "addr.city": 1 }, { tags: { $slice: 1 } }, { name: "yes" }]) {
+    const err = await assertRejects(
+      () => db.command({ find: "people", projection }),
+      MongoServerError,
+    );
+    assertEquals(err.codeName, "BadValue", JSON.stringify(projection));
+  }
+});
+
+// ---- update ----
+
+test("updateOne and updateMany with $set and $unset", async (db) => {
+  await seedPeople(db);
+  const people = db.collection<Doc>("people");
+  const one = await people.updateOne({ name: "ann" }, { $set: { age: 32, "addr.zip": 2, "x.y": true } });
+  assertEquals([one.matchedCount, one.modifiedCount, one.upsertedCount], [1, 1, 0]);
+  // Existing fields change in place, new ones are appended, embedded documents are created.
+  assertEquals(await people.findOne({ _id: 1 }), {
+    _id: 1,
+    name: "ann",
+    age: 32,
+    tags: ["a", "b"],
+    addr: { city: "leeds", zip: 2 },
+    x: { y: true },
+  });
+
+  const many = await people.updateMany({ age: { $gte: 30 } }, { $unset: { tags: "", nope: "" } });
+  assertEquals([many.matchedCount, many.modifiedCount], [2, 2]);
+  assertEquals((await people.findOne({ _id: 3 }))!.tags, undefined);
+
+  // A match that ends up unchanged counts as matched, not modified.
+  const same = await people.updateOne({ _id: 2 }, { $set: { name: "bob" } });
+  assertEquals([same.matchedCount, same.modifiedCount], [1, 0]);
+  const none = await people.updateMany({ name: "zed" }, { $set: { a: 1 } });
+  assertEquals([none.matchedCount, none.modifiedCount], [0, 0]);
+  // Only the first match, in _id order, without multi.
+  const first = await people.updateOne({}, { $set: { first: true } });
+  assertEquals(first.modifiedCount, 1);
+  assertEquals(await ids(db, { first: true }), [1]);
+});
+
+test("replaceOne keeps the _id, and upserts", async (db) => {
+  const c = db.collection<Doc>("c");
+  await c.insertOne({ _id: 1, a: 1, b: 2 });
+  const replaced = await c.replaceOne({ a: 1 }, { z: 9 });
+  assertEquals([replaced.matchedCount, replaced.modifiedCount], [1, 1]);
+  assertEquals(await c.findOne({ _id: 1 }), { _id: 1, z: 9 });
+
+  const err = await assertRejects(() => c.replaceOne({ _id: 1 }, { _id: 2, z: 1 }), MongoServerError);
+  assertEquals(err.code, 2);
+  assertEquals(await c.findOne({ _id: 1 }), { _id: 1, z: 9 });
+
+  // Nothing matches: the replacement is inserted, with the filter's _id if it has none of its own.
+  const byId = await c.replaceOne({ _id: 5 }, { k: "v" }, { upsert: true });
+  assertEquals([byId.matchedCount, byId.modifiedCount, byId.upsertedCount], [0, 0, 1]);
+  assertEquals(byId.upsertedId as unknown, 5);
+  assertEquals(await c.findOne({ _id: 5 }), { _id: 5, k: "v" });
+  const generated = await c.replaceOne({ k: "nope" }, { k: "new" }, { upsert: true });
+  assert(generated.upsertedId instanceof ObjectId);
+  assertEquals(await c.findOne({ _id: generated.upsertedId }), { _id: generated.upsertedId, k: "new" });
+  // A match is replaced, not upserted.
+  const matched = await c.replaceOne({ k: "new" }, { k: "newer" }, { upsert: true });
+  assertEquals([matched.matchedCount, matched.upsertedCount], [1, 0]);
+  assertEquals((await c.find({}).toArray()).length, 3);
+});
+
+test("a failed update statement writes nothing", async (db) => {
+  const c = db.collection<Doc>("c");
+  await c.insertMany([{ _id: 1, a: { b: 1 } }, { _id: 2, a: 5 }, { _id: 3, a: { b: 3 } }]);
+  // Doc 2 can't take a.b, so the multi update changes none of them.
+  const err = await assertRejects(
+    () => c.updateMany({}, { $set: { "a.b": 0 } }),
+    MongoServerError,
+  );
+  assertEquals(err.code, 2);
+  assertEquals((await c.find({}).toArray()).map((d) => d.a), [{ b: 1 }, 5, { b: 3 }]);
+
+  // Ordered statements after a failed one don't run; unordered ones do.
+  const ordered = await db.command({
+    update: "c",
+    updates: [
+      { q: { _id: 1 }, u: { $set: { x: 1 } } },
+      { q: { _id: 2 }, u: { $set: { "a.b": 1 } } },
+      { q: { _id: 3 }, u: { $set: { x: 1 } } },
+    ],
+  });
+  assertEquals([ordered.n, ordered.nModified, ordered.writeErrors.length, ordered.writeErrors[0].index], [1, 1, 1, 1]);
+  const unordered = await db.command({
+    update: "c",
+    ordered: false,
+    updates: [
+      { q: { _id: 2 }, u: { $set: { "a.b": 1 } } },
+      { q: { _id: 3 }, u: { $set: { x: 1 } } },
+    ],
+  });
+  assertEquals([unordered.n, unordered.writeErrors.length], [1, 1]);
+  assertEquals(await ids2(db, "c"), [1, 2, 3]);
+  assertEquals((await c.find({ x: 1 }).toArray()).map((d) => d._id), [1, 3]);
+});
+
+test("later update statements see earlier ones", async (db) => {
+  const c = db.collection<Doc>("c");
+  await c.insertMany([{ _id: 1, s: "a" }, { _id: 2, s: "a" }]);
+  const reply = await db.command({
+    update: "c",
+    updates: [
+      { q: { s: "a" }, u: { $set: { s: "b" } }, multi: true },
+      { q: { s: "b" }, u: { $set: { s: "c" } }, multi: true },
+      { q: { k: 1 }, u: { k: 1, s: "c" }, upsert: true },
+      { q: { s: "c" }, u: { $set: { s: "d" } }, multi: true },
+    ],
+  });
+  // 2 + 2 matched, 1 upserted, then all 3.
+  assertEquals([reply.n, reply.nModified], [8, 7]);
+  assertEquals(reply.upserted.map((u: Doc) => u.index), [2]);
+  assertEquals((await c.find({}).toArray()).map((d) => d.s), ["d", "d", "d"]);
+});
+
+test("unsupported updates are rejected, not ignored", async (db) => {
+  const c = db.collection<Doc>("c");
+  await c.insertOne({ _id: 1, n: 1 });
+  for (
+    const u of [
+      { $inc: { n: 1 } },
+      { $set: { n: 2 }, other: 1 },
+      [{ $set: { n: 2 } }],
+      { $set: { n: 2, "n.x": 1 } },
+      { $unset: { _id: 1 } },
+    ]
+  ) {
+    const reply = await db.command({ update: "c", updates: [{ q: {}, u }] });
+    assertEquals(reply.writeErrors?.[0]?.code, 2, JSON.stringify(u));
+  }
+  // Upserting with update operators isn't supported yet, even when something matches.
+  const upsert = await db.command({ update: "c", updates: [{ q: { _id: 1 }, u: { $set: { n: 2 } }, upsert: true }] });
+  assertEquals(upsert.writeErrors?.[0]?.code, 2);
+  for (const option of [{ collation: { locale: "en" } }, { arrayFilters: [{ x: 1 }] }, { hint: "x" }]) {
+    const reply = await db.command({ update: "c", updates: [{ q: {}, u: { $set: { n: 2 } }, ...option }] });
+    assertEquals(reply.writeErrors?.[0]?.code, 2, JSON.stringify(option));
+  }
+  assertEquals(await c.findOne({}), { _id: 1, n: 1 });
+});
+
+// ---- findAndModify ----
+
+test("findOneAndUpdate, findOneAndReplace and findOneAndDelete", async (db) => {
+  const c = db.collection<Doc>("c");
+  await c.insertMany([{ _id: 1, v: 3, s: "x" }, { _id: 2, v: 1, s: "x" }, { _id: 3, v: 2, s: "y" }]);
+
+  // The document before the change, by default; the first match in sort order.
+  const before = await c.findOneAndUpdate({ s: "x" }, { $set: { v: 10 } }, { sort: { v: 1 } });
+  assertEquals(before, { _id: 2, v: 1, s: "x" });
+  const after = await c.findOneAndUpdate(
+    { s: "x" },
+    { $set: { t: true } },
+    { returnDocument: "after", projection: { t: 1, _id: 0 } },
+  );
+  assertEquals(after, { t: true });
+  assertEquals(await c.findOne({ _id: 1 }), { _id: 1, v: 3, s: "x", t: true });
+  assertEquals(await c.findOneAndUpdate({ s: "zzz" }, { $set: { a: 1 } }), null);
+
+  const meta = await c.findOneAndUpdate({ _id: 3 }, { $set: { v: 2 } }, { includeResultMetadata: true });
+  assertEquals(meta.lastErrorObject, { n: 1, updatedExisting: true });
+
+  const replaced = await c.findOneAndReplace({ _id: 3 }, { r: 1 }, { returnDocument: "after" });
+  assertEquals(replaced, { _id: 3, r: 1 });
+
+  // Upsert, as Axon's snapshot store does.
+  const upserted = await c.findOneAndReplace({ agg: "a1" }, { agg: "a1", seq: 5 }, {
+    upsert: true,
+    includeResultMetadata: true,
+  });
+  assertEquals(upserted.value, null);
+  assertEquals(upserted.lastErrorObject?.updatedExisting, false);
+  assert(upserted.lastErrorObject?.upserted instanceof ObjectId);
+  const again = await c.findOneAndReplace({ agg: "a1" }, { agg: "a1", seq: 6 }, {
+    upsert: true,
+    returnDocument: "after",
+  });
+  assertEquals(again, { _id: upserted.lastErrorObject?.upserted, agg: "a1", seq: 6 });
+  assertEquals((await c.find({ agg: "a1" }).toArray()).length, 1);
+  const created = await c.findOneAndReplace({ _id: 9 }, { n: 1 }, { upsert: true, returnDocument: "after" });
+  assertEquals(created, { _id: 9, n: 1 });
+
+  const deleted = await c.findOneAndDelete({ s: "x" }, { sort: { _id: -1 } });
+  assertEquals(deleted, { _id: 2, v: 10, s: "x" });
+  assertEquals(await c.findOneAndDelete({ s: "nope" }), null);
+  assertEquals(await ids2(db, "c"), [1, 3, 9, upserted.lastErrorObject?.upserted]);
+});
+
+test("findAndModify rejects what it can't do", async (db) => {
+  await db.collection<Doc>("c").insertOne({ _id: 1 });
+  for (
+    const cmd of [
+      { query: {} },
+      { query: {}, remove: true, update: { a: 1 } },
+      { query: {}, remove: true, new: true },
+      { query: {}, update: { $inc: { a: 1 } } },
+      { query: {}, update: { $set: { a: 1 } }, upsert: true },
+      { query: {}, update: [{ $set: { a: 1 } }] },
+      { query: {}, update: { a: 1 }, collation: { locale: "en" } },
+      { query: {}, update: { a: 1 }, fields: { "a.b": 1 } },
+    ]
+  ) {
+    const err = await assertRejects(
+      () => db.command({ findAndModify: "c", ...cmd }),
+      MongoServerError,
+    );
+    assertEquals(err.codeName, "BadValue", JSON.stringify(cmd));
+  }
+  assertEquals(await db.collection<Doc>("c").findOne({}), { _id: 1 });
+});
+
+test("concurrent token claims with findOneAndUpdate: exactly one wins", async (db) => {
+  // Axon's token store claims a segment by setting the owner only where it's unowned.
+  const tokens = db.collection<Doc>("tokens");
+  for (let round = 0; round < 5; round++) {
+    await tokens.insertOne({ processorName: "p", segment: round, owner: null });
+    const results = await Promise.all(
+      Array.from({ length: 10 }, (_, i) =>
+        tokens.findOneAndUpdate(
+          { processorName: "p", segment: round, $or: [{ owner: null }, { owner: `node${i}` }] },
+          { $set: { owner: `node${i}` } },
+          { returnDocument: "after" },
+        )),
+    );
+    const winners = results.filter((r) => r !== null);
+    assertEquals(winners.length, 1, `round ${round}`);
+    assertEquals((await tokens.findOne({ segment: round }))!.owner, winners[0]!.owner);
   }
 });
