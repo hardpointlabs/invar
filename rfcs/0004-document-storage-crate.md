@@ -422,7 +422,7 @@ async fn find(&self, tx, filter: Filter) -> Result<Box<dyn DocumentCursor>>;
 fn explain(&self, filter: &Filter) -> Plan;
 
 // index DDL
-async fn create_index(&self, tx, spec: IndexSpec) -> Result<IndexId>;
+async fn create_index(&self, tx, spec: IndexSpec) -> Result<CreateIndex>;   // see Unique indexes
 async fn drop_index(&self, tx, id: IndexId) -> Result<()>;
 async fn indexes(&self, tx) -> Result<Vec<IndexDefinition>>;
 async fn index_stats(&self, tx, id) -> Result<IndexStats>;       // entries, estimated bytes
@@ -538,7 +538,7 @@ routine above changes as follows for unique indexes.
   1. `get(entry(k))`. If it is absent, set it to `01 <own id>`.
   2. If it is owned by this document, leave it.
   3. If it is owned by another document `O`, read `O`'s record. If `O` is live *and* `extract(O)` contains
-     `k`, fail with `IndexError::DuplicateKey { index, key }`. Otherwise the entry is stale: overwrite it with
+     `k`, fail with `IndexError::DuplicateKey` (below). Otherwise the entry is stale: overwrite it with
      `01 <own id>`.
 * **Remove** (`k` in `k_old \ k_new`): `get(entry(k))` and delete it **only if this document owns it**. An
   entry owned by another document belongs to that document. That happens when this document's entry went
@@ -569,7 +569,7 @@ conflict, just as two with `a: 1` do. With `missing_as_null` (see [Extraction](#
 is the same key as `null`, so at most one document has a null or missing `a`, unless the index is sparse or
 partial and leaves it out. The rule applies per field of a compound index: `{a: 1}` and `{a: 1, b: null}`
 conflict on a unique `(a, b)` index. Without the option, missing and `null` are two different keys. With a multikey field, every distinct element is its own entry, so two documents conflict if
-they share any element. One document may repeat an element, because extraction de-duplicates per document.
+they share even one element. One document may repeat an element, because extraction de-duplicates per document.
 A sparse or partial unique index constrains only the documents it holds entries for.
 
 **Building a unique index.** Building over existing documents can fail part-way, and writers maintaining a
@@ -589,9 +589,44 @@ problems, a unique index is built **offline**:
   startup, usually over empty or small collections) that is acceptable. An online unique build is left
   open (see Unresolved Questions).
 
-**DDL idempotency** is a host concern, but the crate supports it: `create_index` with a spec identical to an
-existing index (fields, directions, options) returns the existing `IndexId` and writes nothing, so a client
-that ensures its indexes on every start (Axon does) is cheap after the first time.
+**What the crate reports, and what it leaves to the host.** Replies to clients (error codes, message
+wording, which details to show) are protocol decisions, so the crate returns structured results and never
+decides how a protocol reacts.
+
+* A unique violation is
+  ```rust
+  IndexError::DuplicateKey {
+      index: IndexId,
+      name: String,
+      values: Vec<(DocumentPath, Value)>,  // the conflicting key: one value per indexed field
+      existing: DocumentId,                // the document that owns the key
+  }
+  ```
+  `values` come from the document being written, at extraction time, so they do not depend on the key
+  encoding being invertible (it is not, in version 1). For a multikey field the value is the array element
+  that clashed, not the whole array. With `missing_as_null`, a missing field is reported as `Null`.
+* `create_index` compares the requested spec with the catalog by name and by *key* (fields and
+  directions), and only writes when neither matches:
+  ```rust
+  pub enum CreateIndex {
+      Created(IndexId),
+      /// Same name, same key, same options: nothing written.
+      AlreadyExists(IndexId),
+      /// An existing index has the requested name, or the requested key, but not both
+      /// with identical options. Nothing written; the host decides whether that is an error.
+      Clash {
+          by_name: Option<IndexDefinition>,
+          by_key: Option<IndexDefinition>,
+      },
+  }
+  ```
+  Re-creating an identical index is therefore cheap and idempotent (Axon does it on every start), and the
+  host decides, for example, that the same key under a different name is an error and an identical
+  re-creation is not. As written, a collection holds at most one index per key. A host that needs several on
+  one key (differing only in their partial filter, say) would need `by_key` to become a list and `Clash` to
+  stop meaning "nothing written"; no host needs that yet.
+* A failed unique build returns the `DuplicateKey` from the backfill, with `existing` set to the first of the
+  two documents it found.
 
 ### Build and drop
 
@@ -823,11 +858,6 @@ as `SET` works). If that is not acceptable, use RFC 0001's two-release pattern (
 > and the numeric-field-name-as-index rule, plus type ordering in `NaturalOrder` and `null_matches_missing`)
 > are placeholders chosen from first principles. When the second `PathLanguage`/comparator is built I will
 > need the exact rules supplied rather than inferred.
-
-> **Open Question:** Other unique semantics docdb must match: (a) whether a multikey unique index conflicts
-> on any shared element, as written; (b) the `DuplicateKey` reply beyond its numeric code (message wording,
-> and any fields naming the index or key); (c) what index creation replies when a name is reused with a
-> different spec, or a spec is given under a different name.
 
 > **Open Question:** Online unique builds. The offline build blocks writes to the collection. An online
 > build needs a rule for writers that meet a duplicate while the index is `Building`: fail the write, or
