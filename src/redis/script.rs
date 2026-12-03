@@ -1337,6 +1337,30 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn implicit_vararg_arg_table_from_lua_5_1() {
+        // Redis embeds Lua 5.1, where a vararg function whose body never uses `...` gets an
+        // implicit `arg` table. This is the exact helper from Inngest's lease scavenger script.
+        let script = r#"
+            local function call(command, ...)
+               return redis.call(command, unpack(arg))
+            end
+            call("ZADD", KEYS[1], 10, "a", 20, "b", 30, "c")
+            return call("ZCOUNT", KEYS[1], "-inf", 25)
+        "#;
+        let reply = exec(eval_op(script, &["{acct}:leases"], &[])).await;
+        assert_eq!(expect_integer(&reply), 2);
+
+        let reply = exec(eval_op(
+            "local function f(...) return {arg.n, unpack(arg)} end return f(10, 20, 30)",
+            &[],
+            &[],
+        ))
+        .await;
+        let got: Vec<_> = expect_array(&reply).iter().map(expect_integer).collect();
+        assert_eq!(got, vec![3, 10, 20, 30]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn tonumber_of_non_numeric_types_is_nil() {
         let reply = exec(eval_op(
             "return {tostring(tonumber(false)), tostring(tonumber(true)), tostring(tonumber({})), tostring(tonumber('abc'))}",

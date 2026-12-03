@@ -2779,6 +2779,14 @@
     "description": "string.gsub uses Lua patterns; only the first return value becomes the reply"
   },
   {
+    "name": "EVAL vararg function gets implicit arg table",
+    "command": ["EVAL", "local function f(...) return {arg.n, unpack(arg)} end return f(10, 20, 30)", "0"],
+    "expected": [3, 10, 20, 30],
+    "type": "array",
+    "version": "7.2.0",
+    "description": "As in Redis's Lua 5.1, a vararg function whose body never uses ... gets an implicit arg table with arg.n"
+  },
+  {
     "name": "EVAL returns nil",
     "command": ["EVAL", "return nil", "0"],
     "expected": null,
