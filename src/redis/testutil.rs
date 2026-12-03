@@ -6,10 +6,11 @@ use std::sync::Arc;
 
 use kv::fjall::FjallDb;
 
-use crate::common::{RedisStore, Session, WatchRegistry};
+use crate::common::{Session, WatchRegistry};
+use kv::kv::KeyValueStore;
 
 /// Opens a temporary Fjall-backed store.
-pub(crate) fn test_store() -> Arc<dyn RedisStore> {
+pub(crate) fn test_store() -> Arc<dyn KeyValueStore> {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.keep();
     Arc::new(FjallDb::temporary(&path).expect("fjall"))
