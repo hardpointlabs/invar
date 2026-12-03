@@ -345,9 +345,14 @@ each index definition.
 **Index entry keys** are built from the comparator's order-preserving bytes:
 
 ```
-non-unique:  I 02 <idx> <enc(f1)> <enc(f2)> … <doc id>      -> 00   (reserved byte; room for covered values)
-unique:      I 02 <idx> <enc(f1)> <enc(f2)> …                -> <doc id>
+non-unique:  I 02 <idx> <enc(f1)> <enc(f2)> … <doc id>      -> 00
+unique:      I 02 <idx> <enc(f1)> <enc(f2)> …                -> 01 <doc id>
 ```
+
+The first byte of every entry value is the **entry value format**: `00` means nothing follows, `01` means the
+owning document's id follows. It says how to read the value, not whether the index is unique; uniqueness is a
+property of the index definition, and one index only ever holds one kind of entry. The byte lets a `verify`
+pass decode an entry without the definition, and leaves room for later formats (covered values).
 
 Per-field encoding is `tag ++ payload`, self-delimiting so fields can be concatenated and the document id
 can follow raw:
@@ -370,6 +375,14 @@ Why unique indexes drop the id from the key: two concurrent transactions inserti
 the same unique value then write the *same key*, and `kv`'s write–write conflict detection turns what would
 otherwise be a phantom-read race under snapshot isolation into an ordinary `Error::Conflict` for the loser,
 without needing SSI.
+
+A marker cannot do this job, wherever it goes. If unique entries kept the id in the key and carried a flag
+(in the key or the value), checking for a duplicate would mean asking whether *any* key exists under
+`I 02 <idx> <enc(f1)> …`: a range read. `kv` promises only write–write conflict detection (`kv.rs`'s guarantee
+table), and docdb writes run at `TxIsolation::Snapshot`, so two inserters would both see an empty range,
+write different keys and both commit. A flag *in* the key would be worse still: it is the same byte on
+every entry of the index, so it only lengthens keys. Uniqueness comes from the key shape, so that the
+duplicate is a write to the same key.
 
 ## Collections
 
@@ -496,10 +509,7 @@ write/delete the record (revision+1)
   partial filter reads). Updates that touch only other fields skip the index entirely. `insert`, `put`
   and `delete` treat the whole document as changed.
 * Set differencing, not delete-all/insert-all: entries that don't change aren't rewritten.
-* **Unique.** Inserting key `k` does a point get; if present and owned by another document, verify the
-  owner is still live *and* still extracts `k` (entries may be stale); if so, `DuplicateKey`, otherwise
-  overwrite the stale entry. A concurrent insert of the same value collides on the same key at commit
-  (`Error::Conflict`).
+* **Unique.** Unique indexes add and remove entries differently; see [Unique indexes](#unique-indexes).
 * **Invariants.**
   1. *No missing entries*: every live record has an entry for each key each non-`Dropping` index extracts
      from it.
@@ -514,6 +524,67 @@ write/delete the record (revision+1)
   `FLUSHDB`, expiry) must call `Collection::delete`/`rename` (or, for `FLUSHDB`, drop `I`) for such keys.
   Today no Redis collection has indexes, so this is a no-op to introduce; it is a hard requirement of the
   `FT.CREATE` work, which should land with a test per command.
+
+### Unique indexes
+
+An entry key `k` of a unique index has exactly one owner, the document id in its value. The maintenance
+routine above changes as follows for unique indexes.
+
+* **Add** (`k` in `k_new \ k_old`):
+  1. `get(entry(k))`. If it is absent, set it to `01 <own id>`.
+  2. If it is owned by this document, leave it.
+  3. If it is owned by another document `O`, read `O`'s record. If `O` is live *and* `extract(O)` contains
+     `k`, fail with `IndexError::DuplicateKey { index, key }`. Otherwise the entry is stale: overwrite it with
+     `01 <own id>`.
+* **Remove** (`k` in `k_old \ k_new`): `get(entry(k))` and delete it **only if this document owns it**. An
+  entry owned by another document belongs to that document. That happens when this document's entry went
+  stale (lazy expiry, for example) and another document then took `k` over by step 3. An unconditional delete
+  would remove the other document's entry and break invariant 1. This applies to the expiry write path in
+  [Collections](#collections) as well.
+* **Check before write.** For one document write, every unique check, across every unique index, runs
+  before anything is written: entries, then the record. So a `DuplicateKey` on the second unique index leaves
+  nothing in the transaction from the first. This matters because the host may go on and commit the
+  transaction: docdb commits the statements of an `ordered: false` write that did not fail.
+* **Earlier writes in the same transaction count.** Two documents with the same value inserted by one
+  command (`insert` of `[{a: 1}, {a: 1}]`) must collide at step 1 or 3. This relies on `Tx::get` returning
+  the transaction's own uncommitted writes. Both backends delegate to their native transaction read, which
+  does this, but `kv` does not state it as a guarantee or test it. Phase 2 adds both.
+
+**Why this is enough under snapshot isolation.** A document can only come to own `k` by writing `entry(k)`
+(invariant 1). So two transactions that would *both* leave a live document owning `k` both write
+`entry(k)`, and `kv` lets only one commit. The loser gets `Error::Conflict`, the host reruns the
+command, and the rerun finds the winner's entry and fails with `DuplicateKey`. Every other interleaving
+reads a committed entry and decides from it. If that decision is `DuplicateKey`, the writer writes nothing,
+which is consistent with it being ordered before any concurrent change to `O`. The same holds when a write
+races the stale owner `O` being updated or deleted: both transactions write `entry(k)`.
+
+Equality is byte equality of the encoded key. So which values collide is decided by the comparator's
+encoding: `1`, `1.0` and `NumberLong(1)` collide (numbers are encoded by value, as docdb's `_id` keys are),
+strings compare by bytes (no collation), and `missing` and `null` are different keys (but see Unresolved
+Questions). With a multikey field, every distinct element is its own entry, so two documents conflict if
+they share any element. One document may repeat an element, because extraction de-duplicates per document.
+A sparse or partial unique index constrains only the documents it holds entries for.
+
+**Building a unique index.** Building over existing documents can fail part-way, and writers maintaining a
+`Building` unique index would get `DuplicateKey` from an index that may never become `Ready`. To avoid both
+problems, a unique index is built **offline**:
+
+* `create_index` holds the collection's `CatalogGate` write side for the whole build, so no document write
+  to the collection runs meanwhile. The definition is committed as `Building`, the backfill runs in batches
+  (each its own transaction, using the add rule above), and the state flips to `Ready`. `create_index`
+  returns only then.
+* The first `DuplicateKey` aborts the build. The definition goes to `Dropping` and is removed as for
+  `drop_index`. `create_index` returns the `DuplicateKey`.
+* A `Building` unique index found when the catalog is loaded belongs to a build that died with its
+  process. It is moved to `Dropping` before any writer uses the catalog. The client did not get a success
+  reply, so re-issuing `create_index` rebuilds it.
+* Writes to the collection wait for the build. For docdb's first consumer (Axon creates its indexes at
+  startup, usually over empty or small collections) that is acceptable. An online unique build is left
+  open (see Unresolved Questions).
+
+**DDL idempotency** is a host concern, but the crate supports it: `create_index` with a spec identical to an
+existing index (fields, directions, options) returns the existing `IndexId` and writes nothing, so a client
+that ensures its indexes on every start (Axon does) is cheap after the first time.
 
 ### Build and drop
 
@@ -559,7 +630,7 @@ the `Plan`, and `IndexStats` is exposed so a smarter planner above the crate can
 `index_scan` is also public: a query engine that plans for itself can scan index ranges directly (inclusive
 and exclusive bounds, prefix scans on compound indexes, cursor resume). Entry values are not invertible in
 version 1 of the encoding (numbers are normalised), so `IndexHit` returns the document id and raw key but
-not decoded values; covered reads are therefore not promised yet, and the reserved value byte leaves room
+not decoded values; covered reads are therefore not promised yet, and the entry value format byte leaves room
 for them.
 
 ## Transactions and errors
@@ -658,10 +729,13 @@ as `SET` works). If that is not acceptable, use RFC 0001's two-release pattern (
 
 1. **Crate + port (no indexes):** model, paths, resolver, mutations, record format, collection CRUD +
    `rename`, legacy decoder, port `json.rs`. No observable change; this is the shippable unit.
-2. **Single-field ordered indexes:** catalog, key encoding, maintenance, `Building/Ready`, `CatalogGate`,
-   equality/range `index_scan`, unique.
-3. **Filtering:** predicates, cursors, `find`/`explain`, multikey, compound, sparse/partial, `Or` via union
-   and `And` via intersection.
+2. **Ordered indexes, enforcement first:** catalog, key encoding, maintenance (multikey extraction
+   included, since writes must handle arrays at indexed paths), compound, unique with its offline build,
+   `Building/Ready`, `CatalogGate`, equality/range `index_scan`. No planner uses them yet. This is what
+   docdb's `createIndexes`/`listIndexes`/`dropIndexes` need for constraint enforcement (Axon's event store
+   needs a compound unique index), and reads stay correct without it.
+3. **Filtering:** predicates, cursors, `find`/`explain` (the planner, including multikey and compound
+   eligibility), sparse/partial, `Or` via union and `And` via intersection.
 4. **Additional kinds and comparators** (the `FT.*` attribute types; collation) and the Redis key-level
    command hooks.
 
@@ -680,6 +754,9 @@ as `SET` works). If that is not acceptable, use RFC 0001's two-release pattern (
 * **Whole-document rewrite per mutation** remains. Large documents cost O(size) per `JSON.NUMINCRBY`.
 * **Index maintenance has a correctness surface** (the invariants above, key-level Redis commands that must
   cooperate, the DDL gate) that no other Invar type has.
+* **Unique indexes cost reads on the write path:** a point get per added *and* per removed entry, plus a
+  record read when an entry is owned by another document. A unique build blocks writes to its collection
+  for the length of the build.
 * The planner is intentionally weak; callers expecting a general query optimiser will need the layer above.
 
 # Rationale / Alternatives
@@ -739,6 +816,18 @@ as `SET` works). If that is not acceptable, use RFC 0001's two-release pattern (
 > and the numeric-field-name-as-index rule, plus type ordering in `NaturalOrder` and `null_matches_missing`)
 > are placeholders chosen from first principles. When the second `PathLanguage`/comparator is built I will
 > need the exact rules supplied rather than inferred.
+
+> **Open Question:** Unique semantics docdb must match, which the papertrail does not cover and which I
+> will not infer: (a) whether a missing field and an explicit `null` are the same key in a unique index (as
+> written they are not, so one document without `a` and one with `a: null` can coexist; making them one key
+> is an extraction option, not a format change); (b) whether a multikey unique index conflicts on any
+> shared element, as written; (c) the `DuplicateKey` reply beyond code 11000 (errmsg wording, and any
+> fields naming the index or key); (d) what `createIndexes` replies when a name is reused with a
+> different spec, or a spec under a different name.
+
+> **Open Question:** Online unique builds. The offline build blocks writes to the collection. An online
+> build needs a rule for writers that meet a duplicate while the index is `Building`: fail the write, or
+> let it through and fail the build. Which one is a protocol decision.
 
 > **Open Question:** Parallel arrays in compound indexes are rejected at write time. Is a hard error the
 > right default, or should the write succeed and the index be marked not usable for those paths?
