@@ -18,9 +18,9 @@ use tokio::sync::watch;
 
 use crate::common::op::{DbError, DbResult, NoOp, QueuedOp, WireOp};
 use crate::common::registry::WatchRegistry;
+use crate::common::store::RedisStore;
 use crate::pubsub::PubSubRegistry;
 use crate::resp::{Protocol, RespValue};
-use kv::kv::KeyValueStore;
 
 static NEXT_CONNECTION_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -144,7 +144,7 @@ pub struct Session {
     /// The wire protocol negotiated with `HELLO`. The listener copies it onto
     /// the codec before sending each command's replies.
     protocol: Protocol,
-    store: Arc<dyn KeyValueStore>,
+    store: Arc<dyn RedisStore>,
     registry: Arc<WatchRegistry>,
     pubsub: Arc<PubSubRegistry>,
     blocking: BlockingSignal,
@@ -158,14 +158,14 @@ fn is_retryable_conflict(outcome: &Result<DbResult, DbError>) -> bool {
 
 impl Session {
     /// Creates a session with a new pub/sub registry. Only useful for testing.
-    pub fn new(store: Arc<dyn KeyValueStore>, registry: Arc<WatchRegistry>) -> Self {
+    pub fn new(store: Arc<dyn RedisStore>, registry: Arc<WatchRegistry>) -> Self {
         Self::new_with_pubsub(store, registry, Arc::new(PubSubRegistry::new()))
     }
 
     /// Creates a session with an explicit, shared pub/sub registry. Used by
     /// the listener so all connections on the same server share one registry.
     pub fn new_with_pubsub(
-        store: Arc<dyn KeyValueStore>,
+        store: Arc<dyn RedisStore>,
         registry: Arc<WatchRegistry>,
         pubsub: Arc<PubSubRegistry>,
     ) -> Self {
@@ -414,7 +414,7 @@ impl Session {
     }
 
     /// The shared key-value store for this connection.
-    pub fn store(&self) -> Arc<dyn KeyValueStore> {
+    pub fn store(&self) -> Arc<dyn RedisStore> {
         self.store.clone()
     }
 

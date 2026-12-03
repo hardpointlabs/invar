@@ -3358,7 +3358,7 @@ mod tests {
     /// write conflict, the way an optimistic store does when a concurrent
     /// writer got there first.
     struct ConflictingStore {
-        inner: std::sync::Arc<dyn kv::kv::KeyValueStore>,
+        inner: std::sync::Arc<dyn crate::common::RedisStore>,
         failures: std::sync::Arc<std::sync::atomic::AtomicUsize>,
         commit_attempts: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     }
@@ -3412,17 +3412,7 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl kv::kv::KeyValueStore for ConflictingStore {
-        fn new_entry(&self, key: Vec<u8>, value: Vec<u8>) -> kv::kv::Entry {
-            self.inner.new_entry(key, value)
-        }
-        async fn merge(
-            &self,
-            key: &[u8],
-            operand: &[u8],
-        ) -> Result<Option<kv::kv::WriteHandle>, kv::kv::Error> {
-            self.inner.merge(key, operand).await
-        }
+    impl crate::common::RedisStore for ConflictingStore {
         async fn begin(
             &self,
             mutating: bool,

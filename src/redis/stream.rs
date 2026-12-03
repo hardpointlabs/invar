@@ -37,9 +37,8 @@ use crate::common::namespace::{
 };
 use crate::common::op::{err_resp, DbError, DbOp, DbResult, QueuedOp, WireOp};
 use crate::common::session::Session;
-use crate::common::{BlockingSignal, Claim, ValueType, WatchRegistry};
+use crate::common::{BlockingSignal, Claim, RedisStore, ValueType, WatchRegistry};
 use crate::resp::RespValue;
-use kv::kv::KeyValueStore;
 
 /// Metadata type byte stamped on the sentinel entry.
 const TYPE_STREAM: u8 = ValueType::Stream as u8;
@@ -831,7 +830,7 @@ struct XReadStream {
 }
 
 struct XReadOp {
-    store: Arc<dyn KeyValueStore>,
+    store: Arc<dyn RedisStore>,
     registry: Arc<WatchRegistry>,
     streams: Vec<XReadStream>,
     ids: Vec<Option<StreamEntryId>>,
@@ -1447,11 +1446,11 @@ mod tests {
 
     /// Like [`exec`] but takes owned data so it can be spawned as a `'static`
     /// task (needed for blocking-read tests).
-    async fn exec_owned(op: QueuedOp, store: Arc<dyn KeyValueStore>) -> RespValue {
+    async fn exec_owned(op: QueuedOp, store: Arc<dyn RedisStore>) -> RespValue {
         crate::testutil::resp2(exec_owned_raw(op, store).await)
     }
 
-    async fn exec_owned_raw(op: QueuedOp, store: Arc<dyn KeyValueStore>) -> RespValue {
+    async fn exec_owned_raw(op: QueuedOp, store: Arc<dyn RedisStore>) -> RespValue {
         let tx = store
             .begin(op.is_mutating, TxIsolation::Snapshot)
             .await

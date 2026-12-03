@@ -32,9 +32,7 @@ scripting.
 - `./src`: implementation source
 - `./src/kv`: vendor-neutral abstraction over LSM-tree-based key-value stores. Gives a single interface to build upon with common minimum consistency and isolation guarantees
 - `./src/redis` package: main implementation code for the Redis listener. This includes RESP protocol parsing and the command implementations themselves
-- `./src/document`: protocol-neutral embedded document storage engine (BSON documents, collections, indexes) over `kv`, per the document storage crate RFC
-- `./src/docdb`: MongoDB wire protocol listener (framing, command dispatch, ObjectIds). A clean-room implementation built only from the specs in `./mongo/papertrail/research`: do not consult MongoDB's own documentation or any non-Apache-licensed code when working on it
-- `test`: a test suite where Deno boots a test script containing a Redis client (or, for docdb, the MongoDB driver), and runs through a set of commands with known expected responses, and evaluates the correctness of what comes back to the client. `run-tests.sh` starts one Redis daemon and one docdb daemon for it
+- `test`: a test suite where Deno boots a test script containing a Redis client, and runs through a set of Redis commands with known expected responses, and evaluates the correctness of what comes back to the client
 
 ## Development
 
@@ -42,7 +40,7 @@ This is a normal Rust project. To build:
 
 `cargo build`
 
-To run, the storage backend is a mandatory subcommand. For example, invoke the resulting executable as `./target/debug/invar --backend fjall` to spin up a daemon with Fjall and the Redis listener on `:6379`. Pass `--docdb-addr <host:port>` to serve the MongoDB wire protocol instead: a process serves either Redis (with its optional HTTP listener) or docdb, never both, so `--docdb-addr` can't be combined with `--redis-addr` or `--http-addr`.
+To run, the storage backend is a mandatory subcommand. For example, invoke the resulting executable as `./target/debug/invar --backend fjall --redis` to spin up a daemon with Fjall listening on `:6379`. `--redis` is the only supported protocol flag at this time.
 
 ## Branching strategy
 
@@ -52,6 +50,20 @@ Commit subjects must follow Conventional Commits (`type(scope): description`), b
 them. Allowed types: feat, fix, perf, revert, docs, test, ci, build, chore, style, refactor, rfc. Only `feat`, `fix`,
 `perf`, `revert` and `rfc` appear in the changelog. Hidden types are still valid in commit messages. Enforced locally by `.githooks/commit-msg` (enable in a fresh
 clone with `git config core.hooksPath .githooks`) and in CI by the `commit_messages` job on PRs; GitHub merge commits are exempt.
+
+### Exception: `docdb` (MongoDB wire compatibility) work
+
+MongoDB wire-protocol compatibility (internally called `docdb`, e.g. the `docdb` crate and related names) is a
+long-running feature developed on the long-lived `docdb` branch, deliberately kept away from `master` for now. The
+maintainer periodically merges `master` *into* `docdb`; `docdb` is never merged into `master` as part of regular work.
+
+For any task that touches `docdb`/MongoDB-related work:
+
+* Branch from the latest `docdb` branch, **not** `master`
+* Open PRs targeting `docdb`, **never** `master`
+* Before submitting the PR, check whether `docdb` is behind `master`; if so, rebase your branch onto the latest `master`
+  changes first (i.e. bring master's new commits into your branch), then open the PR against `docdb`
+* Everything else in this document (Conventional Commits, tests, clippy, etc.) still applies
 
 ## Test
 

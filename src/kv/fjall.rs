@@ -28,8 +28,8 @@ use fjall::{
 };
 
 use crate::kv::{
-    AckLevel, AckState, Entry, Error, Item, KeyValueIterator, KeyValueStore, Tx, TxIsolation,
-    WriteHandle,
+    AckLevel, AckState, BoxFuture, Entry, Error, Item, KeyValueIterator, KeyValueStore, Tx,
+    TxIsolation, WriteHandle,
 };
 
 /// Length of the metadata byte prefix on each stored value.
@@ -166,6 +166,38 @@ impl KeyValueStore for FjallDb {
             acks: self.acks.clone(),
             wrote: AtomicBool::new(false),
         }))
+    }
+
+    async fn update<F>(&self, f: F) -> Result<Option<WriteHandle>, Error>
+    where
+        F: for<'a> FnOnce(&'a dyn Tx) -> BoxFuture<'a, Result<(), Error>> + Send + 'static,
+    {
+        let tx = self.begin(true, TxIsolation::Snapshot).await?;
+        match f(&*tx).await {
+            Ok(()) => tx.commit().await,
+            Err(e) => {
+                tx.discard();
+                Err(e)
+            }
+        }
+    }
+
+    async fn read<R, F>(&self, f: F) -> Result<R, Error>
+    where
+        R: Send + 'static,
+        F: for<'a> FnOnce(&'a dyn Tx) -> BoxFuture<'a, Result<R, Error>> + Send + 'static,
+    {
+        let tx = self.begin(false, TxIsolation::Snapshot).await?;
+        match f(&*tx).await {
+            Ok(v) => {
+                tx.discard();
+                Ok(v)
+            }
+            Err(e) => {
+                tx.discard();
+                Err(e)
+            }
+        }
     }
 
     async fn close(&self) -> Result<(), Error> {
