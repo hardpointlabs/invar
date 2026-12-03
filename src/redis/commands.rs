@@ -1522,6 +1522,12 @@ pub fn dispatch_command(session: &mut Session, args: &[Bytes]) -> QueuedOp {
             }
             zset::zcard(session, &args[1])
         }
+        b"zscan" => {
+            if args.len() < 3 {
+                return error_op(session, "ERR wrong number of arguments for 'zscan' command");
+            }
+            zset::zscan(session, &args[1], &args[2], &args[3..])
+        }
         b"zcount" => {
             if args.len() != 4 {
                 return error_op(
