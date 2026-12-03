@@ -1,11 +1,12 @@
 use clap::{Parser, ValueEnum};
+use docdb::DocDbListener;
 use kv::{
     fjall::FjallDb,
-    kv::AckLevel,
+    kv::{AckLevel, KeyValueStore},
     slate::{SlateDb, SlateDbOpts, SlateFollower},
 };
 use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusHandle};
-use redis::{ListenAddr, RedisListener, RedisStore, DEFAULT_CONFLICT_RETRY_COUNT};
+use redis::{ListenAddr, RedisListener, DEFAULT_CONFLICT_RETRY_COUNT};
 use std::future::Future;
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::PathBuf;
@@ -303,6 +304,18 @@ fn resolve(name: &str, addr: &str) -> Option<SocketAddr> {
     }
 }
 
+/// Parses a TCP listen address, `host:port`, where `host` may be an IP
+/// address or a hostname.
+fn parse_tcp_addr(s: &str) -> Result<SocketAddr, String> {
+    if let Ok(addr) = s.parse::<SocketAddr>() {
+        return Ok(addr);
+    }
+    s.to_socket_addrs()
+        .map_err(|e| format!("couldn't resolve '{s}' (expected host:port): {e}"))?
+        .next()
+        .ok_or_else(|| format!("'{s}' resolved to no addresses"))
+}
+
 #[derive(ValueEnum, Clone, Debug)]
 enum Backend {
     Slate,
@@ -342,6 +355,18 @@ struct Cli {
     /// Maximum HTTP request body size in bytes
     #[arg(long, env = "INVAR_HTTP_MAX_BODY", default_value_t = redis::http::DEFAULT_MAX_BODY)]
     http_max_body: usize,
+
+    /// Optional listen address for the MongoDB wire protocol (docdb) listener
+    /// (`host:port`). When set, this process serves docdb instead of Redis, so
+    /// it can't be combined with `--redis-addr` or `--http-addr`. The listener
+    /// is unauthenticated: bind it to loopback or put it behind a proxy
+    #[arg(
+        long,
+        env = "INVAR_DOCDB_ADDR",
+        value_parser = parse_tcp_addr,
+        conflicts_with_all = ["redis_addr", "http_addr"]
+    )]
+    docdb_addr: Option<SocketAddr>,
 
     /// Bucket prefix to use with the slate backend
     #[arg(long, env = "INVAR_BUCKET_PREFIX", default_value = "/invar")]
@@ -428,7 +453,7 @@ async fn main() {
         }
     }
 
-    let (store, fenced): (Arc<dyn RedisStore>, Fenced) = match cli.backend {
+    let (store, fenced): (Arc<dyn KeyValueStore>, Fenced) = match cli.backend {
         Backend::Slate => {
             let opts = SlateDbOpts {
                 path: cli.prefix.clone(),
@@ -509,26 +534,60 @@ async fn main() {
 
     state.set(Role::Writer);
 
-    let listener = RedisListener::new(cli.redis_addr.clone(), store.clone())
-        .with_conflict_retry_count(cli.conflict_retry_count);
-
+    // A process serves either docdb or Redis (with its optional HTTP
+    // listener), never both; the CLI rejects asking for both.
+    let mut docdb_server = None;
+    let mut redis_listener = None;
     let mut http_server = None;
-    if let Some(addr) = cli
-        .http_addr
-        .as_deref()
-        .and_then(|a| resolve("http listener", a))
-    {
-        let http = listener
-            .http_listener(addr)
-            .with_max_body(cli.http_max_body);
-        let token = http.shutdown_token();
-        http_server = Some((token, tokio::spawn(http.serve())));
+    if let Some(addr) = cli.docdb_addr {
+        let docdb = DocDbListener::new(addr, store.clone())
+            .with_conflict_retry_count(cli.conflict_retry_count);
+        let token = docdb.shutdown_token();
+        docdb_server = Some((token, tokio::spawn(docdb.serve())));
+    } else {
+        let listener = RedisListener::new(cli.redis_addr.clone(), store.clone())
+            .with_conflict_retry_count(cli.conflict_retry_count);
+
+        if let Some(addr) = cli
+            .http_addr
+            .as_deref()
+            .and_then(|a| resolve("http listener", a))
+        {
+            let http = listener
+                .http_listener(addr)
+                .with_max_body(cli.http_max_body);
+            let token = http.shutdown_token();
+            http_server = Some((token, tokio::spawn(http.serve())));
+        }
+        redis_listener = Some(listener);
     }
 
+    let serve_redis = async move {
+        match redis_listener {
+            Some(listener) => listener.serve().await,
+            None => std::future::pending().await,
+        }
+    };
+    let mut docdb_exited = false;
     let was_fenced = tokio::select! {
-        result = listener.serve() => {
+        result = serve_redis => {
             if let Err(e) = result {
                 tracing::error!(error = %e, "redis listener failed");
+            }
+            false
+        },
+        result = async {
+            match docdb_server.as_mut() {
+                Some((_, task)) => task.await,
+                None => std::future::pending().await,
+            }
+        } => {
+            // The listener only returns by itself when it fails.
+            docdb_exited = true;
+            match result {
+                Ok(Err(e)) => tracing::error!(error = %e, "docdb listener failed"),
+                Err(e) => tracing::error!(error = %e, "docdb listener task failed"),
+                Ok(Ok(())) => {}
             }
             false
         },
@@ -559,6 +618,16 @@ async fn main() {
         token.cancel();
         if let Ok(Err(e)) = task.await {
             tracing::error!(error = %e, "http listener failed");
+        }
+    }
+
+    // Lets in-flight commands finish, against the open store, before closing it.
+    if let Some((token, task)) = docdb_server {
+        token.cancel();
+        if !docdb_exited {
+            if let Ok(Err(e)) = task.await {
+                tracing::error!(error = %e, "docdb listener failed");
+            }
         }
     }
 

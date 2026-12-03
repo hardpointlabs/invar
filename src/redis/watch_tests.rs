@@ -23,11 +23,13 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use kv::kv::{Entry, Error as KvError, Item, KeyValueIterator, Tx, TxIsolation, WriteHandle};
+use kv::kv::{
+    Entry, Error as KvError, Item, KeyValueIterator, KeyValueStore, Tx, TxIsolation, WriteHandle,
+};
 use tokio::sync::Notify;
 
 use crate::commands::enqueue_command;
-use crate::common::{RedisStore, Session, WatchRegistry};
+use crate::common::{Session, WatchRegistry};
 use crate::resp::RespValue;
 
 // ---------------------------------------------------------------- helpers
@@ -54,7 +56,7 @@ fn is_committed(reply: &[RespValue]) -> bool {
     matches!(reply, [RespValue::Array(Some(_))])
 }
 
-fn sessions(store: Arc<dyn RedisStore>) -> (Session, Session) {
+fn sessions(store: Arc<dyn KeyValueStore>) -> (Session, Session) {
     let reg = Arc::new(WatchRegistry::new());
     (
         Session::new(store.clone(), reg.clone()),
@@ -62,12 +64,12 @@ fn sessions(store: Arc<dyn RedisStore>) -> (Session, Session) {
     )
 }
 
-async fn slate() -> Arc<dyn RedisStore> {
+async fn slate() -> Arc<dyn KeyValueStore> {
     Arc::new(kv::slate::SlateDb::in_memory().await.expect("slate"))
 }
 
 /// Generates `<name>` tests under `slate_backend` from a scenario
-/// `async fn(Arc<dyn RedisStore>)`.
+/// `async fn(Arc<dyn KeyValueStore>)`.
 macro_rules! both_backends {
     ($($name:ident),* $(,)?) => {
         mod slate_backend {
@@ -82,7 +84,7 @@ macro_rules! both_backends {
 /// Common shape: A sets up, A WATCHes `key`, `meddle` runs on B, then A runs
 /// MULTI / `queued` / EXEC. Returns A's EXEC reply.
 async fn watch_then(
-    store: Arc<dyn RedisStore>,
+    store: Arc<dyn KeyValueStore>,
     setup: &[&[&str]],
     key: &str,
     meddle: &[&[&str]],
@@ -104,7 +106,7 @@ async fn watch_then(
 // ------------------------------------------- staleness: must abort (Redis)
 
 /// A -> B -> A on a string value.
-async fn aba_string(store: Arc<dyn RedisStore>) {
+async fn aba_string(store: Arc<dyn KeyValueStore>) {
     let r = watch_then(
         store,
         &[&["set", "k", "1"]],
@@ -117,7 +119,7 @@ async fn aba_string(store: Arc<dyn RedisStore>) {
 }
 
 /// Overwrite with the identical value. Redis still aborts.
-async fn same_value_write(store: Arc<dyn RedisStore>) {
+async fn same_value_write(store: Arc<dyn KeyValueStore>) {
     let r = watch_then(
         store,
         &[&["set", "k", "1"]],
@@ -130,7 +132,7 @@ async fn same_value_write(store: Arc<dyn RedisStore>) {
 }
 
 /// Watched key absent -> created -> deleted. The closest WATCH gets to a phantom.
-async fn existence_aba(store: Arc<dyn RedisStore>) {
+async fn existence_aba(store: Arc<dyn KeyValueStore>) {
     let r = watch_then(
         store,
         &[],
@@ -143,7 +145,7 @@ async fn existence_aba(store: Arc<dyn RedisStore>) {
 }
 
 /// HSET overwriting an existing field leaves the hash's field count alone.
-async fn hash_field_overwrite(store: Arc<dyn RedisStore>) {
+async fn hash_field_overwrite(store: Arc<dyn KeyValueStore>) {
     let r = watch_then(
         store,
         &[&["hset", "h", "f", "1"]],
@@ -156,7 +158,7 @@ async fn hash_field_overwrite(store: Arc<dyn RedisStore>) {
 }
 
 /// ZADD changing an existing member's score.
-async fn zset_score_update(store: Arc<dyn RedisStore>) {
+async fn zset_score_update(store: Arc<dyn KeyValueStore>) {
     let r = watch_then(
         store,
         &[&["zadd", "z", "1", "m"]],
@@ -169,7 +171,7 @@ async fn zset_score_update(store: Arc<dyn RedisStore>) {
 }
 
 /// LSET replaces an element in place; list length unchanged.
-async fn list_lset(store: Arc<dyn RedisStore>) {
+async fn list_lset(store: Arc<dyn KeyValueStore>) {
     let r = watch_then(
         store,
         &[&["rpush", "l", "a"]],
@@ -182,7 +184,7 @@ async fn list_lset(store: Arc<dyn RedisStore>) {
 }
 
 /// SADD then SREM of a different member: same cardinality, different contents.
-async fn set_swap_member(store: Arc<dyn RedisStore>) {
+async fn set_swap_member(store: Arc<dyn KeyValueStore>) {
     let r = watch_then(
         store,
         &[&["sadd", "s", "a"]],
@@ -195,7 +197,7 @@ async fn set_swap_member(store: Arc<dyn RedisStore>) {
 }
 
 /// TTL-only change. EXPIRE is a write in Redis and aborts watchers.
-async fn expire_only(store: Arc<dyn RedisStore>) {
+async fn expire_only(store: Arc<dyn KeyValueStore>) {
     let r = watch_then(
         store,
         &[&["set", "k", "1"]],
@@ -208,7 +210,7 @@ async fn expire_only(store: Arc<dyn RedisStore>) {
 }
 
 /// RENAME another key (holding the same value) onto the watched key.
-async fn rename_onto_same_value(store: Arc<dyn RedisStore>) {
+async fn rename_onto_same_value(store: Arc<dyn KeyValueStore>) {
     let r = watch_then(
         store,
         &[&["set", "k", "1"], &["set", "j", "1"]],
@@ -221,7 +223,7 @@ async fn rename_onto_same_value(store: Arc<dyn RedisStore>) {
 }
 
 /// FLUSHDB removes the watched key.
-async fn flushdb(store: Arc<dyn RedisStore>) {
+async fn flushdb(store: Arc<dyn KeyValueStore>) {
     let r = watch_then(
         store,
         &[&["set", "k", "1"]],
@@ -234,7 +236,7 @@ async fn flushdb(store: Arc<dyn RedisStore>) {
 }
 
 /// Key expires on its own between WATCH and EXEC (Redis >= 6.0.9 aborts).
-async fn expires_naturally(store: Arc<dyn RedisStore>) {
+async fn expires_naturally(store: Arc<dyn KeyValueStore>) {
     let (mut a, _b) = sessions(store);
     run(&mut a, &["set", "k", "1", "px", "50"]).await;
     run(&mut a, &["watch", "k"]).await;
@@ -245,7 +247,7 @@ async fn expires_naturally(store: Arc<dyn RedisStore>) {
 }
 
 /// The watcher's own write between WATCH and MULTI also invalidates (same value).
-async fn own_write_same_value(store: Arc<dyn RedisStore>) {
+async fn own_write_same_value(store: Arc<dyn KeyValueStore>) {
     let (mut a, _b) = sessions(store);
     run(&mut a, &["set", "k", "1"]).await;
     run(&mut a, &["watch", "k"]).await;
@@ -258,7 +260,7 @@ async fn own_write_same_value(store: Arc<dyn RedisStore>) {
 // ------------------------------------------ controls: must commit (Redis)
 
 /// Same key name in a different logical db is a different key.
-async fn other_db_does_not_abort(store: Arc<dyn RedisStore>) {
+async fn other_db_does_not_abort(store: Arc<dyn KeyValueStore>) {
     let r = watch_then(
         store,
         &[&["set", "k", "1"]],
@@ -271,7 +273,7 @@ async fn other_db_does_not_abort(store: Arc<dyn RedisStore>) {
 }
 
 /// EXEC (success or not) clears the watch set.
-async fn exec_clears_watches(store: Arc<dyn RedisStore>) {
+async fn exec_clears_watches(store: Arc<dyn KeyValueStore>) {
     let (mut a, mut b) = sessions(store);
     run(&mut a, &["watch", "k"]).await;
     run(&mut b, &["set", "k", "2"]).await;
@@ -286,7 +288,7 @@ async fn exec_clears_watches(store: Arc<dyn RedisStore>) {
 }
 
 /// DISCARD clears the watch set.
-async fn discard_clears_watches(store: Arc<dyn RedisStore>) {
+async fn discard_clears_watches(store: Arc<dyn KeyValueStore>) {
     let (mut a, mut b) = sessions(store);
     run(&mut a, &["watch", "k"]).await;
     run(&mut a, &["multi"]).await;
@@ -298,7 +300,7 @@ async fn discard_clears_watches(store: Arc<dyn RedisStore>) {
 }
 
 /// A pop that leaves the sorted set in place still writes to it.
-async fn blocking_pop_without_waiting(store: Arc<dyn RedisStore>) {
+async fn blocking_pop_without_waiting(store: Arc<dyn KeyValueStore>) {
     let r = watch_then(
         store,
         &[&["zadd", "z", "1", "m", "2", "n"]],
@@ -311,7 +313,7 @@ async fn blocking_pop_without_waiting(store: Arc<dyn RedisStore>) {
 }
 
 /// An aborted EXEC must leave none of its queued writes behind.
-async fn aborted_exec_writes_nothing(store: Arc<dyn RedisStore>) {
+async fn aborted_exec_writes_nothing(store: Arc<dyn KeyValueStore>) {
     let (mut a, mut b) = sessions(store);
     run(&mut a, &["watch", "k"]).await;
     run(&mut b, &["set", "k", "2"]).await;
@@ -340,7 +342,7 @@ const SET_K: &str = "return redis.call('set', 'k', '2')";
 const SET_K_SHA: &str = "55487e49100c30560cfd7bb6a8f649472cbef086";
 
 /// `watch_then` on an existing string `k`, with `SET k 3` queued.
-async fn meddle_with_k(store: Arc<dyn RedisStore>, meddle: &[&[&str]]) -> Vec<RespValue> {
+async fn meddle_with_k(store: Arc<dyn KeyValueStore>, meddle: &[&[&str]]) -> Vec<RespValue> {
     watch_then(
         store,
         &[&["set", "k", "1"]],
@@ -351,19 +353,19 @@ async fn meddle_with_k(store: Arc<dyn RedisStore>, meddle: &[&[&str]]) -> Vec<Re
     .await
 }
 
-async fn script_write(store: Arc<dyn RedisStore>) {
+async fn script_write(store: Arc<dyn KeyValueStore>) {
     let script = "return redis.call('set', KEYS[1], '2')";
     let r = meddle_with_k(store, &[&["eval", script, "1", "k"]]).await;
     assert_eq!(r, nil());
 }
 
 /// The written key doesn't have to appear in `KEYS`.
-async fn script_write_undeclared_key(store: Arc<dyn RedisStore>) {
+async fn script_write_undeclared_key(store: Arc<dyn KeyValueStore>) {
     let r = meddle_with_k(store, &[&["eval", SET_K, "0"]]).await;
     assert_eq!(r, nil());
 }
 
-async fn evalsha_write(store: Arc<dyn RedisStore>) {
+async fn evalsha_write(store: Arc<dyn KeyValueStore>) {
     let (mut a, mut b) = sessions(store);
     // Cache the script before the watch, so only EVALSHA runs after it.
     run(&mut b, &["eval", SET_K, "0"]).await;
@@ -374,7 +376,7 @@ async fn evalsha_write(store: Arc<dyn RedisStore>) {
 }
 
 /// The watcher's own script invalidates its watch too.
-async fn own_script_write(store: Arc<dyn RedisStore>) {
+async fn own_script_write(store: Arc<dyn KeyValueStore>) {
     let (mut a, _b) = sessions(store);
     run(&mut a, &["set", "k", "1"]).await;
     run(&mut a, &["watch", "k"]).await;
@@ -385,19 +387,19 @@ async fn own_script_write(store: Arc<dyn RedisStore>) {
 
 /// A script that fails inside `EXEC` keeps the writes it had already made, as
 /// the rest of the batch still commits.
-async fn failed_script_inside_exec(store: Arc<dyn RedisStore>) {
+async fn failed_script_inside_exec(store: Arc<dyn KeyValueStore>) {
     let script = "redis.call('set', 'k', '2') return redis.call('nosuchcommand')";
     let r = meddle_with_k(store, &[&["multi"], &["eval", script, "0"], &["exec"]]).await;
     assert_eq!(r, nil());
 }
 
-async fn nested_script_write(store: Arc<dyn RedisStore>) {
+async fn nested_script_write(store: Arc<dyn KeyValueStore>) {
     let script = "return redis.call('eval', ARGV[1], '0')";
     let r = meddle_with_k(store, &[&["eval", script, "0", SET_K]]).await;
     assert_eq!(r, nil());
 }
 
-async fn script_flushdb_then_recreate(store: Arc<dyn RedisStore>) {
+async fn script_flushdb_then_recreate(store: Arc<dyn KeyValueStore>) {
     let script = "redis.call('flushdb') return redis.call('set', 'k', '1')";
     let r = meddle_with_k(store, &[&["eval", script, "0"]]).await;
     assert_eq!(r, nil());
@@ -405,7 +407,7 @@ async fn script_flushdb_then_recreate(store: Arc<dyn RedisStore>) {
 
 /// Declaring a key in `KEYS` is not a write, whether the script only reads it
 /// or writes something else.
-async fn script_without_a_write_to_the_key_does_not_abort(store: Arc<dyn RedisStore>) {
+async fn script_without_a_write_to_the_key_does_not_abort(store: Arc<dyn KeyValueStore>) {
     let r = meddle_with_k(
         store,
         &[
@@ -419,7 +421,7 @@ async fn script_without_a_write_to_the_key_does_not_abort(store: Arc<dyn RedisSt
 
 /// Outside `MULTI` a failed script's transaction is discarded, so nothing was
 /// written.
-async fn discarded_script_does_not_abort(store: Arc<dyn RedisStore>) {
+async fn discarded_script_does_not_abort(store: Arc<dyn KeyValueStore>) {
     let script = "redis.call('set', 'k', '2') return redis.call('nosuchcommand')";
     let r = meddle_with_k(store, &[&["eval", script, "0"]]).await;
     assert!(is_committed(&r), "got {r:?}");
@@ -446,7 +448,7 @@ struct Gate {
 }
 
 struct PauseStore {
-    inner: Arc<dyn RedisStore>,
+    inner: Arc<dyn KeyValueStore>,
     gate: Arc<Gate>,
 }
 
@@ -501,7 +503,13 @@ impl Tx for PauseTx {
 }
 
 #[async_trait]
-impl RedisStore for PauseStore {
+impl KeyValueStore for PauseStore {
+    fn new_entry(&self, key: Vec<u8>, value: Vec<u8>) -> Entry {
+        self.inner.new_entry(key, value)
+    }
+    async fn merge(&self, key: &[u8], operand: &[u8]) -> Result<Option<WriteHandle>, KvError> {
+        self.inner.merge(key, operand).await
+    }
     async fn begin(&self, mutating: bool, isolation: TxIsolation) -> Result<Box<dyn Tx>, KvError> {
         let tx = self.inner.begin(mutating, isolation).await?;
         let wanted = self.gate.isolation.map_or(mutating, |i| i == isolation);
@@ -557,11 +565,11 @@ impl Gate {
 }
 
 fn gated(
-    inner: Arc<dyn RedisStore>,
+    inner: Arc<dyn KeyValueStore>,
     park: Park,
     isolation: Option<TxIsolation>,
     armed: bool,
-) -> (Arc<dyn RedisStore>, Arc<Gate>) {
+) -> (Arc<dyn KeyValueStore>, Arc<Gate>) {
     let gate = Arc::new(Gate {
         armed: AtomicBool::new(armed),
         park,
@@ -579,7 +587,7 @@ fn gated(
 }
 
 /// Parks the first SSI transaction just before commit.
-fn paused(inner: Arc<dyn RedisStore>) -> (Arc<dyn RedisStore>, Arc<Gate>) {
+fn paused(inner: Arc<dyn KeyValueStore>) -> (Arc<dyn KeyValueStore>, Arc<Gate>) {
     gated(
         inner,
         Park::BeforeCommit,
@@ -591,7 +599,7 @@ fn paused(inner: Arc<dyn RedisStore>) -> (Arc<dyn RedisStore>, Arc<Gate>) {
 /// A's EXEC passes the WATCH pre-check, then B commits a write to a watched
 /// key that A only *read* (not wrote), before A commits. Only read-set
 /// tracking (real SSI) can catch this.
-async fn commit_lands_mid_exec_on_read_only_watched_key(store: Arc<dyn RedisStore>) {
+async fn commit_lands_mid_exec_on_read_only_watched_key(store: Arc<dyn KeyValueStore>) {
     let (store, gate) = paused(store);
     let (mut a, mut b) = sessions(store);
     run(&mut a, &["set", "x", "1"]).await;
@@ -614,7 +622,7 @@ async fn commit_lands_mid_exec_on_read_only_watched_key(store: Arc<dyn RedisStor
 
 /// The on-call write-skew example from the blog post, both clients guarded
 /// with WATCH on both keys. At most one may commit.
-async fn write_skew_with_watch(store: Arc<dyn RedisStore>) {
+async fn write_skew_with_watch(store: Arc<dyn KeyValueStore>) {
     let (store, gate) = paused(store);
     let (mut a, mut b) = sessions(store);
     run(&mut a, &["set", "oncall:alice", "1"]).await;
@@ -649,7 +657,7 @@ async fn queue(s: &mut Session, cmd: &[&str]) {
 
 /// Two clients race to claim a job. A's claim is visible in the store but its
 /// commit hasn't returned when B runs EXEC. B must not also win.
-async fn exec_during_a_watched_commit(store: Arc<dyn RedisStore>) {
+async fn exec_during_a_watched_commit(store: Arc<dyn KeyValueStore>) {
     let (store, gate) = gated(store, Park::AfterCommit, None, false);
     let (mut a, mut b) = sessions(store);
     run(&mut a, &["set", "job", "pending"]).await;
@@ -669,7 +677,7 @@ async fn exec_during_a_watched_commit(store: Arc<dyn RedisStore>) {
 }
 
 /// The same window, opened by a plain write from a client that watches nothing.
-async fn exec_during_a_plain_commit(store: Arc<dyn RedisStore>) {
+async fn exec_during_a_plain_commit(store: Arc<dyn KeyValueStore>) {
     let (store, gate) = gated(store, Park::AfterCommit, None, false);
     let (mut a, mut b) = sessions(store);
     run(&mut a, &["set", "k", "1"]).await;
@@ -687,7 +695,7 @@ async fn exec_during_a_plain_commit(store: Arc<dyn RedisStore>) {
 }
 
 /// `BZPOPMIN` commits its pop in a transaction of its own.
-async fn exec_during_a_blocking_pop_commit(store: Arc<dyn RedisStore>) {
+async fn exec_during_a_blocking_pop_commit(store: Arc<dyn KeyValueStore>) {
     let (store, gate) = gated(store, Park::AfterCommit, None, false);
     let (mut a, mut b) = sessions(store);
     run(&mut a, &["zadd", "z", "1", "m", "2", "n"]).await;
@@ -707,7 +715,7 @@ async fn exec_during_a_blocking_pop_commit(store: Arc<dyn RedisStore>) {
 
 /// Each client watches the key the other one writes, so neither queue touches
 /// a watched key. Only one may commit.
-async fn disjoint_write_skew_with_watch(store: Arc<dyn RedisStore>) {
+async fn disjoint_write_skew_with_watch(store: Arc<dyn KeyValueStore>) {
     let (store, gate) = gated(store, Park::BeforeCommit, None, false);
     let (mut a, mut b) = sessions(store);
     run(&mut a, &["set", "x", "1"]).await;
@@ -732,7 +740,7 @@ async fn disjoint_write_skew_with_watch(store: Arc<dyn RedisStore>) {
 
 /// WATCH taken while a write is in flight, before it is visible: the value the
 /// client goes on to read is already stale once the write lands.
-async fn watch_during_a_commit(store: Arc<dyn RedisStore>) {
+async fn watch_during_a_commit(store: Arc<dyn KeyValueStore>) {
     let (store, gate) = gated(store, Park::BeforeCommit, None, false);
     let (mut a, mut b) = sessions(store);
     run(&mut a, &["set", "k", "1"]).await;
@@ -750,7 +758,7 @@ async fn watch_during_a_commit(store: Arc<dyn RedisStore>) {
 
 /// A connection dropped in the middle of a commit must not leave its keys
 /// unwatchable, and watchers must assume the write may have landed.
-async fn abandoned_commit(store: Arc<dyn RedisStore>) {
+async fn abandoned_commit(store: Arc<dyn KeyValueStore>) {
     let (store, gate) = gated(store, Park::AfterCommit, None, false);
     let (mut a, mut b) = sessions(store);
     run(&mut a, &["set", "k", "1"]).await;
@@ -770,7 +778,7 @@ async fn abandoned_commit(store: Arc<dyn RedisStore>) {
 }
 
 /// A script's write is visible in the store but its commit hasn't returned.
-async fn exec_during_a_script_commit(store: Arc<dyn RedisStore>) {
+async fn exec_during_a_script_commit(store: Arc<dyn KeyValueStore>) {
     let (store, gate) = gated(store, Park::AfterCommit, None, false);
     let (mut a, mut b) = sessions(store);
     run(&mut a, &["set", "k", "1"]).await;
@@ -792,7 +800,7 @@ async fn exec_during_a_script_commit(store: Arc<dyn RedisStore>) {
 /// A watches `k`, then runs `cmd` outside `MULTI`. B overwrites `written`
 /// before `cmd` can commit. Returns `cmd`'s reply and both sessions.
 async fn conflicting_plain_command(
-    store: Arc<dyn RedisStore>,
+    store: Arc<dyn KeyValueStore>,
     cmd: &'static [&'static str],
     written: &str,
 ) -> (Vec<RespValue>, Session, Session) {
@@ -816,7 +824,7 @@ async fn conflicting_plain_command(
     (reply, a, b)
 }
 
-async fn conflicting_plain_read_keeps_watch(store: Arc<dyn RedisStore>) {
+async fn conflicting_plain_read_keeps_watch(store: Arc<dyn KeyValueStore>) {
     let (reply, mut a, mut b) = conflicting_plain_command(store, &["get", "k"], "k").await;
     assert_eq!(reply, nil());
 
@@ -830,7 +838,7 @@ async fn conflicting_plain_read_keeps_watch(store: Arc<dyn RedisStore>) {
 }
 
 /// The conflicting write is not applied either.
-async fn conflicting_plain_write_keeps_watch(store: Arc<dyn RedisStore>) {
+async fn conflicting_plain_write_keeps_watch(store: Arc<dyn KeyValueStore>) {
     let (reply, mut a, mut b) = conflicting_plain_command(store, &["incr", "k"], "k").await;
     assert_eq!(reply, nil());
     assert_eq!(run(&mut b, &["get", "k"]).await, bulk("2"));
@@ -841,7 +849,7 @@ async fn conflicting_plain_write_keeps_watch(store: Arc<dyn RedisStore>) {
 
 /// The conflict may be on a key nobody watches. The command still replies nil,
 /// but the next EXEC has no reason to abort.
-async fn conflict_on_unwatched_key_does_not_abort_exec(store: Arc<dyn RedisStore>) {
+async fn conflict_on_unwatched_key_does_not_abort_exec(store: Arc<dyn KeyValueStore>) {
     let (reply, mut a, _b) =
         conflicting_plain_command(store, &["mget", "k", "other"], "other").await;
     assert_eq!(reply, nil());
@@ -852,7 +860,7 @@ async fn conflict_on_unwatched_key_does_not_abort_exec(store: Arc<dyn RedisStore
 
 /// `BZPOPMIN` commits its pop in a transaction of its own, so its conflict
 /// surfaces while the command runs rather than at the dispatcher's commit.
-async fn conflicting_blocking_pop_keeps_watch(store: Arc<dyn RedisStore>) {
+async fn conflicting_blocking_pop_keeps_watch(store: Arc<dyn KeyValueStore>) {
     let (store, gate) = gated(
         store,
         Park::BeforeCommit,
