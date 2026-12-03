@@ -99,11 +99,9 @@ unsafe impl Send for ScriptContext {}
 unsafe impl Sync for ScriptContext {}
 
 // SAFETY: ScriptContext contains no GC pointers, only raw pointers and Arcs.
-// We implement Collect with needs_trace() = false to satisfy piccolo's requirements.
-unsafe impl Collect for ScriptContext {
-    fn needs_trace() -> bool {
-        false
-    }
+// We implement Collect with NEEDS_TRACE = false to satisfy piccolo's requirements.
+unsafe impl<'gc> Collect<'gc> for ScriptContext {
+    const NEEDS_TRACE: bool = false;
 }
 
 /// Converts a piccolo `Value` to a `Bytes` for use as a Redis command argument.
@@ -129,7 +127,7 @@ fn reply_table<'gc>(ctx: Context<'gc>, key: &[u8], msg: &[u8]) -> Value<'gc> {
     let table = piccolo::Table::new(&ctx);
     let k = Value::from(ctx.intern(key));
     let v = Value::from(ctx.intern(msg));
-    table.set_value(&ctx, k, v).ok();
+    table.set_raw(&ctx, k, v).ok();
     Value::Table(table)
 }
 
@@ -151,7 +149,7 @@ fn resp_to_piccolo<'gc>(ctx: Context<'gc>, resp: RespValue) -> Value<'gc> {
                 for (i, item) in items.into_iter().enumerate() {
                     let key = Value::Integer(i as i64 + 1);
                     let value = resp_to_piccolo(ctx, item);
-                    table.set_value(&ctx, key, value).ok();
+                    table.set_raw(&ctx, key, value).ok();
                 }
                 Value::Table(table)
             }
@@ -889,8 +887,8 @@ fn run_script(op: &EvalOp, tx: &dyn Tx) -> Result<(EvalResult, Vec<Claim>), DbEr
         let closure = ctx.fetch(&closure);
         let keys_table = table_from_slice(ctx, keys)?;
         let argv_table = table_from_slice(ctx, argv)?;
-        ctx.set_global("KEYS", keys_table)?;
-        ctx.set_global("ARGV", argv_table)?;
+        ctx.set_global("KEYS", keys_table);
+        ctx.set_global("ARGV", argv_table);
 
         // Create the redis table with call() and pcall()
         let redis_table = piccolo::Table::new(&ctx);
@@ -912,7 +910,7 @@ fn run_script(op: &EvalOp, tx: &dyn Tx) -> Result<(EvalResult, Vec<Claim>), DbEr
         );
         let call_key = Value::from(ctx.intern(b"call"));
         redis_table
-            .set_value(&ctx, call_key, call_fn.into())
+            .set_raw(&ctx, call_key, call_fn.into())
             .map_err(|e| PicError::from(Value::String(ctx.intern(e.to_string().as_bytes()))))?;
 
         // Create the pcall function
@@ -944,7 +942,7 @@ fn run_script(op: &EvalOp, tx: &dyn Tx) -> Result<(EvalResult, Vec<Claim>), DbEr
         );
         let pcall_key = Value::from(ctx.intern(b"pcall"));
         redis_table
-            .set_value(&ctx, pcall_key, pcall_fn.into())
+            .set_raw(&ctx, pcall_key, pcall_fn.into())
             .map_err(|e| PicError::from(Value::String(ctx.intern(e.to_string().as_bytes()))))?;
 
         // redis.error_reply(msg) -> a Lua table {err = msg} that becomes an
@@ -955,7 +953,7 @@ fn run_script(op: &EvalOp, tx: &dyn Tx) -> Result<(EvalResult, Vec<Claim>), DbEr
                 Value::Integer(n) => n.to_string().into_bytes(),
                 Value::Number(f) => f.to_string().into_bytes(),
                 Value::Nil => Vec::new(),
-                other => other.to_string().into_bytes(),
+                other => other.display().to_string().into_bytes(),
             };
             stack.clear();
             stack.push_back(reply_table(ctx, b"err", &msg));
@@ -963,7 +961,7 @@ fn run_script(op: &EvalOp, tx: &dyn Tx) -> Result<(EvalResult, Vec<Claim>), DbEr
         });
         let error_reply_key = Value::from(ctx.intern(b"error_reply"));
         redis_table
-            .set_value(&ctx, error_reply_key, error_reply_fn.into())
+            .set_raw(&ctx, error_reply_key, error_reply_fn.into())
             .map_err(|e| PicError::from(Value::String(ctx.intern(e.to_string().as_bytes()))))?;
 
         // redis.status_reply(msg) -> a Lua table {ok = msg} that becomes a
@@ -974,7 +972,7 @@ fn run_script(op: &EvalOp, tx: &dyn Tx) -> Result<(EvalResult, Vec<Claim>), DbEr
                 Value::Integer(n) => n.to_string().into_bytes(),
                 Value::Number(f) => f.to_string().into_bytes(),
                 Value::Nil => Vec::new(),
-                other => other.to_string().into_bytes(),
+                other => other.display().to_string().into_bytes(),
             };
             stack.clear();
             stack.push_back(reply_table(ctx, b"ok", &msg));
@@ -982,10 +980,10 @@ fn run_script(op: &EvalOp, tx: &dyn Tx) -> Result<(EvalResult, Vec<Claim>), DbEr
         });
         let status_reply_key = Value::from(ctx.intern(b"status_reply"));
         redis_table
-            .set_value(&ctx, status_reply_key, status_reply_fn.into())
+            .set_raw(&ctx, status_reply_key, status_reply_fn.into())
             .map_err(|e| PicError::from(Value::String(ctx.intern(e.to_string().as_bytes()))))?;
 
-        ctx.set_global("redis", redis_table)?;
+        ctx.set_global("redis", redis_table);
 
         // Add `tonumber` — piccolo's core stdlib omits it, but Redis/Lua scripts
         // rely on it heavily (e.g. `tonumber(ARGV[1])`).
@@ -1044,20 +1042,20 @@ fn run_script(op: &EvalOp, tx: &dyn Tx) -> Result<(EvalResult, Vec<Claim>), DbEr
             }
             Ok(CallbackReturn::Return)
         });
-        ctx.set_global("tonumber", Value::from(tonumber_fn))?;
+        ctx.set_global("tonumber", Value::from(tonumber_fn));
 
         // Add `unpack` as a top-level global (alias for table.unpack).
         // Lua 5.1 had `unpack` as a global; Lua 5.2+ moved it to table.unpack.
         // BullMQ scripts and many Redis scripts use the bare `unpack` form.
-        let table_val = ctx.get_global("table");
+        let table_val = ctx.get_global_value("table");
         let unpack_fn = match table_val {
             Value::Table(table) => {
                 let unpack_key = Value::from(ctx.intern(b"unpack"));
-                table.get_value(unpack_key)
+                table.get_raw(unpack_key)
             }
             _ => Value::Nil,
         };
-        ctx.set_global("unpack", unpack_fn)?;
+        ctx.set_global("unpack", unpack_fn);
 
         // Supplement the `table` global with standard Lua functions missing from
         // piccolo's core (which only provides pack/unpack). BullMQ and many other
@@ -1083,7 +1081,7 @@ fn run_script(op: &EvalOp, tx: &dyn Tx) -> Result<(EvalResult, Vec<Claim>), DbEr
                     // table.insert(tbl, value) — append at end
                     let len = tbl.length();
                     let val = stack.get(1);
-                    tbl.set_value(&ctx, Value::Integer(len + 1), val)
+                    tbl.set_raw(&ctx, Value::Integer(len + 1), val)
                         .map_err(|e| {
                             PicError::from(Value::String(ctx.intern(e.to_string().as_bytes())))
                         })?;
@@ -1100,12 +1098,12 @@ fn run_script(op: &EvalOp, tx: &dyn Tx) -> Result<(EvalResult, Vec<Claim>), DbEr
                     let val = stack.get(2);
                     let len = tbl.length();
                     for i in (pos..=len).rev() {
-                        let v = tbl.get_value(Value::Integer(i));
-                        tbl.set_value(&ctx, Value::Integer(i + 1), v).map_err(|e| {
+                        let v = tbl.get_raw(Value::Integer(i));
+                        tbl.set_raw(&ctx, Value::Integer(i + 1), v).map_err(|e| {
                             PicError::from(Value::String(ctx.intern(e.to_string().as_bytes())))
                         })?;
                     }
-                    tbl.set_value(&ctx, Value::Integer(pos), val).map_err(|e| {
+                    tbl.set_raw(&ctx, Value::Integer(pos), val).map_err(|e| {
                         PicError::from(Value::String(ctx.intern(e.to_string().as_bytes())))
                     })?;
                 }
@@ -1132,14 +1130,14 @@ fn run_script(op: &EvalOp, tx: &dyn Tx) -> Result<(EvalResult, Vec<Claim>), DbEr
                     Value::Nil => len,
                     _ => len,
                 };
-                let removed = tbl.get_value(Value::Integer(pos));
+                let removed = tbl.get_raw(Value::Integer(pos));
                 for i in pos..len {
-                    let v = tbl.get_value(Value::Integer(i + 1));
-                    tbl.set_value(&ctx, Value::Integer(i), v).map_err(|e| {
+                    let v = tbl.get_raw(Value::Integer(i + 1));
+                    tbl.set_raw(&ctx, Value::Integer(i), v).map_err(|e| {
                         PicError::from(Value::String(ctx.intern(e.to_string().as_bytes())))
                     })?;
                 }
-                tbl.set_value(&ctx, Value::Integer(len), Value::Nil)
+                tbl.set_raw(&ctx, Value::Integer(len), Value::Nil)
                     .map_err(|e| {
                         PicError::from(Value::String(ctx.intern(e.to_string().as_bytes())))
                     })?;
@@ -1166,18 +1164,18 @@ fn run_script(op: &EvalOp, tx: &dyn Tx) -> Result<(EvalResult, Vec<Claim>), DbEr
                     return Ok(CallbackReturn::Return);
                 }
                 let mut vals: Vec<Value> = (1..=len)
-                    .map(|i| tbl.get_value(Value::Integer(i)))
+                    .map(|i| tbl.get_raw(Value::Integer(i)))
                     .collect();
                 // Insertion sort (no comparator support — Lua comparators require
                 // piccolo executor access which isn't available in callbacks).
                 // Redis scripts rarely sort with comparators.
                 vals.sort_by(|a, b| {
-                    let sa = a.to_string();
-                    let sb = b.to_string();
+                    let sa = a.display().to_string();
+                    let sb = b.display().to_string();
                     sa.partial_cmp(&sb).unwrap_or(std::cmp::Ordering::Equal)
                 });
                 for (i, v) in vals.into_iter().enumerate() {
-                    tbl.set_value(&ctx, Value::Integer(i as i64 + 1), v)
+                    tbl.set_raw(&ctx, Value::Integer(i as i64 + 1), v)
                         .map_err(|e| {
                             PicError::from(Value::String(ctx.intern(e.to_string().as_bytes())))
                         })?;
@@ -1212,7 +1210,7 @@ fn run_script(op: &EvalOp, tx: &dyn Tx) -> Result<(EvalResult, Vec<Claim>), DbEr
                 stack.clear();
                 let mut result = Vec::new();
                 for idx in start..=end {
-                    let v = tbl.get_value(Value::Integer(idx));
+                    let v = tbl.get_raw(Value::Integer(idx));
                     match v {
                         Value::String(s) => result.extend_from_slice(s.as_bytes()),
                         Value::Integer(n) => result.extend_from_slice(n.to_string().as_bytes()),
@@ -1237,15 +1235,15 @@ fn run_script(op: &EvalOp, tx: &dyn Tx) -> Result<(EvalResult, Vec<Claim>), DbEr
 
         // Add `string.match` — piccolo's core stdlib omits it, but Redis scripts
         // rely on it (e.g. BullMQ's destructureJobKey: string.match(jobKey, ".*:(.*)")).
-        if let Value::Table(string_table) = ctx.get_global("string") {
+        if let Value::Table(string_table) = ctx.get_global_value("string") {
             let match_fn = Callback::from_fn(&ctx, |ctx, _exec, mut stack| {
                 let subj = match stack.get(0) {
                     Value::String(s) => s.as_bytes().to_vec(),
-                    other => other.to_string().into_bytes(),
+                    other => other.display().to_string().into_bytes(),
                 };
                 let pat = match stack.get(1) {
                     Value::String(s) => s.as_bytes().to_vec(),
-                    other => other.to_string().into_bytes(),
+                    other => other.display().to_string().into_bytes(),
                 };
                 stack.clear();
                 match lua_pattern_match(&subj, &pat) {
@@ -1296,7 +1294,7 @@ fn run_script(op: &EvalOp, tx: &dyn Tx) -> Result<(EvalResult, Vec<Claim>), DbEr
                 }
                 _ => {
                     // Non-string input: try to_string it first
-                    let s = data.to_string();
+                    let s = data.display().to_string();
                     let bytes = s.into_bytes();
                     let decoded = msgpack_to_lua(ctx, &bytes)?;
                     stack.push_back(decoded);
@@ -1305,13 +1303,13 @@ fn run_script(op: &EvalOp, tx: &dyn Tx) -> Result<(EvalResult, Vec<Claim>), DbEr
             }
         });
         cmsgpack_table
-            .set_value(
+            .set_raw(
                 &ctx,
                 Value::from(ctx.intern(b"unpack")),
                 cmsgpack_unpack_fn.into(),
             )
             .map_err(|e| PicError::from(Value::String(ctx.intern(e.to_string().as_bytes()))))?;
-        ctx.set_global("cmsgpack", cmsgpack_table)?;
+        ctx.set_global("cmsgpack", cmsgpack_table);
 
         // Add `cjson` table with `encode` (JSON encoder).
         // BullMQ uses cjson.encode(opts) and cjson.encode(parent) in job scripts.
@@ -1325,7 +1323,7 @@ fn run_script(op: &EvalOp, tx: &dyn Tx) -> Result<(EvalResult, Vec<Claim>), DbEr
             Ok(CallbackReturn::Return)
         });
         cjson_table
-            .set_value(
+            .set_raw(
                 &ctx,
                 Value::from(ctx.intern(b"encode")),
                 cjson_encode_fn.into(),
@@ -1343,7 +1341,7 @@ fn run_script(op: &EvalOp, tx: &dyn Tx) -> Result<(EvalResult, Vec<Claim>), DbEr
                     return Ok(CallbackReturn::Return);
                 }
                 Value::String(s) => String::from_utf8_lossy(s.as_bytes()).to_string(),
-                other => other.to_string(),
+                other => other.display().to_string(),
             };
             let json: serde_json::Value = serde_json::from_str(&json_str).map_err(|e| {
                 PicError::from(Value::String(
@@ -1355,13 +1353,13 @@ fn run_script(op: &EvalOp, tx: &dyn Tx) -> Result<(EvalResult, Vec<Claim>), DbEr
             Ok(CallbackReturn::Return)
         });
         cjson_table
-            .set_value(
+            .set_raw(
                 &ctx,
                 Value::from(ctx.intern(b"decode")),
                 cjson_decode_fn.into(),
             )
             .map_err(|e| PicError::from(Value::String(ctx.intern(e.to_string().as_bytes()))))?;
-        ctx.set_global("cjson", cjson_table)?;
+        ctx.set_global("cjson", cjson_table);
 
         run_executor(ctx, closure)
     });
@@ -1393,12 +1391,12 @@ fn run_script(op: &EvalOp, tx: &dyn Tx) -> Result<(EvalResult, Vec<Claim>), DbEr
     }
 }
 
-/// Renders the message of a [`piccolo::StaticError`] without piccolo's
+/// Renders the message of a [`piccolo::ExternError`] without piccolo's
 /// `lua error:` / `runtime error:` prefixes.
-fn static_error_message(err: &piccolo::StaticError) -> String {
+fn static_error_message(err: &piccolo::ExternError) -> String {
     match err {
-        piccolo::StaticError::Lua(e) => e.to_string(),
-        piccolo::StaticError::Runtime(e) => e.to_string(),
+        piccolo::ExternError::Lua(e) => e.to_string(),
+        piccolo::ExternError::Runtime(e) => e.to_string(),
     }
 }
 
@@ -1411,7 +1409,10 @@ fn run_executor<'gc>(
     let deadline = Instant::now() + MAX_EXECUTION_TIME;
     let mut fuel = Fuel::with(FUEL_PER_TICK);
     loop {
-        if executor.step(ctx, &mut fuel) {
+        let finished = executor
+            .step(ctx, &mut fuel)
+            .map_err(|e| PicError::from(Value::String(ctx.intern(e.to_string().as_bytes()))))?;
+        if finished {
             break;
         }
         if Instant::now() >= deadline {
@@ -1440,7 +1441,7 @@ fn table_from_slice<'gc>(
         let key = Value::Integer(i as i64 + 1);
         let value = Value::from(ctx.intern(value.as_ref()));
         table
-            .set_value(&ctx, key, value)
+            .set_raw(&ctx, key, value)
             .map_err(|err| PicError::from(Value::String(ctx.intern(err.to_string().as_bytes()))))?;
     }
     Ok(table)
@@ -1477,7 +1478,7 @@ fn mp_value_to_lua<'gc>(ctx: Context<'gc>, val: rmpv::Value) -> Result<Value<'gc
             for (i, item) in arr.into_iter().enumerate() {
                 let key = Value::Integer(i as i64 + 1);
                 let value = mp_value_to_lua(ctx, item)?;
-                table.set_value(&ctx, key, value).map_err(|e| {
+                table.set_raw(&ctx, key, value).map_err(|e| {
                     PicError::from(Value::String(ctx.intern(e.to_string().as_bytes())))
                 })?;
             }
@@ -1488,7 +1489,7 @@ fn mp_value_to_lua<'gc>(ctx: Context<'gc>, val: rmpv::Value) -> Result<Value<'gc
             for (k, v) in map {
                 let key = mp_value_to_lua(ctx, k)?;
                 let value = mp_value_to_lua(ctx, v)?;
-                table.set_value(&ctx, key, value).map_err(|e| {
+                table.set_raw(&ctx, key, value).map_err(|e| {
                     PicError::from(Value::String(ctx.intern(e.to_string().as_bytes())))
                 })?;
             }
@@ -1525,7 +1526,7 @@ fn piccolo_to_json<'gc>(
                 // Check if it's a sequential array (keys 1..len all present)
                 let mut arr = Vec::with_capacity(len as usize);
                 for i in 1..=len {
-                    let v = table.get_value(Value::Integer(i));
+                    let v = table.get_raw(Value::Integer(i));
                     arr.push(piccolo_to_json(_ctx, v)?);
                 }
                 Ok(serde_json::Value::Array(arr))
@@ -1543,7 +1544,7 @@ fn piccolo_to_json<'gc>(
                             map.insert(n.to_string(), json_val);
                         }
                         _ => {
-                            let key_str = k.to_string();
+                            let key_str = k.display().to_string();
                             map.insert(key_str, json_val);
                         }
                     }
@@ -1581,7 +1582,7 @@ fn json_to_lua<'gc>(
             for (i, item) in arr.into_iter().enumerate() {
                 let key = Value::Integer(i as i64 + 1);
                 let value = json_to_lua(ctx, item)?;
-                table.set_value(&ctx, key, value).map_err(|e| {
+                table.set_raw(&ctx, key, value).map_err(|e| {
                     PicError::from(Value::String(ctx.intern(e.to_string().as_bytes())))
                 })?;
             }
@@ -1592,7 +1593,7 @@ fn json_to_lua<'gc>(
             for (k, v) in map {
                 let value = json_to_lua(ctx, v)?;
                 table
-                    .set_value(&ctx, Value::from(ctx.intern(k.as_bytes())), value)
+                    .set_raw(&ctx, Value::from(ctx.intern(k.as_bytes())), value)
                     .map_err(|e| {
                         PicError::from(Value::String(ctx.intern(e.to_string().as_bytes())))
                     })?;
@@ -1645,11 +1646,11 @@ fn table_to_result<'gc>(
     table: piccolo::Table<'gc>,
 ) -> Result<EvalResult, PicError<'gc>> {
     // `{err = "..."}` / `{ok = "..."}` reply tables.
-    let err_val = table.get(ctx, "err");
+    let err_val = table.get_value(ctx, "err");
     if !matches!(err_val, Value::Nil) {
         return Ok(EvalResult::Err(reply_payload(ctx, err_val)?));
     }
-    let ok_val = table.get(ctx, "ok");
+    let ok_val = table.get_value(ctx, "ok");
     if !matches!(ok_val, Value::Nil) {
         return Ok(EvalResult::Status(reply_payload(ctx, ok_val)?));
     }
@@ -1658,7 +1659,7 @@ fn table_to_result<'gc>(
     if len > 0 {
         let mut items = Vec::with_capacity(len as usize);
         for i in 1..=len {
-            items.push(value_to_result(ctx, table.get(ctx, i))?);
+            items.push(value_to_result(ctx, table.get_value(ctx, i))?);
         }
         Ok(EvalResult::Array(items))
     } else {
