@@ -14,9 +14,11 @@
 
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures::{SinkExt, StreamExt};
+use kv::kv::KeyValueStore;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
 use tokio_util::codec::Framed;
@@ -38,15 +40,18 @@ fn next_request_id() -> i32 {
 }
 
 /// Accepts MongoDB wire protocol connections on a TCP address.
-pub struct DocDbListener {
+pub struct DocDbListener<S> {
     addr: SocketAddr,
+    store: Arc<S>,
     shutdown: CancellationToken,
 }
 
-impl DocDbListener {
-    pub fn new(addr: SocketAddr) -> Self {
+impl<S: KeyValueStore> DocDbListener<S> {
+    /// A listener on `addr` serving `store`, which may be any backend.
+    pub fn new(addr: SocketAddr, store: Arc<S>) -> Self {
         Self {
             addr,
+            store,
             shutdown: CancellationToken::new(),
         }
     }
@@ -72,9 +77,10 @@ impl DocDbListener {
                 accepted = listener.accept() => match accepted {
                     Ok((sock, peer)) => {
                         let id = NEXT_CONNECTION_ID.fetch_add(1, Ordering::Relaxed);
+                        let store = self.store.clone();
                         let shutdown = self.shutdown.clone();
                         conns.spawn(async move {
-                            match handle_connection(sock, id, shutdown).await {
+                            match handle_connection(sock, id, store, shutdown).await {
                                 Ok(()) => {}
                                 Err(WireError::Io(e)) => {
                                     tracing::debug!(%peer, connection_id = id, error = %e, "docdb connection error");
@@ -100,9 +106,10 @@ impl DocDbListener {
     }
 }
 
-async fn handle_connection(
+async fn handle_connection<S: KeyValueStore>(
     sock: TcpStream,
     id: i32,
+    store: Arc<S>,
     shutdown: CancellationToken,
 ) -> Result<(), WireError> {
     let _ = sock.set_nodelay(true);
@@ -124,7 +131,7 @@ async fn handle_connection(
             request_id = msg.header.request_id,
             "docdb message"
         );
-        if let Some(reply) = respond(&mut conn, msg).await? {
+        if let Some(reply) = respond(&*store, &mut conn, msg).await? {
             framed.send(reply).await?;
         }
     }
@@ -132,7 +139,11 @@ async fn handle_connection(
 
 /// Runs the command a message carries. Returns the reply to send, if the
 /// client wants one.
-async fn respond(conn: &mut Connection, msg: Message) -> Result<Option<Reply>, WireError> {
+async fn respond<S: KeyValueStore>(
+    store: &S,
+    conn: &mut Connection,
+    msg: Message,
+) -> Result<Option<Reply>, WireError> {
     let response_to = msg.header.request_id;
     match msg.body {
         Body::Msg(op) => {
@@ -143,7 +154,7 @@ async fn respond(conn: &mut Connection, msg: Message) -> Result<Option<Reply>, W
                         body: &op.body,
                         sequences: &op.sequences,
                     };
-                    command::run(conn, cmd).await
+                    command::run(store, conn, cmd).await
                 }
                 Err(_) => CommandError::new(
                     ErrorCode::BadValue,
@@ -179,7 +190,7 @@ async fn respond(conn: &mut Connection, msg: Message) -> Result<Option<Reply>, W
                 body: &query.query,
                 sequences: &[],
             };
-            let doc = command::run(conn, cmd).await;
+            let doc = command::run(store, conn, cmd).await;
             Ok(Some(Reply::Reply {
                 request_id: next_request_id(),
                 response_to,
@@ -204,7 +215,8 @@ mod tests {
     ) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let docdb = DocDbListener::new(addr);
+        let store = Arc::new(kv::slate::SlateDb::in_memory().await.unwrap());
+        let docdb = DocDbListener::new(addr, store);
         let token = docdb.shutdown_token();
         (addr, token, tokio::spawn(docdb.serve_on(listener)))
     }

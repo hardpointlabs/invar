@@ -6,6 +6,7 @@
 //! and `ismaster`) and `ping`. Anything else is `CommandNotFound`.
 
 use bson::{doc, Document};
+use kv::kv::KeyValueStore;
 
 use crate::error::{CommandError, ErrorCode};
 use crate::wire::{DocumentSequence, MAX_BSON_OBJECT_SIZE, MAX_MESSAGE_SIZE};
@@ -47,9 +48,10 @@ pub struct Command<'a> {
     pub sequences: &'a [DocumentSequence],
 }
 
-/// Runs a command and returns the reply document, which carries any error.
-pub async fn run(conn: &mut Connection, cmd: Command<'_>) -> Document {
-    match execute(conn, cmd).await {
+/// Runs a command against `store` and returns the reply document, which
+/// carries any error.
+pub async fn run<S: KeyValueStore>(store: &S, conn: &mut Connection, cmd: Command<'_>) -> Document {
+    match execute(store, conn, cmd).await {
         Ok(reply) => reply,
         Err(e) => {
             tracing::debug!(connection_id = conn.id, error = %e, "command failed");
@@ -58,7 +60,12 @@ pub async fn run(conn: &mut Connection, cmd: Command<'_>) -> Document {
     }
 }
 
-async fn execute(conn: &mut Connection, cmd: Command<'_>) -> Result<Document, CommandError> {
+// No command reads or writes data yet; `_store` is where those will.
+async fn execute<S: KeyValueStore>(
+    _store: &S,
+    conn: &mut Connection,
+    cmd: Command<'_>,
+) -> Result<Document, CommandError> {
     let name = cmd.body.keys().next().map(String::as_str).unwrap_or("");
     match name {
         "hello" | "isMaster" | "ismaster" => Ok(hello(conn, name, cmd.body)),
@@ -109,8 +116,10 @@ mod tests {
     use bson::Bson;
 
     async fn run_body(body: Document) -> Document {
+        let store = kv::slate::SlateDb::in_memory().await.unwrap();
         let mut conn = Connection::new(42);
         run(
+            &store,
             &mut conn,
             Command {
                 db: "admin",

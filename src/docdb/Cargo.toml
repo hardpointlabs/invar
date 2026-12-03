@@ -10,6 +10,7 @@ path = "lib.rs"
 bson = "3.1"
 bytes = "1"
 futures = "0.3"
+kv = { path = "../kv" }
 rand = "0.10.2"
 thiserror = "2.0.20"
 tokio = { version = "1", features = ["net", "io-util", "rt", "sync", "time", "macros"] }

@@ -2,7 +2,7 @@ use clap::{Parser, ValueEnum};
 use docdb::DocDbListener;
 use kv::{
     fjall::FjallDb,
-    kv::AckLevel,
+    kv::{AckLevel, KeyValueStore},
     slate::{SlateDb, SlateDbOpts, SlateFollower},
 };
 use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusHandle};
@@ -18,6 +18,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::{timeout, Duration};
+use tokio_util::sync::CancellationToken;
 
 /// What this process is doing (RFC 0004), reported by `GET /role`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -409,6 +410,40 @@ struct Cli {
 
 type Fenced = Pin<Box<dyn Future<Output = ()> + Send>>;
 
+/// A running docdb listener: the token that stops it, and its task.
+type DocDbServer = (CancellationToken, JoinHandle<std::io::Result<()>>);
+
+/// The opened store, keeping its concrete backend type. Listeners and
+/// backends combine freely, but [`KeyValueStore`] can't be used as `dyn`, so
+/// a listener generic over it needs the concrete type.
+enum Store {
+    /// Also backs `--backend memory`.
+    Slate(Arc<SlateDb>),
+    Fjall(Arc<FjallDb>),
+}
+
+impl Store {
+    /// The store as the Redis layer takes it.
+    fn redis(&self) -> Arc<dyn RedisStore> {
+        match self {
+            Store::Slate(db) => db.clone(),
+            Store::Fjall(db) => db.clone(),
+        }
+    }
+
+    fn start_docdb(&self, addr: SocketAddr) -> DocDbServer {
+        fn start<S: KeyValueStore>(addr: SocketAddr, store: Arc<S>) -> DocDbServer {
+            let docdb = DocDbListener::new(addr, store);
+            let token = docdb.shutdown_token();
+            (token, tokio::spawn(docdb.serve()))
+        }
+        match self {
+            Store::Slate(db) => start(addr, db.clone()),
+            Store::Fjall(db) => start(addr, db.clone()),
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() {
     let cli = Cli::parse();
@@ -453,7 +488,7 @@ async fn main() {
         }
     }
 
-    let (store, fenced): (Arc<dyn RedisStore>, Fenced) = match cli.backend {
+    let (opened, fenced): (Store, Fenced) = match cli.backend {
         Backend::Slate => {
             let opts = SlateDbOpts {
                 path: cli.prefix.clone(),
@@ -503,17 +538,17 @@ async fn main() {
             };
             let watched = db.clone();
             (
-                Arc::new(db),
+                Store::Slate(Arc::new(db)),
                 Box::pin(async move { watched.fenced().await }),
             )
         }
         Backend::Memory => (
-            Arc::new(
+            Store::Slate(Arc::new(
                 SlateDb::in_memory()
                     .await
                     .inspect_err(|e| tracing::error!(error = %e, "operation failed"))
                     .expect("failed to open in-memory store"),
-            ),
+            )),
             Box::pin(std::future::pending()),
         ),
         Backend::Fjall => {
@@ -522,15 +557,17 @@ async fn main() {
                 .clone()
                 .expect("path is required for the Fjall backend");
             (
-                Arc::new(
+                Store::Fjall(Arc::new(
                     FjallDb::open(path)
                         .inspect_err(|e| tracing::error!(error = %e, "operation failed"))
                         .expect("failed to open Fjall store"),
-                ),
+                )),
                 Box::pin(std::future::pending()),
             )
         }
     };
+
+    let store = opened.redis();
 
     state.set(Role::Writer);
 
@@ -540,9 +577,7 @@ async fn main() {
     let mut redis_listener = None;
     let mut http_server = None;
     if let Some(addr) = cli.docdb_addr {
-        let docdb = DocDbListener::new(addr);
-        let token = docdb.shutdown_token();
-        docdb_server = Some((token, tokio::spawn(docdb.serve())));
+        docdb_server = Some(opened.start_docdb(addr));
     } else {
         let listener = RedisListener::new(cli.redis_addr.clone(), store.clone())
             .with_conflict_retry_count(cli.conflict_retry_count);

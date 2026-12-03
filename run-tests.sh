@@ -9,6 +9,8 @@ PORT=6379
 DOCDB_PID_FILE="/tmp/kv-test-docdb-daemon.pid"
 DOCDB_LOG_FILE="/tmp/kv-test-docdb-daemon.log"
 DOCDB_PORT=27017
+# Listener and backend are independent choices; docdb runs on Fjall here.
+DOCDB_DATA_DIR=$(mktemp -d /tmp/kv-test-docdb-data.XXXXXX)
 MAX_WAIT=10
 
 stop_daemon() {
@@ -27,6 +29,7 @@ cleanup() {
     stop_daemon "$PID_FILE"
     stop_daemon "$DOCDB_PID_FILE"
     pkill -f "./invar" 2>/dev/null || true
+    rm -rf "$DOCDB_DATA_DIR"
 }
 
 # wait_for_port PORT LOG_FILE
@@ -65,7 +68,7 @@ echo "Starting invar daemon on port $PORT..."
 echo $! > "$PID_FILE"
 
 echo "Starting invar docdb daemon on port $DOCDB_PORT..."
-./target/debug/invar --backend memory --docdb-addr localhost:$DOCDB_PORT > "$DOCDB_LOG_FILE" 2>&1 &
+./target/debug/invar --backend fjall --path "$DOCDB_DATA_DIR" --docdb-addr localhost:$DOCDB_PORT > "$DOCDB_LOG_FILE" 2>&1 &
 echo $! > "$DOCDB_PID_FILE"
 
 echo "Waiting for daemons to be ready..."

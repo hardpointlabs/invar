@@ -591,6 +591,7 @@ dependencies = [
  "bson",
  "bytes",
  "futures",
+ "kv",
  "rand 0.10.4",
  "thiserror 2.0.21",
  "tokio",
@@ -1501,6 +1502,7 @@ dependencies = [
  "metrics-exporter-prometheus",
  "redis",
  "tokio",
+ "tokio-util",
  "tracing",
  "tracing-subscriber",
 ]
