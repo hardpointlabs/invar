@@ -1181,6 +1181,159 @@
     "description": "ZSCORE returns null for non-existing key"
   },
   {
+    "name": "ZSCAN missing key",
+    "command": ["ZSCAN", "zscan_missing", "0"],
+    "expected": ["0", []],
+    "type": "array",
+    "version": "2.8.0",
+    "description": "ZSCAN on a missing key replies a zero cursor and no members",
+    "setup": [["DEL", "zscan_missing"]]
+  },
+  {
+    "name": "ZSCAN small set in one pass",
+    "command": ["ZSCAN", "zscan_small", "0"],
+    "expected": ["0", ["a", "-inf", "b", "1", "c", "2.5"]],
+    "type": "array",
+    "version": "2.8.0",
+    "description": "ZSCAN returns every member with its score as a flat list and a zero cursor when the set fits in one page; scores are bulk strings on both protocols",
+    "setup": [["DEL", "zscan_small"], ["ZADD", "zscan_small", "-inf", "a", "1", "b", "2.5", "c"]]
+  },
+  {
+    "name": "ZSCAN first page with COUNT",
+    "command": ["ZSCAN", "zscan_pages", "0", "COUNT", "2"],
+    "expected": ["2", ["a", "1", "b", "2"]],
+    "type": "array",
+    "version": "2.8.0",
+    "description": "ZSCAN with COUNT returns a page and a non-zero cursor while members remain",
+    "setup": [["DEL", "zscan_pages"], ["ZADD", "zscan_pages", "1", "a", "2", "b", "3", "c", "4", "d", "5", "e"]]
+  },
+  {
+    "name": "ZSCAN middle page with COUNT",
+    "command": ["ZSCAN", "zscan_pages", "2", "COUNT", "2"],
+    "expected": ["4", ["c", "3", "d", "4"]],
+    "type": "array",
+    "version": "2.8.0",
+    "description": "ZSCAN resumes from the cursor the previous page returned",
+    "setup": [["DEL", "zscan_pages"], ["ZADD", "zscan_pages", "1", "a", "2", "b", "3", "c", "4", "d", "5", "e"]]
+  },
+  {
+    "name": "ZSCAN last page with COUNT",
+    "command": ["ZSCAN", "zscan_pages", "4", "COUNT", "2"],
+    "expected": ["0", ["e", "5"]],
+    "type": "array",
+    "version": "2.8.0",
+    "description": "ZSCAN replies a zero cursor with the last page",
+    "setup": [["DEL", "zscan_pages"], ["ZADD", "zscan_pages", "1", "a", "2", "b", "3", "c", "4", "d", "5", "e"]]
+  },
+  {
+    "name": "ZSCAN exact final page ends the iteration",
+    "command": ["ZSCAN", "zscan_exact", "2", "COUNT", "2"],
+    "expected": ["0", ["c", "3", "d", "4"]],
+    "type": "array",
+    "version": "2.8.0",
+    "description": "When the remaining members exactly fill a page, ZSCAN replies a zero cursor instead of a cursor to an empty page",
+    "setup": [["DEL", "zscan_exact"], ["ZADD", "zscan_exact", "1", "a", "2", "b", "3", "c", "4", "d"]]
+  },
+  {
+    "name": "ZSCAN MATCH filters members",
+    "command": ["ZSCAN", "zscan_match", "0", "MATCH", "ap*"],
+    "expected": ["0", ["apple", "1", "apricot", "2"]],
+    "type": "array",
+    "version": "2.8.0",
+    "description": "ZSCAN MATCH returns only members matching the glob pattern",
+    "setup": [["DEL", "zscan_match"], ["ZADD", "zscan_match", "1", "apple", "2", "apricot", "3", "avocado", "4", "banana"]]
+  },
+  {
+    "name": "ZSCAN MATCH with COUNT pages through matches",
+    "command": ["ZSCAN", "zscan_match_pages", "0", "MATCH", "a*", "COUNT", "2"],
+    "expected": ["2", ["apple", "1", "apricot", "2"]],
+    "type": "array",
+    "version": "2.8.0",
+    "description": "ZSCAN MATCH with COUNT pages through the matching members",
+    "setup": [["DEL", "zscan_match_pages"], ["ZADD", "zscan_match_pages", "1", "apple", "2", "apricot", "3", "avocado", "4", "banana"]]
+  },
+  {
+    "name": "ZSCAN MATCH with COUNT last page",
+    "command": ["ZSCAN", "zscan_match_pages", "2", "MATCH", "a*", "COUNT", "2"],
+    "expected": ["0", ["avocado", "3"]],
+    "type": "array",
+    "version": "2.8.0",
+    "description": "ZSCAN MATCH resumes from the cursor and ends with a zero cursor",
+    "setup": [["DEL", "zscan_match_pages"], ["ZADD", "zscan_match_pages", "1", "apple", "2", "apricot", "3", "avocado", "4", "banana"]]
+  },
+  {
+    "name": "ZSCAN NOSCORES returns members only",
+    "command": ["ZSCAN", "zscan_noscores", "0", "NOSCORES"],
+    "expected": ["0", ["a", "b", "c"]],
+    "type": "array",
+    "version": "8.0.0",
+    "description": "ZSCAN NOSCORES returns members without their scores",
+    "setup": [["DEL", "zscan_noscores"], ["ZADD", "zscan_noscores", "1", "a", "2", "b", "3", "c"]]
+  },
+  {
+    "name": "ZSCAN after RENAME",
+    "command": ["ZSCAN", "zscan_renamed_dst", "0"],
+    "expected": ["0", ["a", "1", "b", "2"]],
+    "type": "array",
+    "version": "2.8.0",
+    "description": "ZSCAN finds the members of a sorted set under its new name after RENAME",
+    "setup": [["DEL", "zscan_renamed_src", "zscan_renamed_dst"], ["ZADD", "zscan_renamed_src", "1", "a", "2", "b"], ["RENAME", "zscan_renamed_src", "zscan_renamed_dst"]]
+  },
+  {
+    "name": "ZSCAN WRONGTYPE",
+    "command": ["ZSCAN", "zscan_wrongtype", "0"],
+    "expected": "WRONGTYPE",
+    "type": "error",
+    "version": "2.8.0",
+    "description": "ZSCAN on a key holding another type replies WRONGTYPE",
+    "setup": [["DEL", "zscan_wrongtype"], ["SET", "zscan_wrongtype", "x"]]
+  },
+  {
+    "name": "ZSCAN invalid cursor",
+    "command": ["ZSCAN", "zscan_badcursor", "abc"],
+    "expected": "invalid cursor",
+    "type": "error",
+    "version": "2.8.0",
+    "description": "ZSCAN rejects a cursor that is not an unsigned integer",
+    "setup": [["DEL", "zscan_badcursor"], ["ZADD", "zscan_badcursor", "1", "a"]]
+  },
+  {
+    "name": "ZSCAN COUNT 0 is a syntax error",
+    "command": ["ZSCAN", "zscan_count0", "0", "COUNT", "0"],
+    "expected": "syntax error",
+    "type": "error",
+    "version": "2.8.0",
+    "description": "ZSCAN rejects a COUNT below 1",
+    "setup": [["DEL", "zscan_count0"], ["ZADD", "zscan_count0", "1", "a"]]
+  },
+  {
+    "name": "ZSCAN unknown option is a syntax error",
+    "command": ["ZSCAN", "zscan_badopt", "0", "BOGUS"],
+    "expected": "syntax error",
+    "type": "error",
+    "version": "2.8.0",
+    "description": "ZSCAN rejects an unknown option",
+    "setup": [["DEL", "zscan_badopt"], ["ZADD", "zscan_badopt", "1", "a"]]
+  },
+  {
+    "name": "ZSCAN missing key ignores bad options",
+    "command": ["ZSCAN", "zscan_missing_badopt", "0", "BOGUS"],
+    "expected": ["0", []],
+    "type": "array",
+    "version": "2.8.0",
+    "description": "Like Redis, ZSCAN replies an empty scan for a missing key before it parses the options",
+    "setup": [["DEL", "zscan_missing_badopt"]]
+  },
+  {
+    "name": "ZSCAN option error inside MULTI does not abort EXEC",
+    "command": ["EXEC"],
+    "expected": [{"error": true}, 1],
+    "type": "array",
+    "version": "2.8.0",
+    "description": "A bad ZSCAN option is a runtime error: EXEC still runs the rest of the transaction",
+    "setup": [["DEL", "zscan_multi"], ["ZADD", "zscan_multi", "1", "a"], ["MULTI"], ["ZSCAN", "zscan_multi", "0", "COUNT", "0"], ["ZCARD", "zscan_multi"]]
+  },
+  {
     "name": "ZREM removes members",
     "command": ["ZREM", "zint_zrem", "a", "c"],
     "expected": 2,
