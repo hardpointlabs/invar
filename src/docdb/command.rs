@@ -4,13 +4,15 @@
 //!
 //! Supported so far: the handshake (`hello`, and its legacy names `isMaster`
 //! and `ismaster`), `ping`, and `find`, `getMore`, `killCursors`, `insert`
-//! and `delete` (see [`crate::crud`]). Anything else is `CommandNotFound`.
+//! and `delete` (see [`crate::crud`]), and `listDatabases`, `listCollections`,
+//! `drop` and `dropDatabase` (see [`crate::admin`]). Anything else is `CommandNotFound`.
 
 use std::sync::Arc;
 
 use bson::{doc, Bson, Document};
 use kv::kv::KeyValueStore;
 
+use crate::admin;
 use crate::crud;
 use crate::cursor::CursorRegistry;
 use crate::error::{CommandError, ErrorCode};
@@ -96,6 +98,10 @@ async fn execute(
         "killCursors" => crud::kill_cursors(ctx, cmd).await,
         "insert" => crud::insert(ctx, cmd).await,
         "delete" => crud::delete(ctx, cmd).await,
+        "listDatabases" => admin::list_databases(ctx, cmd).await,
+        "listCollections" => admin::list_collections(ctx, cmd).await,
+        "drop" => admin::drop_collection(ctx, cmd).await,
+        "dropDatabase" => admin::drop_database(ctx, cmd).await,
         _ => Err(CommandError::new(
             ErrorCode::CommandNotFound,
             format!("no such command: '{name}'"),

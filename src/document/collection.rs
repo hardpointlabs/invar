@@ -4,8 +4,10 @@
 //! method takes the host's transaction and none commits: whatever the host
 //! does in that transaction commits or discards with it.
 //!
-//! So far: point reads, inserts, deletes and ordered scans. Mutations,
-//! indexes and filtered reads come later (see the RFC's phasing).
+//! So far: point reads, inserts, deletes and ordered scans, and the
+//! collection's own lifecycle: [`Collection::create`], [`Collection::exists`]
+//! and [`Collection::drop_all`]. Mutations, indexes and filtered reads come
+//! later (see the RFC's phasing).
 
 use std::ops::Bound;
 
@@ -45,6 +47,77 @@ impl Collection {
 
     pub fn keyspace(&self) -> &Keyspace {
         &self.keyspace
+    }
+
+    /// Records that the collection exists, by writing its collection record
+    /// (`I ++ 00`) if it isn't there yet. Returns whether this call created
+    /// it. A collection with documents but no collection record is still a
+    /// collection to the host (see [`Collection::exists`]); the record is what
+    /// lets one keep existing after its last document is deleted.
+    pub async fn create(&self, tx: &dyn Tx) -> Result<bool, Error> {
+        let key = self.keyspace.collection_key();
+        match tx.get(&key).await {
+            Ok(item) if !item.is_expired() => return Ok(false),
+            Ok(_) | Err(KvError::KeyNotFound) => {}
+            Err(e) => return Err(e.into()),
+        }
+        let value = record::encode_collection_record()?;
+        tx.set(Entry::new(key, value))?;
+        Ok(true)
+    }
+
+    /// Whether the collection exists: it has a collection record or at least
+    /// one document.
+    pub async fn exists(&self, tx: &dyn Tx) -> Result<bool, Error> {
+        match tx.get(&self.keyspace.collection_key()).await {
+            Ok(item) if !item.is_expired() => return Ok(true),
+            Ok(_) | Err(KvError::KeyNotFound) => {}
+            Err(e) => return Err(e.into()),
+        }
+        let mut scan = self.scan(tx, ScanSpec::default()).await?;
+        let first = scan.next().await;
+        scan.close().await?;
+        Ok(first?.is_some())
+    }
+
+    /// Removes the collection: every document, and every key under the
+    /// internal prefix (the collection record, and later the indexes).
+    /// Returns whether anything was removed.
+    ///
+    /// Only entries that are records of this collection (by metadata byte)
+    /// are removed from the record prefix, since a host may share that prefix
+    /// with other kinds of value. The internal prefix is the crate's own.
+    /// All the removals are buffered in `tx`, so a large collection makes a
+    /// large transaction.
+    pub async fn drop_all(&self, tx: &dyn Tx) -> Result<bool, Error> {
+        let mut keys = vec![];
+        let mut iter = tx.new_prefix_iterator(&self.keyspace.records).await?;
+        while iter.next().await {
+            let item = iter.item().expect("iterator has an item after next()");
+            if item.metadata() == self.keyspace.record_meta {
+                keys.push(item.key().to_vec());
+            }
+        }
+        let failed = iter.err().cloned();
+        iter.close().await?;
+        if let Some(e) = failed {
+            return Err(e.into());
+        }
+
+        let mut iter = tx.new_prefix_iterator(&self.keyspace.internal).await?;
+        while iter.next().await {
+            keys.push(iter.item().expect("item after next()").key().to_vec());
+        }
+        let failed = iter.err().cloned();
+        iter.close().await?;
+        if let Some(e) = failed {
+            return Err(e.into());
+        }
+
+        for key in &keys {
+            tx.delete(key)?;
+        }
+        Ok(!keys.is_empty())
     }
 
     /// The document with this id, if there is one. An entry under the record
@@ -307,6 +380,51 @@ mod tests {
                 matches!(c.get(&*tx, &id("other")).await, Err(Error::WrongType)),
                 "{name}"
             );
+            tx.discard();
+        }
+    }
+
+    #[tokio::test]
+    async fn create_exists_and_drop() {
+        for (name, store, _dir) in stores().await {
+            let c = collection(b"r:");
+            let neighbour = collection(b"r;");
+            let tx = store.begin(true, TxIsolation::Snapshot).await.unwrap();
+            assert!(!c.exists(&*tx).await.unwrap(), "{name}");
+            assert!(c.create(&*tx).await.unwrap(), "{name}");
+            assert!(!c.create(&*tx).await.unwrap(), "{name}");
+            c.insert(&*tx, &id("a"), doc! {}).await.unwrap();
+            neighbour.insert(&*tx, &id("a"), doc! {}).await.unwrap();
+            // Same prefix, different type: not this collection's to remove.
+            tx.set(Entry::new(b"r:other".to_vec(), b"x".to_vec()).metadata(META + 1))
+                .unwrap();
+            tx.commit().await.unwrap();
+
+            // An empty collection still exists once it has a record.
+            let tx = store.begin(true, TxIsolation::Snapshot).await.unwrap();
+            assert!(c.delete(&*tx, &id("a")).await.unwrap(), "{name}");
+            assert!(c.exists(&*tx).await.unwrap(), "{name}");
+            c.insert(&*tx, &id("b"), doc! {}).await.unwrap();
+            assert!(c.drop_all(&*tx).await.unwrap(), "{name}");
+            assert!(!c.exists(&*tx).await.unwrap(), "{name}");
+            assert!(!c.drop_all(&*tx).await.unwrap(), "{name}");
+            tx.commit().await.unwrap();
+
+            let tx = store.begin(false, TxIsolation::Snapshot).await.unwrap();
+            assert!(!c.exists(&*tx).await.unwrap(), "{name}");
+            assert!(neighbour.exists(&*tx).await.unwrap(), "{name}");
+            assert!(tx.get(b"r:other").await.is_ok(), "{name}");
+            tx.discard();
+        }
+    }
+
+    #[tokio::test]
+    async fn documents_alone_make_a_collection() {
+        for (name, store, _dir) in stores().await {
+            let c = collection(b"r:");
+            let tx = store.begin(true, TxIsolation::Snapshot).await.unwrap();
+            c.insert(&*tx, &id("a"), doc! {}).await.unwrap();
+            assert!(c.exists(&*tx).await.unwrap(), "{name}");
             tx.discard();
         }
     }

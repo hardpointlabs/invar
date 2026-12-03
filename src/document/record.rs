@@ -37,6 +37,24 @@ pub fn encode(revision: u64, doc: &Document) -> Result<Vec<u8>, Error> {
     Ok(out)
 }
 
+/// The format version stored in a collection record.
+pub const COLLECTION_FORMAT: i32 = 1;
+
+/// The value of a collection record (`I ++ 00`): a BSON document holding the
+/// collection's `format`, its `options` (none yet) and the `next_index_id` to
+/// hand out (indexes don't exist yet, so 1).
+pub fn encode_collection_record() -> Result<Vec<u8>, Error> {
+    let doc = bson::doc! {
+        "format": COLLECTION_FORMAT,
+        "options": {},
+        "next_index_id": 1_i32,
+    };
+    let mut out = Vec::new();
+    doc.to_writer(&mut out)
+        .map_err(|e| Error::Codec(e.to_string()))?;
+    Ok(out)
+}
+
 /// Decodes a record value. The BSON body must account for every byte after
 /// the header.
 pub fn decode(value: &[u8]) -> Result<StoredBody<'_>, Error> {

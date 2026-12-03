@@ -390,12 +390,12 @@ fn compare_scalars(a: &Bson, b: &Bson) -> Option<Ordering> {
 }
 
 #[derive(Debug, Clone, Copy)]
-enum Number {
+pub(crate) enum Number {
     Int(i64),
     Float(f64),
 }
 
-fn number(v: &Bson) -> Option<Number> {
+pub(crate) fn number(v: &Bson) -> Option<Number> {
     match v {
         Bson::Int32(i) => Some(Number::Int(*i as i64)),
         Bson::Int64(i) => Some(Number::Int(*i)),
@@ -404,7 +404,7 @@ fn number(v: &Bson) -> Option<Number> {
     }
 }
 
-fn compare_numbers(a: Number, b: Number) -> Ordering {
+pub(crate) fn compare_numbers(a: Number, b: Number) -> Ordering {
     match (a, b) {
         (Number::Int(x), Number::Int(y)) => x.cmp(&y),
         (Number::Float(x), Number::Float(y)) => compare_floats(x, y),

@@ -17,6 +17,9 @@ pub enum ErrorCode {
     /// Something went wrong that the client can't fix by changing its request.
     InternalError,
     BadValue,
+    NamespaceNotFound,
+    /// A sort needed more memory than it is allowed.
+    QueryExceededMemoryLimitNoDiskUseAllowed,
     CursorNotFound,
     CommandNotFound,
     /// The store is closing.
@@ -35,6 +38,8 @@ impl ErrorCode {
         match self {
             ErrorCode::InternalError => 1,
             ErrorCode::BadValue => 2,
+            ErrorCode::NamespaceNotFound => 26,
+            ErrorCode::QueryExceededMemoryLimitNoDiskUseAllowed => 292,
             ErrorCode::CursorNotFound => 43,
             ErrorCode::CommandNotFound => 59,
             ErrorCode::ShutdownInProgress => 91,
@@ -48,6 +53,10 @@ impl ErrorCode {
         match self {
             ErrorCode::InternalError => "InternalError",
             ErrorCode::BadValue => "BadValue",
+            ErrorCode::NamespaceNotFound => "NamespaceNotFound",
+            ErrorCode::QueryExceededMemoryLimitNoDiskUseAllowed => {
+                "QueryExceededMemoryLimitNoDiskUseAllowed"
+            }
             ErrorCode::CursorNotFound => "CursorNotFound",
             ErrorCode::CommandNotFound => "CommandNotFound",
             ErrorCode::ShutdownInProgress => "ShutdownInProgress",

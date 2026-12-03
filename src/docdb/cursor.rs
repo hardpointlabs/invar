@@ -15,10 +15,11 @@
 //! one then fails with `CursorNotFound`, like one for an id that never
 //! existed.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use bson::Document;
 use document::DocumentId;
 
 use crate::filter::Filter;
@@ -27,14 +28,29 @@ use crate::namespace::Namespace;
 /// How long a cursor can sit unused before it is dropped.
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
+/// Where a cursor's next batch comes from.
+#[derive(Debug, Clone)]
+pub enum CursorSource {
+    /// The collection, read afresh for each batch.
+    Scan {
+        filter: Filter,
+        /// The id of the last document returned; the next batch starts after it.
+        resume_after: DocumentId,
+    },
+    /// Documents already read and sorted (by a `find` with `sort`), which have
+    /// no stable position in the collection to resume from. They are a copy
+    /// taken at the `find`'s snapshot and are held in memory until returned,
+    /// killed or idle past the timeout. `skip` and `limit` are already applied.
+    Sorted(VecDeque<Document>),
+}
+
 /// What a cursor needs to produce its next batch.
 #[derive(Debug, Clone)]
 pub struct CursorState {
     pub ns: Namespace,
-    pub filter: Filter,
-    /// The id of the last document returned; the next batch starts after it.
-    pub resume_after: DocumentId,
-    /// Documents still allowed by the `find`'s limit, if it had one.
+    pub source: CursorSource,
+    /// Documents still allowed by the `find`'s limit, if it had one. Not used
+    /// by [`CursorSource::Sorted`], whose documents are already limited.
     pub remaining: Option<u64>,
 }
 
@@ -106,6 +122,12 @@ impl CursorRegistry {
         self.lock().remove(&id).is_some()
     }
 
+    /// Closes every cursor whose namespace satisfies `pred`, as dropping a
+    /// collection or database does to the cursors on it.
+    pub fn kill_where(&self, pred: impl Fn(&Namespace) -> bool) {
+        self.lock().retain(|_, e| !pred(&e.state.ns));
+    }
+
     /// Locks the registry, first dropping cursors idle past the timeout.
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<i64, Entry>> {
         let mut cursors = self.cursors.lock().expect("cursor registry mutex poisoned");
@@ -122,8 +144,10 @@ mod tests {
     fn state() -> CursorState {
         CursorState {
             ns: Namespace::new("db", "c").unwrap(),
-            filter: Filter::all(),
-            resume_after: DocumentId::from(&b"k"[..]),
+            source: CursorSource::Scan {
+                filter: Filter::all(),
+                resume_after: DocumentId::from(&b"k"[..]),
+            },
             remaining: None,
         }
     }

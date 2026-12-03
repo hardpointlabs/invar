@@ -8,6 +8,7 @@
 //! * [`command`]: command dispatch: the handshake, `ping`, and the commands
 //!   in [`crud`].
 //! * [`crud`]: `find`, `getMore`, `killCursors`, `insert` and `delete`.
+//! * [`admin`]: listing and dropping databases and collections.
 //! * [`filter`]: query filters.
 //! * [`cursor`]: server-side cursors.
 //! * [`namespace`]: how databases, collections and `_id`s map to keys.
@@ -15,6 +16,7 @@
 //! * [`oid`]: generating and parsing ObjectIds.
 //! * [`error`]: command errors as the client sees them.
 
+pub mod admin;
 pub mod command;
 pub mod crud;
 pub mod cursor;
@@ -23,6 +25,7 @@ pub mod filter;
 pub mod listener;
 pub mod namespace;
 pub mod oid;
+pub mod sort;
 pub mod wire;
 
 pub use listener::DocDbListener;

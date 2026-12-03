@@ -155,11 +155,6 @@ test("unsupported filters and options are rejected, not ignored", async (db) => 
     const err = await assertRejects(() => people.find(filter).toArray(), MongoServerError);
     assertEquals(err.code, 2, JSON.stringify(filter));
   }
-  const sorted = await assertRejects(
-    () => people.find({}).sort({ age: 1 }).toArray(),
-    MongoServerError,
-  );
-  assertEquals(sorted.code, 2);
   const projected = await assertRejects(
     () => people.find({}, { projection: { name: 1 } }).toArray(),
     MongoServerError,
@@ -326,4 +321,120 @@ Deno.test({
       assert(docs.every((d) => d.text === text));
       assertEquals((await coll.deleteMany({ _id: { $lt: 10 } })).deletedCount, 10);
     }, { compressors: ["zstd"] }),
+});
+
+// ---- databases and collections ----
+
+test("listCollections, drop and recreate", async (db) => {
+  assertEquals(await db.listCollections().toArray(), []);
+  await db.collection<Doc>("a").insertOne({ _id: 1 });
+  await db.collection<Doc>("b").insertOne({ _id: 1 });
+  const named = await db.listCollections({}, { nameOnly: true }).toArray();
+  assertEquals(named.map((c) => c.name), ["a", "b"]);
+  assertEquals(named[0].type, "collection");
+  const one = await db.listCollections({ name: "b" }).toArray();
+  assertEquals(one.map((c) => c.name), ["b"]);
+
+  assertEquals(await db.dropCollection("a"), true);
+  assertEquals((await db.listCollections().toArray()).map((c) => c.name), ["b"]);
+  assertEquals(await db.collection<Doc>("a").find().toArray(), []);
+
+  // Dropping what isn't there is a NamespaceNotFound server error.
+  const err = await assertRejects(() => db.command({ drop: "a" }), MongoServerError);
+  assertEquals(err.codeName, "NamespaceNotFound");
+  assertEquals(err.code, 26);
+
+  // A dropped collection comes back empty.
+  await db.collection<Doc>("a").insertOne({ _id: 2 });
+  assertEquals(await ids2(db, "a"), [2]);
+});
+
+test("an emptied collection still exists", async (db) => {
+  const c = db.collection<Doc>("c");
+  await c.insertOne({ _id: 1 });
+  await c.deleteMany({});
+  assertEquals((await db.listCollections().toArray()).map((x) => x.name), ["c"]);
+});
+
+test("listDatabases, dropDatabase", async (db, client) => {
+  const other = client.db(`${db.databaseName}_other`);
+  await db.collection<Doc>("a").insertOne({ _id: 1 });
+  await db.collection<Doc>("b").insertOne({ _id: 1 });
+  await other.collection<Doc>("a").insertOne({ _id: 1 });
+
+  const names = async () =>
+    (await client.db().admin().listDatabases({ nameOnly: true })).databases.map((d) => d.name);
+  assert((await names()).includes(db.databaseName));
+  assert((await names()).includes(other.databaseName));
+  const full = await client.db().admin().listDatabases({
+    filter: { name: db.databaseName },
+  });
+  assertEquals(full.databases.map((d) => d.name), [db.databaseName]);
+  assertEquals(typeof full.totalSize, "number");
+
+  assertEquals(await db.dropDatabase(), true);
+  assert(!(await names()).includes(db.databaseName));
+  assert((await names()).includes(other.databaseName));
+  assertEquals(await db.listCollections().toArray(), []);
+  assertEquals((await other.collection<Doc>("a").find().toArray()).length, 1);
+  // Dropping a database that's gone isn't an error.
+  assertEquals(await db.dropDatabase(), true);
+  await other.dropDatabase();
+});
+
+test("dropping a collection closes its cursors", async (db) => {
+  const c = db.collection<Doc>("c");
+  await c.insertMany([{ _id: 1 }, { _id: 2 }, { _id: 3 }]);
+  const cursor = c.find({}, { batchSize: 1 });
+  assertEquals((await cursor.next())?._id, 1);
+  await db.dropCollection("c");
+  await assertRejects(() => cursor.next(), MongoServerError);
+  await cursor.close();
+});
+
+async function ids2(db: Db, coll: string): Promise<unknown[]> {
+  return (await db.collection<Doc>(coll).find().toArray()).map((d) => d._id);
+}
+
+// ---- sort ----
+
+async function sorted(db: Db, sort: object, filter: object = {}, opts: object = {}) {
+  const found = db.collection<Doc>("people").find(filter, { sort: sort as never, ...opts });
+  return (await found.toArray()).map((d) => d._id);
+}
+
+test("find sort", async (db) => {
+  await seedPeople(db);
+  // age: ann 31, bob 25.0, cy 40 (Long), di "31" (string), ed missing.
+  assertEquals(await sorted(db, { age: 1 }), [5, 2, 1, 3, 4]);
+  assertEquals(await sorted(db, { age: -1 }), [4, 3, 1, 2, 5]);
+  assertEquals(await sorted(db, { name: -1 }), [5, 4, 3, 2, 1]);
+  assertEquals(await sorted(db, { "addr.city": 1, _id: -1 }), [5, 4, 3, 1, 2]);
+  assertEquals(await sorted(db, { age: 1 }, { age: { $gt: 0 } }), [2, 1, 3]);
+  // Skip and limit apply after the sort.
+  assertEquals(await sorted(db, { age: -1 }, {}, { skip: 1, limit: 2 }), [3, 1]);
+  // Arrays sort by their smallest element ascending, largest descending.
+  assertEquals(await sorted(db, { tags: 1, _id: 1 }), [3, 4, 5, 1, 2]);
+  assertEquals(await sorted(db, { tags: -1, _id: 1 }), [1, 2, 4, 5, 3]);
+});
+
+test("find sort pages through a cursor", async (db) => {
+  const c = db.collection<Doc>("n");
+  await c.insertMany(Array.from({ length: 25 }, (_, i) => ({ _id: i, v: (i * 7) % 25 })));
+  const got = await c.find({}, { sort: { v: -1 }, batchSize: 4 }).toArray();
+  assertEquals(got.map((d) => d.v), Array.from({ length: 25 }, (_, i) => 24 - i));
+  const limited = await c.find({}, { sort: { v: 1 }, batchSize: 3, limit: 7 }).toArray();
+  assertEquals(limited.map((d) => d.v), [0, 1, 2, 3, 4, 5, 6]);
+});
+
+test("find sort rejects what it can't do", async (db) => {
+  await seedPeople(db);
+  // Raw commands: the driver rejects some of these before sending them.
+  for (const sort of [{ age: 0 }, { age: "asc" }, { $natural: 1 }, { age: { $meta: "x" } }, "age"]) {
+    const err = await assertRejects(
+      () => db.command({ find: "people", filter: {}, sort }),
+      MongoServerError,
+    );
+    assertEquals(err.codeName, "BadValue", JSON.stringify(sort));
+  }
 });

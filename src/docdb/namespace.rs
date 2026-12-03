@@ -14,12 +14,32 @@
 //! prefix of another's. A database's keys all start with
 //! `'D' ++ len(db) ++ db`.
 //!
+//! # What exists
+//!
+//! There is no catalog of databases: they are found from the keys.
+//!
+//! * A collection exists if any key sits under its base: a document under
+//!   `records`, or the collection record under `internal` (the `document`
+//!   crate's `I ++ 00`, written when the collection is first inserted into, so
+//!   that it outlives its last document).
+//! * A database exists if it has a collection. Dropping its last collection
+//!   drops the database.
+//!
+//! [`list_databases`] and [`list_collections`] walk the keys, hopping from one
+//! name to the next with a range scan that starts past the previous name's
+//! whole prefix, so they read one key per name rather than every document.
+//! Dropping removes everything under a collection's two prefixes, or under a
+//! database's, in one transaction.
+//!
 //! A document's key is its `_id`, encoded so that `_id` values that compare
 //! equal get the same key: numbers are keyed by value, so `1`, `1.0` and
 //! `NumberLong(1)` are one id (see [`encode_id`]).
 
+use std::ops::Bound;
+
 use bson::{Bson, Document};
 use document::{DocumentId, Keyspace};
+use kv::kv::Tx;
 
 use crate::error::{CommandError, ErrorCode};
 
@@ -69,17 +89,90 @@ impl Namespace {
     }
 
     pub fn keyspace(&self) -> Keyspace {
-        let mut base = vec![KEY_CLASS];
-        for name in [&self.db, &self.collection] {
-            base.extend_from_slice(&(name.len() as u16).to_be_bytes());
-            base.extend_from_slice(name.as_bytes());
-        }
+        let base = name_prefix(&[&self.db, &self.collection]);
         Keyspace {
             records: [&base[..], &[RECORDS]].concat(),
             internal: [&base[..], &[INTERNAL]].concat(),
             record_meta: RECORD_META,
         }
     }
+}
+
+/// `'D'` followed by each name, length-prefixed: a database's prefix for one
+/// name, a collection's base for two.
+fn name_prefix(names: &[&str]) -> Vec<u8> {
+    let mut prefix = vec![KEY_CLASS];
+    for name in names {
+        prefix.extend_from_slice(&(name.len() as u16).to_be_bytes());
+        prefix.extend_from_slice(name.as_bytes());
+    }
+    prefix
+}
+
+/// The names of every database that has a collection, sorted.
+pub async fn list_databases(tx: &dyn Tx) -> Result<Vec<String>, CommandError> {
+    names_under(tx, &[KEY_CLASS]).await
+}
+
+/// The names of the collections in a database, sorted.
+pub async fn list_collections(tx: &dyn Tx, db: &str) -> Result<Vec<String>, CommandError> {
+    names_under(tx, &name_prefix(&[db])).await
+}
+
+/// The distinct length-prefixed names that follow `prefix` in the keyspace.
+async fn names_under(tx: &dyn Tx, prefix: &[u8]) -> Result<Vec<String>, CommandError> {
+    let corrupt =
+        |what: &str| CommandError::new(ErrorCode::InternalError, format!("corrupt key: {what}"));
+    let end = prefix_end(prefix);
+    let end_bound = match &end {
+        Some(end) => Bound::Excluded(end.as_slice()),
+        None => Bound::Unbounded,
+    };
+    let mut names = vec![];
+    let mut from = prefix.to_vec();
+    loop {
+        let mut iter = tx
+            .new_range_iterator(Bound::Included(from.as_slice()), end_bound)
+            .await?;
+        let found = iter.next().await;
+        let key = iter.item().map(|item| item.key().to_vec());
+        let failed = iter.err().cloned();
+        iter.close().await?;
+        if let Some(e) = failed {
+            return Err(e.into());
+        }
+        let Some(key) = key.filter(|_| found) else {
+            // Keys order names by length first; clients get them by value.
+            names.sort();
+            return Ok(names);
+        };
+        let rest = key
+            .strip_prefix(prefix)
+            .ok_or_else(|| corrupt("outside prefix"))?;
+        let len = rest
+            .get(..2)
+            .map(|b| u16::from_be_bytes([b[0], b[1]]) as usize)
+            .ok_or_else(|| corrupt("truncated name length"))?;
+        let name = rest
+            .get(2..2 + len)
+            .ok_or_else(|| corrupt("truncated name"))?;
+        names.push(String::from_utf8(name.to_vec()).map_err(|_| corrupt("name is not UTF-8"))?);
+        // Everything under this name is skipped: the next hop starts after it.
+        from = prefix_end(&key[..prefix.len() + 2 + len])
+            .ok_or_else(|| corrupt("name is all 0xFF"))?;
+    }
+}
+
+/// The smallest key greater than every key starting with `prefix`.
+fn prefix_end(prefix: &[u8]) -> Option<Vec<u8>> {
+    let mut end = prefix.to_vec();
+    while let Some(last) = end.pop() {
+        if last < 0xFF {
+            end.push(last + 1);
+            return Some(end);
+        }
+    }
+    None
 }
 
 /// Type tags of encoded `_id`s.
@@ -249,6 +342,46 @@ mod tests {
                 assert!(!b.internal.starts_with(&a.records), "{a:?} / {b:?}");
             }
         }
+    }
+
+    async fn put(tx: &dyn Tx, db: &str, coll: &str) {
+        let ks = Namespace::new(db, coll).unwrap().keyspace();
+        let c = document::Collection::open(ks);
+        c.create(tx).await.unwrap();
+        // The same id again is fine here: only that the collection exists matters.
+        let _ = c
+            .insert(tx, &DocumentId::from(&b"x"[..]), Document::new())
+            .await;
+    }
+
+    #[tokio::test]
+    async fn lists_what_exists() {
+        use kv::kv::{KeyValueStore, TxIsolation};
+        let store = kv::slate::SlateDb::in_memory().await.unwrap();
+        let tx = store.begin(true, TxIsolation::Snapshot).await.unwrap();
+        assert!(list_databases(&*tx).await.unwrap().is_empty());
+        for (db, coll) in [
+            ("b", "z"),
+            ("a", "yy"),
+            ("a", "x"),
+            ("a", "x.sub"),
+            ("ab", "x"),
+        ] {
+            put(&*tx, db, coll).await;
+        }
+        // Two documents in one collection are still one name.
+        put(&*tx, "b", "z").await;
+        // A neighbouring key class is not docdb's.
+        tx.set(kv::kv::Entry::new(b"E\x00\x01q".to_vec(), vec![]))
+            .unwrap();
+        assert_eq!(list_databases(&*tx).await.unwrap(), ["a", "ab", "b"]);
+        assert_eq!(
+            list_collections(&*tx, "a").await.unwrap(),
+            ["x", "x.sub", "yy"]
+        );
+        assert_eq!(list_collections(&*tx, "ab").await.unwrap(), ["x"]);
+        assert!(list_collections(&*tx, "nope").await.unwrap().is_empty());
+        tx.discard();
     }
 
     #[test]
