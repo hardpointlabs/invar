@@ -8,7 +8,6 @@
     "@upstash/redis": "npm:@upstash/redis@^1.41.0",
     "bullmq": "npm:bullmq@^6.0.8",
     "ioredis": "npm:ioredis@^6.0.0",
-    "mongodb": "npm:mongodb@^7.0.0",
     "redis": "npm:redis@^4.7.1",
     "redis-resp3": "npm:redis@^6.3.1"
   },

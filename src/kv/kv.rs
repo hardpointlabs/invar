@@ -293,11 +293,6 @@ pub trait Tx: Send + Sync + 'static {
 }
 
 /// Abstraction over a transactional LSM Tree implementation.
-///
-/// Usable as a trait object (`Arc<dyn KeyValueStore>`), so code above the
-/// store doesn't depend on which backend was chosen. The closure-based
-/// [`KeyValueStore::update`] and [`KeyValueStore::read`] are generic, so they
-/// are only callable on a concrete store type.
 #[async_trait]
 pub trait KeyValueStore: Send + Sync + 'static {
     fn new_entry(&self, key: Vec<u8>, value: Vec<u8>) -> Entry;
@@ -306,35 +301,14 @@ pub trait KeyValueStore: Send + Sync + 'static {
     /// [`Tx::discard`] after use to ensure any resources are cleaned up.
     async fn begin(&self, mutating: bool, isolation: TxIsolation) -> Result<Box<dyn Tx>, Error>;
 
-    /// Runs `f` in a mutating snapshot transaction, committing it if `f`
-    /// succeeds and discarding it otherwise.
     async fn update<F>(&self, f: F) -> Result<Option<WriteHandle>, Error>
     where
-        Self: Sized,
-        F: for<'a> FnOnce(&'a dyn Tx) -> BoxFuture<'a, Result<(), Error>> + Send + 'static,
-    {
-        let tx = self.begin(true, TxIsolation::Snapshot).await?;
-        match f(&*tx).await {
-            Ok(()) => tx.commit().await,
-            Err(e) => {
-                tx.discard();
-                Err(e)
-            }
-        }
-    }
+        F: for<'a> FnOnce(&'a dyn Tx) -> BoxFuture<'a, Result<(), Error>> + Send + 'static;
 
-    /// Runs `f` in a read-only snapshot transaction, then discards it.
     async fn read<R, F>(&self, f: F) -> Result<R, Error>
     where
-        Self: Sized,
         R: Send + 'static,
-        F: for<'a> FnOnce(&'a dyn Tx) -> BoxFuture<'a, Result<R, Error>> + Send + 'static,
-    {
-        let tx = self.begin(false, TxIsolation::Snapshot).await?;
-        let result = f(&*tx).await;
-        tx.discard();
-        result
-    }
+        F: for<'a> FnOnce(&'a dyn Tx) -> BoxFuture<'a, Result<R, Error>> + Send + 'static;
 
     /// It's critical to call this to clean up all DB resources and to ensure
     /// all data is persisted to durable storage.
