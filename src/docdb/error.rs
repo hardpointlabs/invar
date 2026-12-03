@@ -14,22 +14,46 @@ use bson::{doc, Document};
 /// Server error codes, with the names drivers know them by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorCode {
+    /// Something went wrong that the client can't fix by changing its request.
+    InternalError,
     BadValue,
+    CursorNotFound,
     CommandNotFound,
+    /// The store is closing.
+    ShutdownInProgress,
+    /// A write's outcome couldn't be confirmed in time; it may or may not
+    /// have been applied.
+    ExceededTimeLimit,
+    /// Another process has become the writer for this store.
+    NotWritablePrimary,
+    /// A write error (not a command error): the `_id` is taken.
+    DuplicateKey,
 }
 
 impl ErrorCode {
     pub fn code(self) -> i32 {
         match self {
+            ErrorCode::InternalError => 1,
             ErrorCode::BadValue => 2,
+            ErrorCode::CursorNotFound => 43,
             ErrorCode::CommandNotFound => 59,
+            ErrorCode::ShutdownInProgress => 91,
+            ErrorCode::ExceededTimeLimit => 262,
+            ErrorCode::NotWritablePrimary => 10107,
+            ErrorCode::DuplicateKey => 11000,
         }
     }
 
     pub fn name(self) -> &'static str {
         match self {
+            ErrorCode::InternalError => "InternalError",
             ErrorCode::BadValue => "BadValue",
+            ErrorCode::CursorNotFound => "CursorNotFound",
             ErrorCode::CommandNotFound => "CommandNotFound",
+            ErrorCode::ShutdownInProgress => "ShutdownInProgress",
+            ErrorCode::ExceededTimeLimit => "ExceededTimeLimit",
+            ErrorCode::NotWritablePrimary => "NotWritablePrimary",
+            ErrorCode::DuplicateKey => "DuplicateKey",
         }
     }
 }
@@ -59,6 +83,44 @@ impl CommandError {
             "code": self.code.code(),
             "codeName": self.code.name(),
         }
+    }
+}
+
+impl From<kv::kv::Error> for CommandError {
+    fn from(e: kv::kv::Error) -> Self {
+        use kv::kv::Error as Kv;
+        let code = match e {
+            Kv::Fenced => ErrorCode::NotWritablePrimary,
+            Kv::DbClosed => ErrorCode::ShutdownInProgress,
+            Kv::Timeout => ErrorCode::ExceededTimeLimit,
+            Kv::Conflict | Kv::KeyNotFound | Kv::Undefined => ErrorCode::InternalError,
+        };
+        CommandError::new(code, e.to_string())
+    }
+}
+
+impl From<document::Error> for CommandError {
+    fn from(e: document::Error) -> Self {
+        match e {
+            document::Error::Kv(e) => e.into(),
+            other => CommandError::new(ErrorCode::InternalError, other.to_string()),
+        }
+    }
+}
+
+impl From<crate::filter::FilterError> for CommandError {
+    fn from(e: crate::filter::FilterError) -> Self {
+        CommandError::new(ErrorCode::BadValue, e.to_string())
+    }
+}
+
+/// One entry of a write reply's `writeErrors`: the write at `index` in the
+/// batch failed, and the rest of the reply still describes the others.
+pub fn write_error(index: usize, code: ErrorCode, message: impl Into<String>) -> Document {
+    doc! {
+        "index": index as i32,
+        "code": code.code(),
+        "errmsg": message.into(),
     }
 }
 

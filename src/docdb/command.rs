@@ -3,13 +3,18 @@
 //! [`CommandError::to_document`].
 //!
 //! Supported so far: the handshake (`hello`, and its legacy names `isMaster`
-//! and `ismaster`) and `ping`. Anything else is `CommandNotFound`.
+//! and `ismaster`), `ping`, and `find`, `getMore`, `killCursors`, `insert`
+//! and `delete` (see [`crate::crud`]). Anything else is `CommandNotFound`.
 
-use bson::{doc, Document};
+use std::sync::Arc;
+
+use bson::{doc, Bson, Document};
 use kv::kv::KeyValueStore;
 
+use crate::crud;
+use crate::cursor::CursorRegistry;
 use crate::error::{CommandError, ErrorCode};
-use crate::wire::{DocumentSequence, MAX_BSON_OBJECT_SIZE, MAX_MESSAGE_SIZE};
+use crate::wire::{DocumentSequence, MAX_BSON_OBJECT_SIZE, MAX_MESSAGE_SIZE, ZSTD};
 
 /// The oldest wire version we advertise. Drivers refuse servers whose
 /// `maxWireVersion` is below their own minimum (8 for current drivers), and
@@ -19,6 +24,24 @@ pub const MIN_WIRE_VERSION: i32 = 8;
 pub const MAX_WIRE_VERSION: i32 = 25;
 /// Advertised as `maxWriteBatchSize`.
 pub const MAX_WRITE_BATCH_SIZE: i32 = 100_000;
+
+/// State shared by every connection of a listener.
+pub struct Context {
+    pub store: Arc<dyn KeyValueStore>,
+    pub cursors: CursorRegistry,
+    /// How many times a write command reruns after losing a write conflict.
+    pub conflict_retry_count: usize,
+}
+
+impl Context {
+    pub fn new(store: Arc<dyn KeyValueStore>, conflict_retry_count: usize) -> Self {
+        Self {
+            store,
+            cursors: CursorRegistry::default(),
+            conflict_retry_count,
+        }
+    }
+}
 
 /// Per-connection state commands can see.
 #[derive(Debug)]
@@ -48,10 +71,9 @@ pub struct Command<'a> {
     pub sequences: &'a [DocumentSequence],
 }
 
-/// Runs a command against `store` and returns the reply document, which
-/// carries any error.
-pub async fn run(store: &dyn KeyValueStore, conn: &mut Connection, cmd: Command<'_>) -> Document {
-    match execute(store, conn, cmd).await {
+/// Runs a command and returns the reply document, which carries any error.
+pub async fn run(ctx: &Context, conn: &mut Connection, cmd: Command<'_>) -> Document {
+    match execute(ctx, conn, cmd).await {
         Ok(reply) => reply,
         Err(e) => {
             tracing::debug!(connection_id = conn.id, error = %e, "command failed");
@@ -60,9 +82,8 @@ pub async fn run(store: &dyn KeyValueStore, conn: &mut Connection, cmd: Command<
     }
 }
 
-// No command reads or writes data yet; `_store` is where those will.
 async fn execute(
-    _store: &dyn KeyValueStore,
+    ctx: &Context,
     conn: &mut Connection,
     cmd: Command<'_>,
 ) -> Result<Document, CommandError> {
@@ -70,6 +91,11 @@ async fn execute(
     match name {
         "hello" | "isMaster" | "ismaster" => Ok(hello(conn, name, cmd.body)),
         "ping" => Ok(doc! { "ok": 1 }),
+        "find" => crud::find(ctx, cmd).await,
+        "getMore" => crud::get_more(ctx, cmd).await,
+        "killCursors" => crud::kill_cursors(ctx, cmd).await,
+        "insert" => crud::insert(ctx, cmd).await,
+        "delete" => crud::delete(ctx, cmd).await,
         _ => Err(CommandError::new(
             ErrorCode::CommandNotFound,
             format!("no such command: '{name}'"),
@@ -78,9 +104,9 @@ async fn execute(
 }
 
 /// The handshake reply (`mongo/papertrail/research/04-connection-handshake.md`).
-/// Describes a standalone, writable server. Sessions, compression,
-/// authentication and streaming monitoring (`topologyVersion`) are not
-/// advertised, so drivers don't use them.
+/// Describes a standalone, writable server. Offers zstd compression if the
+/// client listed it. Sessions, authentication and streaming monitoring
+/// (`topologyVersion`) are not advertised, so drivers don't use them.
 fn hello(conn: &mut Connection, name: &str, body: &Document) -> Document {
     if !conn.handshake_seen {
         conn.handshake_seen = true;
@@ -106,6 +132,13 @@ fn hello(conn: &mut Connection, name: &str, body: &Document) -> Document {
     reply.insert("minWireVersion", MIN_WIRE_VERSION);
     reply.insert("maxWireVersion", MAX_WIRE_VERSION);
     reply.insert("readOnly", false);
+    let offered = match body.get("compression") {
+        Some(Bson::Array(names)) => names.iter().any(|n| n.as_str() == Some(ZSTD)),
+        _ => false,
+    };
+    if offered {
+        reply.insert("compression", [ZSTD]);
+    }
     reply.insert("ok", 1);
     reply
 }
@@ -116,10 +149,10 @@ mod tests {
     use bson::Bson;
 
     async fn run_body(body: Document) -> Document {
-        let store = kv::slate::SlateDb::in_memory().await.unwrap();
+        let ctx = Context::new(Arc::new(kv::slate::SlateDb::in_memory().await.unwrap()), 0);
         let mut conn = Connection::new(42);
         run(
-            &store,
+            &ctx,
             &mut conn,
             Command {
                 db: "admin",
@@ -170,6 +203,19 @@ mod tests {
             assert_eq!(reply.get_bool("ismaster").ok(), Some(true), "{name}");
             assert_eq!(reply.get_bool("helloOk").ok(), Some(true), "{name}");
             assert!(reply.get("isWritablePrimary").is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn offers_zstd_only_when_the_client_does() {
+        let reply = run_body(doc! { "hello": 1, "compression": ["snappy", "zstd"] }).await;
+        assert_eq!(
+            reply.get("compression"),
+            Some(&Bson::Array(vec![Bson::String("zstd".into())]))
+        );
+        for offered in [bson::bson!(["snappy", "zlib"]), bson::bson!([])] {
+            let reply = run_body(doc! { "hello": 1, "compression": offered }).await;
+            assert!(reply.get("compression").is_none());
         }
     }
 

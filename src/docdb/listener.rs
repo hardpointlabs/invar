@@ -24,9 +24,9 @@ use tokio::task::JoinSet;
 use tokio_util::codec::Framed;
 use tokio_util::sync::CancellationToken;
 
-use crate::command::{self, Command, Connection};
+use crate::command::{self, Command, Connection, Context};
 use crate::error::{CommandError, ErrorCode};
-use crate::wire::{Body, Message, Reply, WireCodec, WireError};
+use crate::wire::{Body, Message, Reply, ReplyKind, WireCodec, WireError};
 
 /// How long shutdown waits for connections to finish their current command.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -43,17 +43,31 @@ fn next_request_id() -> i32 {
 pub struct DocDbListener {
     addr: SocketAddr,
     store: Arc<dyn KeyValueStore>,
+    conflict_retry_count: usize,
     shutdown: CancellationToken,
 }
 
 impl DocDbListener {
+    /// How many times a write command reruns after losing a write conflict,
+    /// unless set with [`DocDbListener::with_conflict_retry_count`]. The same
+    /// as the Redis listener's default.
+    pub const DEFAULT_CONFLICT_RETRY_COUNT: usize = 16;
+
     /// A listener on `addr` serving `store`, which may be any backend.
     pub fn new(addr: SocketAddr, store: Arc<dyn KeyValueStore>) -> Self {
         Self {
             addr,
             store,
+            conflict_retry_count: Self::DEFAULT_CONFLICT_RETRY_COUNT,
             shutdown: CancellationToken::new(),
         }
+    }
+
+    /// Sets how many times a write command reruns after losing a write
+    /// conflict before the client gets an error.
+    pub fn with_conflict_retry_count(mut self, count: usize) -> Self {
+        self.conflict_retry_count = count;
+        self
     }
 
     /// A token that stops the listener (see the module docs).
@@ -70,6 +84,7 @@ impl DocDbListener {
 
     /// Serves on an already-bound listener until the shutdown token fires.
     pub async fn serve_on(self, listener: TcpListener) -> std::io::Result<()> {
+        let ctx = Arc::new(Context::new(self.store.clone(), self.conflict_retry_count));
         let mut conns = JoinSet::new();
         loop {
             tokio::select! {
@@ -77,10 +92,10 @@ impl DocDbListener {
                 accepted = listener.accept() => match accepted {
                     Ok((sock, peer)) => {
                         let id = NEXT_CONNECTION_ID.fetch_add(1, Ordering::Relaxed);
-                        let store = self.store.clone();
+                        let ctx = ctx.clone();
                         let shutdown = self.shutdown.clone();
                         conns.spawn(async move {
-                            match handle_connection(sock, id, store, shutdown).await {
+                            match handle_connection(sock, id, ctx, shutdown).await {
                                 Ok(()) => {}
                                 Err(WireError::Io(e)) => {
                                     tracing::debug!(%peer, connection_id = id, error = %e, "docdb connection error");
@@ -109,7 +124,7 @@ impl DocDbListener {
 async fn handle_connection(
     sock: TcpStream,
     id: i32,
-    store: Arc<dyn KeyValueStore>,
+    ctx: Arc<Context>,
     shutdown: CancellationToken,
 ) -> Result<(), WireError> {
     let _ = sock.set_nodelay(true);
@@ -129,22 +144,30 @@ async fn handle_connection(
             connection_id = id,
             op_code = msg.header.op_code,
             request_id = msg.header.request_id,
+            compressor = ?msg.compressor,
             "docdb message"
         );
-        if let Some(reply) = respond(&*store, &mut conn, msg).await? {
+        if let Some(reply) = respond(&ctx, &mut conn, msg).await? {
             framed.send(reply).await?;
         }
     }
 }
 
 /// Runs the command a message carries. Returns the reply to send, if the
-/// client wants one.
+/// client wants one, compressed the way the request was.
 async fn respond(
-    store: &dyn KeyValueStore,
+    ctx: &Context,
     conn: &mut Connection,
     msg: Message,
 ) -> Result<Option<Reply>, WireError> {
     let response_to = msg.header.request_id;
+    let reply = |kind, doc| Reply {
+        kind,
+        request_id: next_request_id(),
+        response_to,
+        doc,
+        compressor: msg.compressor,
+    };
     match msg.body {
         Body::Msg(op) => {
             let doc = match op.body.get_str("$db") {
@@ -154,7 +177,7 @@ async fn respond(
                         body: &op.body,
                         sequences: &op.sequences,
                     };
-                    command::run(store, conn, cmd).await
+                    command::run(ctx, conn, cmd).await
                 }
                 Err(_) => CommandError::new(
                     ErrorCode::BadValue,
@@ -165,11 +188,7 @@ async fn respond(
             if op.more_to_come() {
                 return Ok(None);
             }
-            Ok(Some(Reply::Msg {
-                request_id: next_request_id(),
-                response_to,
-                doc,
-            }))
+            Ok(Some(reply(ReplyKind::Msg, doc)))
         }
         Body::Query(query) => {
             // OP_QUERY is only used to run commands, by addressing the
@@ -190,12 +209,8 @@ async fn respond(
                 body: &query.query,
                 sequences: &[],
             };
-            let doc = command::run(store, conn, cmd).await;
-            Ok(Some(Reply::Reply {
-                request_id: next_request_id(),
-                response_to,
-                doc,
-            }))
+            let doc = command::run(ctx, conn, cmd).await;
+            Ok(Some(reply(ReplyKind::Reply, doc)))
         }
     }
 }
@@ -278,6 +293,53 @@ mod tests {
             response_to,
             Document::from_reader(&rest[doc_at..]).unwrap(),
         )
+    }
+
+    #[tokio::test]
+    async fn replies_are_compressed_like_their_requests() {
+        let (addr, token, server) = start().await;
+        let mut sock = TcpStream::connect(addr).await.unwrap();
+
+        // An uncompressed request gets an uncompressed reply.
+        sock.write_all(&op_msg(1, 0, &doc! { "ping": 1, "$db": "admin" }))
+            .await
+            .unwrap();
+        assert_eq!(read_reply(&mut sock).await.0, op_code::MSG);
+
+        // A zstd-compressed one gets a zstd-compressed reply.
+        let plain = op_msg(2, 0, &doc! { "ping": 1, "$db": "admin" });
+        let mut body = op_code::MSG.to_le_bytes().to_vec();
+        body.extend_from_slice(&((plain.len() - HEADER_LEN) as i32).to_le_bytes());
+        body.push(3);
+        body.extend(zstd::bulk::compress(&plain[HEADER_LEN..], 0).unwrap());
+        sock.write_all(&frame(2, op_code::COMPRESSED, &body))
+            .await
+            .unwrap();
+
+        let mut len = [0u8; 4];
+        sock.read_exact(&mut len).await.unwrap();
+        let mut rest = vec![0u8; i32::from_le_bytes(len) as usize - 4];
+        sock.read_exact(&mut rest).await.unwrap();
+        assert_eq!(i32::from_le_bytes(rest[4..8].try_into().unwrap()), 2);
+        assert_eq!(
+            i32::from_le_bytes(rest[8..12].try_into().unwrap()),
+            op_code::COMPRESSED
+        );
+        assert_eq!(
+            i32::from_le_bytes(rest[12..16].try_into().unwrap()),
+            op_code::MSG
+        );
+        let size = i32::from_le_bytes(rest[16..20].try_into().unwrap()) as usize;
+        assert_eq!(rest[20], 3, "zstd");
+        let inner = zstd::bulk::decompress(&rest[21..], size).unwrap();
+        assert_eq!(&inner[..5], &[0, 0, 0, 0, 0], "flags and section kind");
+        assert_eq!(
+            Document::from_reader(&inner[5..]).unwrap(),
+            doc! { "ok": 1 }
+        );
+
+        token.cancel();
+        server.await.unwrap().unwrap();
     }
 
     #[tokio::test]

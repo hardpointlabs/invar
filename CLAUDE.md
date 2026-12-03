@@ -34,7 +34,7 @@ scripting.
 - `./src/redis` package: main implementation code for the Redis listener. This includes RESP protocol parsing and the command implementations themselves
 - `./src/document`: protocol-neutral embedded document storage engine (BSON documents, collections, indexes) over `kv`, per the document storage crate RFC
 - `./src/docdb`: MongoDB wire protocol listener (framing, command dispatch, ObjectIds). A clean-room implementation built only from the specs in `./mongo/papertrail/research`: do not consult MongoDB's own documentation or any non-Apache-licensed code when working on it
-- `test`: a test suite where Deno boots a test script containing a Redis client, and runs through a set of Redis commands with known expected responses, and evaluates the correctness of what comes back to the client
+- `test`: a test suite where Deno boots a test script containing a Redis client (or, for docdb, the MongoDB driver), and runs through a set of commands with known expected responses, and evaluates the correctness of what comes back to the client. `run-tests.sh` starts one Redis daemon and one docdb daemon for it
 
 ## Development
 

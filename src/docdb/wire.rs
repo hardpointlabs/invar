@@ -7,12 +7,13 @@
 //! * `OP_MSG` (2013): every command from a modern driver.
 //! * `OP_QUERY` (2004): only the first handshake command on a connection,
 //!   sent before the driver knows the server's wire version.
-//! * `OP_COMPRESSED` (2012): wraps either of the above. We advertise no
-//!   compressors, so a driver should never send one; only the no-op
-//!   compressor is accepted.
+//! * `OP_COMPRESSED` (2012): wraps either of the above, compressed with
+//!   zstd (the one compressor we offer in the handshake) or the no-op
+//!   compressor. Snappy and zlib are rejected.
 //!
-//! We answer `OP_MSG` with `OP_MSG` and `OP_QUERY` with `OP_REPLY` (1).
-//! Every other opcode is a [`WireError::UnsupportedOpCode`].
+//! We answer `OP_MSG` with `OP_MSG` and `OP_QUERY` with `OP_REPLY` (1),
+//! wrapped in `OP_COMPRESSED` with the request's compressor if the request
+//! was. Every other opcode is a [`WireError::UnsupportedOpCode`].
 
 use bson::Document;
 use bytes::{Buf, BytesMut};
@@ -55,8 +56,35 @@ pub mod msg_flags {
     pub const KNOWN: u32 = CHECKSUM_PRESENT | MORE_TO_COME | EXHAUST_ALLOWED;
 }
 
-/// The no-op compressor id for `OP_COMPRESSED`.
-const COMPRESSOR_NOOP: u8 = 0;
+/// The name zstd goes by in the handshake's `compression` lists.
+pub const ZSTD: &str = "zstd";
+
+/// An `OP_COMPRESSED` compressor we accept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Compressor {
+    Noop,
+    Zstd,
+}
+
+impl Compressor {
+    fn from_id(id: u8) -> Result<Self, WireError> {
+        match id {
+            0 => Ok(Compressor::Noop),
+            3 => Ok(Compressor::Zstd),
+            other => Err(WireError::UnsupportedCompressor(other)),
+        }
+    }
+
+    fn id(self) -> u8 {
+        match self {
+            Compressor::Noop => 0,
+            Compressor::Zstd => 3,
+        }
+    }
+}
+
+/// zstd's default compression level.
+const ZSTD_LEVEL: i32 = 0;
 
 /// A message the client sent that breaks the protocol. The connection can't
 /// be trusted to be in sync after one of these, so it is closed.
@@ -147,25 +175,32 @@ pub enum Body {
 /// A complete client message.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Message {
+    /// The header of the message itself; for a compressed one, of the
+    /// message it wrapped.
     pub header: Header,
     pub body: Body,
+    /// The compressor, if the message came in `OP_COMPRESSED`.
+    pub compressor: Option<Compressor>,
+}
+
+/// The opcode of a reply.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplyKind {
+    /// An `OP_MSG` with one kind 0 section and no flags.
+    Msg,
+    /// An `OP_REPLY` carrying one document, answering an `OP_QUERY`.
+    Reply,
 }
 
 /// A reply to send back.
 #[derive(Debug, Clone, PartialEq)]
-pub enum Reply {
-    /// An `OP_MSG` with one kind 0 section and no flags.
-    Msg {
-        request_id: i32,
-        response_to: i32,
-        doc: Document,
-    },
-    /// An `OP_REPLY` carrying one document, answering an `OP_QUERY`.
-    Reply {
-        request_id: i32,
-        response_to: i32,
-        doc: Document,
-    },
+pub struct Reply {
+    pub kind: ReplyKind,
+    pub request_id: i32,
+    pub response_to: i32,
+    pub doc: Document,
+    /// Sent in `OP_COMPRESSED` with this compressor if set.
+    pub compressor: Option<Compressor>,
 }
 
 /// Parses one complete message: `src` is exactly `message_length` bytes.
@@ -183,7 +218,11 @@ pub fn parse_message(src: &[u8]) -> Result<Message, WireError> {
         op_code::COMPRESSED => return parse_op_compressed(header, &src[HEADER_LEN..]),
         other => return Err(WireError::UnsupportedOpCode(other)),
     };
-    Ok(Message { header, body })
+    Ok(Message {
+        header,
+        body,
+        compressor: None,
+    })
 }
 
 /// `OP_MSG`: `flagBits`, then sections, then an optional checksum. The
@@ -301,27 +340,35 @@ fn parse_op_compressed(header: Header, mut rest: &[u8]) -> Result<Message, WireE
     }
     let original_op_code = rest.get_i32_le();
     let uncompressed_size = rest.get_i32_le();
-    let compressor = rest.get_u8();
-    if compressor != COMPRESSOR_NOOP {
-        return Err(WireError::UnsupportedCompressor(compressor));
-    }
+    let compressor = Compressor::from_id(rest.get_u8())?;
     if original_op_code == op_code::COMPRESSED {
         return Err(malformed("OP_COMPRESSED wraps OP_COMPRESSED"));
     }
-    if usize::try_from(uncompressed_size).ok() != Some(rest.len()) {
+    // Checked before decompressing, so a small message can't make us
+    // allocate more than the largest message we'd accept uncompressed.
+    let size = usize::try_from(uncompressed_size)
+        .ok()
+        .filter(|size| HEADER_LEN + size <= MAX_MESSAGE_SIZE)
+        .ok_or(WireError::BadLength(uncompressed_size))?;
+    let body = match compressor {
+        Compressor::Noop => rest.to_vec(),
+        Compressor::Zstd => {
+            zstd::bulk::decompress(rest, size).map_err(|e| malformed(format!("zstd: {e}")))?
+        }
+    };
+    if body.len() != size {
         return Err(malformed("OP_COMPRESSED size does not match its payload"));
     }
-    let total = HEADER_LEN + rest.len();
-    if total > MAX_MESSAGE_SIZE {
-        return Err(WireError::BadLength(uncompressed_size));
-    }
+    let total = HEADER_LEN + size;
     let mut original = Vec::with_capacity(total);
     original.extend_from_slice(&(total as i32).to_le_bytes());
     original.extend_from_slice(&header.request_id.to_le_bytes());
     original.extend_from_slice(&header.response_to.to_le_bytes());
     original.extend_from_slice(&original_op_code.to_le_bytes());
-    original.extend_from_slice(rest);
-    parse_message(&original)
+    original.extend_from_slice(&body);
+    let mut message = parse_message(&original)?;
+    message.compressor = Some(compressor);
+    Ok(message)
 }
 
 /// Takes one BSON document off the front of `rest`. The document's declared
@@ -363,36 +410,52 @@ fn i32_at(src: &[u8], at: usize) -> i32 {
 
 /// Encodes a reply.
 pub fn encode_reply(reply: &Reply, dst: &mut Vec<u8>) -> std::io::Result<()> {
-    let start = dst.len();
-    let (request_id, response_to, op_code, doc) = match reply {
-        Reply::Msg {
-            request_id,
-            response_to,
-            doc,
-        } => (*request_id, *response_to, op_code::MSG, doc),
-        Reply::Reply {
-            request_id,
-            response_to,
-            doc,
-        } => (*request_id, *response_to, op_code::REPLY, doc),
+    let op_code = match reply.kind {
+        ReplyKind::Msg => op_code::MSG,
+        ReplyKind::Reply => op_code::REPLY,
     };
-    dst.extend_from_slice(&0i32.to_le_bytes()); // messageLength, filled in below
-    dst.extend_from_slice(&request_id.to_le_bytes());
-    dst.extend_from_slice(&response_to.to_le_bytes());
-    dst.extend_from_slice(&op_code.to_le_bytes());
-    if op_code == op_code::MSG {
-        dst.extend_from_slice(&0u32.to_le_bytes()); // flagBits
-        dst.push(0); // kind 0 section
-    } else {
-        dst.extend_from_slice(&0i32.to_le_bytes()); // responseFlags
-        dst.extend_from_slice(&0i64.to_le_bytes()); // cursorID
-        dst.extend_from_slice(&0i32.to_le_bytes()); // startingFrom
-        dst.extend_from_slice(&1i32.to_le_bytes()); // numberReturned
+    let mut body = Vec::new();
+    match reply.kind {
+        ReplyKind::Msg => {
+            body.extend_from_slice(&0u32.to_le_bytes()); // flagBits
+            body.push(0); // kind 0 section
+        }
+        ReplyKind::Reply => {
+            body.extend_from_slice(&0i32.to_le_bytes()); // responseFlags
+            body.extend_from_slice(&0i64.to_le_bytes()); // cursorID
+            body.extend_from_slice(&0i32.to_le_bytes()); // startingFrom
+            body.extend_from_slice(&1i32.to_le_bytes()); // numberReturned
+        }
     }
-    doc.to_writer(&mut *dst).map_err(std::io::Error::other)?;
-    let len =
-        i32::try_from(dst.len() - start).map_err(|_| std::io::Error::other("reply too large"))?;
-    dst[start..start + 4].copy_from_slice(&len.to_le_bytes());
+    reply
+        .doc
+        .to_writer(&mut body)
+        .map_err(std::io::Error::other)?;
+
+    let (op_code, body) = match reply.compressor {
+        None => (op_code, body),
+        Some(compressor) => {
+            let compressed = match compressor {
+                Compressor::Noop => body.clone(),
+                Compressor::Zstd => zstd::bulk::compress(&body, ZSTD_LEVEL)?,
+            };
+            let uncompressed_size =
+                i32::try_from(body.len()).map_err(|_| std::io::Error::other("reply too large"))?;
+            let mut wrapped = Vec::with_capacity(9 + compressed.len());
+            wrapped.extend_from_slice(&op_code.to_le_bytes()); // originalOpcode
+            wrapped.extend_from_slice(&uncompressed_size.to_le_bytes());
+            wrapped.push(compressor.id());
+            wrapped.extend_from_slice(&compressed);
+            (op_code::COMPRESSED, wrapped)
+        }
+    };
+    let len = i32::try_from(HEADER_LEN + body.len())
+        .map_err(|_| std::io::Error::other("reply too large"))?;
+    dst.extend_from_slice(&len.to_le_bytes());
+    dst.extend_from_slice(&reply.request_id.to_le_bytes());
+    dst.extend_from_slice(&reply.response_to.to_le_bytes());
+    dst.extend_from_slice(&op_code.to_le_bytes());
+    dst.extend_from_slice(&body);
     Ok(())
 }
 
@@ -521,6 +584,7 @@ mod tests {
         let msg = parse_message(&wire).unwrap();
         assert_eq!(msg.header.request_id, 7);
         assert_eq!(msg.header.op_code, op_code::MSG);
+        assert_eq!(msg.compressor, None);
         assert_eq!(
             msg.body,
             Body::Msg(OpMsg {
@@ -691,9 +755,10 @@ mod tests {
         let inner = op_msg_body(0, &kind0(&doc! {"ping": 1}));
         let mut body = op_code::MSG.to_le_bytes().to_vec();
         body.extend_from_slice(&(inner.len() as i32).to_le_bytes());
-        body.push(COMPRESSOR_NOOP);
+        body.push(0); // no-op compressor
         body.extend_from_slice(&inner);
         let msg = parse_message(&message(9, op_code::COMPRESSED, &body)).unwrap();
+        assert_eq!(msg.compressor, Some(Compressor::Noop));
         assert_eq!(msg.header.op_code, op_code::MSG);
         assert_eq!(msg.header.request_id, 9);
         let Body::Msg(op) = msg.body else {
@@ -701,11 +766,101 @@ mod tests {
         };
         assert_eq!(op.body, doc! {"ping": 1});
 
-        body[8] = 1; // snappy
-        assert!(matches!(
-            parse_message(&message(9, op_code::COMPRESSED, &body)),
-            Err(WireError::UnsupportedCompressor(1))
-        ));
+        for (id, name) in [(1u8, "snappy"), (2, "zlib")] {
+            body[8] = id;
+            assert!(
+                matches!(
+                    parse_message(&message(9, op_code::COMPRESSED, &body)),
+                    Err(WireError::UnsupportedCompressor(i)) if i == id
+                ),
+                "{name} accepted"
+            );
+        }
+    }
+
+    fn zstd_wrapped(request_id: i32, original_op: i32, inner: &[u8]) -> Vec<u8> {
+        let mut body = original_op.to_le_bytes().to_vec();
+        body.extend_from_slice(&(inner.len() as i32).to_le_bytes());
+        body.push(3);
+        body.extend(zstd::bulk::compress(inner, 0).unwrap());
+        message(request_id, op_code::COMPRESSED, &body)
+    }
+
+    #[test]
+    fn unwraps_zstd_compression() {
+        let cmd = doc! {"insert": "c", "$db": "test", "pad": "x".repeat(10_000)};
+        let mut sections = kind0(&cmd);
+        sections.extend(kind1("documents", &[doc! {"a": 1}]));
+        let inner = op_msg_body(0, &sections);
+        let wire = zstd_wrapped(4, op_code::MSG, &inner);
+        assert!(wire.len() < inner.len(), "compressed");
+        let msg = parse_message(&wire).unwrap();
+        assert_eq!(msg.compressor, Some(Compressor::Zstd));
+        assert_eq!(msg.header.request_id, 4);
+        let Body::Msg(op) = msg.body else {
+            panic!("not OP_MSG")
+        };
+        assert_eq!(op.body, cmd);
+        assert_eq!(op.sequences[0].documents, vec![doc! {"a": 1}]);
+    }
+
+    #[test]
+    fn rejects_bad_zstd_payloads() {
+        let inner = op_msg_body(0, &kind0(&doc! {"ping": 1}));
+        // Declared size smaller or larger than the real one.
+        for delta in [-1i32, 1] {
+            let mut wire = zstd_wrapped(1, op_code::MSG, &inner);
+            let declared = inner.len() as i32 + delta;
+            wire[20..24].copy_from_slice(&declared.to_le_bytes());
+            assert!(parse_message(&wire).is_err(), "size off by {delta}");
+        }
+        // Not zstd data.
+        let mut garbage = op_code::MSG.to_le_bytes().to_vec();
+        garbage.extend_from_slice(&(inner.len() as i32).to_le_bytes());
+        garbage.push(3);
+        garbage.extend_from_slice(&[0xAB; 32]);
+        assert!(parse_message(&message(1, op_code::COMPRESSED, &garbage)).is_err());
+        // A size beyond the message limit is refused before decompressing.
+        let mut huge = zstd_wrapped(1, op_code::MSG, &inner);
+        huge[20..24].copy_from_slice(&(MAX_MESSAGE_SIZE as i32).to_le_bytes());
+        assert!(matches!(parse_message(&huge), Err(WireError::BadLength(_))));
+    }
+
+    #[test]
+    fn compressed_replies_round_trip() {
+        for kind in [ReplyKind::Msg, ReplyKind::Reply] {
+            let doc = doc! {"ok": 1, "pad": "y".repeat(5_000)};
+            let mut plain = Vec::new();
+            let reply = Reply {
+                kind,
+                request_id: 8,
+                response_to: 7,
+                doc,
+                compressor: None,
+            };
+            encode_reply(&reply, &mut plain).unwrap();
+            let mut compressed = Vec::new();
+            encode_reply(
+                &Reply {
+                    compressor: Some(Compressor::Zstd),
+                    ..reply
+                },
+                &mut compressed,
+            )
+            .unwrap();
+            let header = Header::parse(&compressed);
+            assert_eq!(header.op_code, op_code::COMPRESSED);
+            assert_eq!(header.message_length as usize, compressed.len());
+            assert_eq!((header.request_id, header.response_to), (8, 7));
+            assert!(compressed.len() < plain.len());
+            let original_op = i32_at(&compressed, 16);
+            let size = i32_at(&compressed, 20) as usize;
+            assert_eq!(compressed[24], 3);
+            assert_eq!(original_op, Header::parse(&plain).op_code);
+            assert_eq!(size, plain.len() - HEADER_LEN);
+            let body = zstd::bulk::decompress(&compressed[25..], size).unwrap();
+            assert_eq!(body, plain[HEADER_LEN..]);
+        }
     }
 
     #[test]
@@ -765,10 +920,12 @@ mod tests {
         let doc = doc! {"ok": 1};
         let mut out = Vec::new();
         encode_reply(
-            &Reply::Msg {
+            &Reply {
+                kind: ReplyKind::Msg,
                 request_id: 5,
                 response_to: 4,
                 doc: doc.clone(),
+                compressor: None,
             },
             &mut out,
         )
@@ -783,10 +940,12 @@ mod tests {
         let doc = doc! {"ok": 1};
         let mut out = Vec::new();
         encode_reply(
-            &Reply::Reply {
+            &Reply {
+                kind: ReplyKind::Reply,
                 request_id: 10,
                 response_to: 9,
                 doc: doc.clone(),
+                compressor: None,
             },
             &mut out,
         )

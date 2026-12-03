@@ -540,7 +540,8 @@ async fn main() {
     let mut redis_listener = None;
     let mut http_server = None;
     if let Some(addr) = cli.docdb_addr {
-        let docdb = DocDbListener::new(addr, store.clone());
+        let docdb = DocDbListener::new(addr, store.clone())
+            .with_conflict_retry_count(cli.conflict_retry_count);
         let token = docdb.shutdown_token();
         docdb_server = Some((token, tokio::spawn(docdb.serve())));
     } else {
