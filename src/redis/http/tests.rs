@@ -14,7 +14,7 @@ struct Server {
     shutdown: CancellationToken,
     registry: Arc<WatchRegistry>,
     pubsub: Arc<PubSubRegistry>,
-    store: Arc<dyn KeyValueStore>,
+    store: Arc<dyn RedisStore>,
 }
 
 async fn start() -> Server {

@@ -21,8 +21,8 @@ use kv::kv::{BoxFuture, Tx, WriteHandle};
 
 use crate::common::op::{DbError, DbOp, DbResult, NoOp, QueuedOp, WireOp};
 use crate::common::session::Session;
+use crate::common::RedisStore;
 use crate::resp::RespValue;
-use kv::kv::KeyValueStore;
 
 /// The Invar version and commit banners reported by `LOLWUT`, matching the
 /// Go `config` package defaults. Overridden at release build time via the
@@ -58,7 +58,7 @@ pub fn sync() -> QueuedOp {
 /// `server.rs` — the wait itself runs in the DbOp half and the wire half
 /// renders the outcome as the integer `1`/`0`.
 struct WaitOp {
-    store: Arc<dyn KeyValueStore>,
+    store: Arc<dyn RedisStore>,
     latest: Option<WriteHandle>,
     duration: Duration,
 }
@@ -284,7 +284,7 @@ impl WireOp for ModuleWire {
 
 /// Replies `+OK` and flushes the store on a background task.
 struct BgSaveWire {
-    store: Arc<dyn KeyValueStore>,
+    store: Arc<dyn RedisStore>,
 }
 
 impl WireOp for BgSaveWire {

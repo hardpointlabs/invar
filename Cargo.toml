@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "src/kv", "src/redis", "src/document", "src/docdb"]
+members = [".", "src/kv", "src/redis"]
 resolver = "2"
 
 [package]
@@ -9,7 +9,6 @@ edition = "2021"
 
 [dependencies]
 clap = { version = "4", features = ["derive", "env"] }
-docdb = { path = "src/docdb" }
 kv = { path = "src/kv" }
 redis = { path = "src/redis" }
 humantime = "2"
