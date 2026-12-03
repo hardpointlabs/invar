@@ -11,9 +11,10 @@ async-trait = "0.1"
 bytes = "1"
 dashmap = "6"
 futures = "0.3"
-gc-arena = "0.5.3"
+gc-arena = "0.7"
 kv = { path = "../kv" }
-piccolo = "0.3.3"
+# hardpointlabs fork: carries Lua fixes (string method calls, patterns, table.remove) not in upstream 0.3.3
+piccolo = { git = "https://github.com/hardpointlabs/piccolo.git", rev = "9825d87b342bc6c1c75bf194852dcf66a725c218" }
 rand = "0.10.2"
 rmpv = "1"
 serde_json = { version = "1", features = ["raw_value"] }
