@@ -13,9 +13,10 @@ use std::time::Instant;
 use crate::common::op::{DbError, DbResult, DefaultWire, NoOp, QueuedOp, WireOp};
 use crate::common::session::Session;
 use crate::common::DbOp;
+use crate::conn;
 use crate::resp::{Protocol, RespValue};
-use crate::{conn, RedisStore};
 use bytes::Bytes;
+use kv::kv::KeyValueStore;
 use kv::kv::{BoxFuture, Tx};
 
 /// The Redis wire-protocol version Invar claims compatibility with. Reported
@@ -164,7 +165,7 @@ pub fn info() -> QueuedOp {
 }
 
 struct SaveOp {
-    store: Arc<dyn RedisStore>,
+    store: Arc<dyn KeyValueStore>,
 }
 
 impl DbOp for SaveOp {
@@ -190,7 +191,7 @@ pub fn save(session: &Session) -> QueuedOp {
 }
 
 struct FlushAllOp {
-    store: Arc<dyn RedisStore>,
+    store: Arc<dyn KeyValueStore>,
 }
 
 impl DbOp for FlushAllOp {
@@ -216,7 +217,7 @@ pub fn flushall(session: &Session) -> QueuedOp {
 }
 
 struct FlushDbOp {
-    store: Arc<dyn RedisStore>,
+    store: Arc<dyn KeyValueStore>,
     prefix: Bytes,
     private_prefix: Bytes,
     /// Elements of values that record a namespace live under `+<db>:`.
