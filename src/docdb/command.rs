@@ -3,8 +3,8 @@
 //! [`CommandError::to_document`].
 //!
 //! Supported so far: the handshake (`hello`, and its legacy names `isMaster`
-//! and `ismaster`), `ping`, and `find`, `getMore`, `killCursors`, `insert`
-//! and `delete` (see [`crate::crud`]), and `listDatabases`, `listCollections`,
+//! and `ismaster`), `ping`, and `find`, `getMore`, `killCursors`, `insert`,
+//! `update`, `delete` and `findAndModify` (see [`crate::crud`]), and `listDatabases`, `listCollections`,
 //! `drop` and `dropDatabase` (see [`crate::admin`]). Anything else is `CommandNotFound`.
 
 use std::sync::Arc;
@@ -97,7 +97,9 @@ async fn execute(
         "getMore" => crud::get_more(ctx, cmd).await,
         "killCursors" => crud::kill_cursors(ctx, cmd).await,
         "insert" => crud::insert(ctx, cmd).await,
+        "update" => crud::update(ctx, cmd).await,
         "delete" => crud::delete(ctx, cmd).await,
+        "findAndModify" => crud::find_and_modify(ctx, cmd).await,
         "listDatabases" => admin::list_databases(ctx, cmd).await,
         "listCollections" => admin::list_collections(ctx, cmd).await,
         "drop" => admin::drop_collection(ctx, cmd).await,

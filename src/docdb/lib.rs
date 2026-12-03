@@ -7,9 +7,12 @@
 //! * [`wire`]: message framing, parsing and encoding.
 //! * [`command`]: command dispatch: the handshake, `ping`, and the commands
 //!   in [`crud`].
-//! * [`crud`]: `find`, `getMore`, `killCursors`, `insert` and `delete`.
+//! * [`crud`]: `find`, `getMore`, `killCursors`, `insert`, `update`,
+//!   `delete` and `findAndModify`.
 //! * [`admin`]: listing and dropping databases and collections.
 //! * [`filter`]: query filters.
+//! * [`projection`]: which fields a read returns.
+//! * [`update`]: how an update changes a document.
 //! * [`cursor`]: server-side cursors.
 //! * [`namespace`]: how databases, collections and `_id`s map to keys.
 //! * [`listener`]: the Tokio TCP listener and its shutdown handling.
@@ -25,7 +28,9 @@ pub mod filter;
 pub mod listener;
 pub mod namespace;
 pub mod oid;
+pub mod projection;
 pub mod sort;
+pub mod update;
 pub mod wire;
 
 pub use listener::DocDbListener;

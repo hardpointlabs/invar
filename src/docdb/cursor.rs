@@ -24,6 +24,7 @@ use document::DocumentId;
 
 use crate::filter::Filter;
 use crate::namespace::Namespace;
+use crate::projection::Projection;
 
 /// How long a cursor can sit unused before it is dropped.
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
@@ -52,6 +53,8 @@ pub struct CursorState {
     /// Documents still allowed by the `find`'s limit, if it had one. Not used
     /// by [`CursorSource::Sorted`], whose documents are already limited.
     pub remaining: Option<u64>,
+    /// Applied to each document as it is returned.
+    pub projection: Option<Projection>,
 }
 
 struct Entry {
@@ -149,6 +152,7 @@ mod tests {
                 resume_after: DocumentId::from(&b"k"[..]),
             },
             remaining: None,
+            projection: None,
         }
     }
 

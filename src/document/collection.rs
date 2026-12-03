@@ -4,7 +4,7 @@
 //! method takes the host's transaction and none commits: whatever the host
 //! does in that transaction commits or discards with it.
 //!
-//! So far: point reads, inserts, deletes and ordered scans, and the
+//! So far: point reads, inserts, puts, deletes and ordered scans, and the
 //! collection's own lifecycle: [`Collection::create`], [`Collection::exists`]
 //! and [`Collection::drop_all`]. Mutations, indexes and filtered reads come
 //! later (see the RFC's phasing).
@@ -160,6 +160,25 @@ impl Collection {
         })
     }
 
+    /// Writes a document under this id, replacing the document already there
+    /// if there is one. A replaced document's revision is bumped; a new one
+    /// starts at revision 1.
+    pub async fn put(&self, tx: &dyn Tx, id: &DocumentId, doc: Document) -> Result<Stored, Error> {
+        let revision = match self.get(tx, id).await? {
+            Some(old) => old.revision + 1,
+            None => 1,
+        };
+        let value = record::encode(revision, &doc)?;
+        tx.set(
+            Entry::new(self.keyspace.record_key(id), value).metadata(self.keyspace.record_meta),
+        )?;
+        Ok(Stored {
+            id: id.clone(),
+            revision,
+            doc,
+        })
+    }
+
     /// Removes the document with this id. Returns whether there was one.
     pub async fn delete(&self, tx: &dyn Tx, id: &DocumentId) -> Result<bool, Error> {
         if self.get(tx, id).await?.is_none() {
@@ -294,6 +313,23 @@ mod tests {
         }
         scan.close().await.unwrap();
         out
+    }
+
+    #[tokio::test]
+    async fn put_writes_or_replaces_and_bumps_the_revision() {
+        for (name, store, _dir) in stores().await {
+            let c = collection(b"r:");
+            let tx = store.begin(true, TxIsolation::Snapshot).await.unwrap();
+            let first = c.put(&*tx, &id("a"), doc! {"x": 1}).await.unwrap();
+            assert_eq!(first.revision, 1, "{name}");
+            let second = c.put(&*tx, &id("a"), doc! {"x": 2}).await.unwrap();
+            assert_eq!(second.revision, 2, "{name}");
+            tx.commit().await.unwrap();
+
+            let tx = store.begin(false, TxIsolation::Snapshot).await.unwrap();
+            assert_eq!(c.get(&*tx, &id("a")).await.unwrap(), Some(second), "{name}");
+            tx.discard();
+        }
     }
 
     #[tokio::test]
