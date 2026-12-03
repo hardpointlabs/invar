@@ -1,6 +1,6 @@
 //! Redis sorted-set commands: `ZADD`, `ZREM`, `ZSCORE`, all `ZRANGE`/
 //! `ZRANK`/`ZCOUNT`/`ZPOP`/`Z*STORE`/`ZINTER`/`ZUNION`/`ZDIFF` variants, and
-//! the blocking `BZPOPMIN`/`BZPOPMAX`.
+//! `ZSCAN`, and the blocking `BZPOPMIN`/`BZPOPMAX`.
 //!
 //! Port of the Go `redis/zset` package. A sorted set is an ordered family of
 //! index entries under private keys, fronted by a small sentinel entry under
@@ -59,6 +59,7 @@ use crate::common::session::Session;
 use crate::common::{
     BlockResult, BlockingSignal, Claim, PopResult, RedisStore, ValueType, WatchRegistry,
 };
+use crate::pattern::{GlobPattern, PatternMatcher};
 use crate::resp::{format_f64, RespValue};
 use smallvec::{smallvec, SmallVec};
 
@@ -1079,6 +1080,92 @@ pub fn zrandmember(session: &Session, key: &[u8], count: i64) -> QueuedOp {
         abort_in_tx: false,
         keys: Some(session.key_sv(key)),
     }
+}
+
+/// `ZSCAN key cursor [MATCH pattern] [COUNT count] [NOSCORES]` — iterates
+/// the members of a sorted set, replying `[next cursor, [member, score, ...]]`
+/// (members only with `NOSCORES`), and cursor `0` once the iteration is done.
+///
+/// The cursor follows the `SSCAN`/`HSCAN` convention: it is a decimal offset
+/// into the members that match `MATCH`, in member byte order (the order of
+/// the member index), so it parses as the unsigned integer clients expect.
+/// Member order does not change when a score does. `COUNT` is the page size.
+/// Scores are bulk strings on both protocols, as in Redis.
+///
+/// Errors surface in the order Redis reports them: a malformed cursor first,
+/// then a missing key (an empty reply) or `WRONGTYPE`, and only then a bad
+/// option. They are runtime errors, so inside `MULTI` they do not abort the
+/// transaction.
+pub fn zscan(session: &Session, key: &[u8], cursor: &[u8], options: &[Bytes]) -> QueuedOp {
+    let options = parse_zscan_options(options);
+    let no_scores = options.as_ref().is_ok_and(|o| o.no_scores);
+    QueuedOp {
+        db_op: Box::new(ZScanOp {
+            node: NodeRef::new(session, key),
+            cursor: parse_scan_cursor(cursor),
+            options,
+        }),
+        wire_op: Box::new(ZScanWire { no_scores }),
+        is_mutating: false,
+        allowed_in_tx: true,
+        abort_in_tx: false,
+        keys: Some(session.key_sv(key)),
+    }
+}
+
+/// A `ZSCAN` cursor: an unsigned 64-bit decimal, as Redis's `string2ull`
+/// accepts it. The error is the message Redis replies (without `ERR `).
+fn parse_scan_cursor(cursor: &[u8]) -> Result<usize, String> {
+    std::str::from_utf8(cursor)
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+        .map(|c| usize::try_from(c).unwrap_or(usize::MAX))
+        .ok_or_else(|| "invalid cursor".to_string())
+}
+
+/// The `ZSCAN` options after the cursor.
+#[derive(Clone)]
+struct ZScanOptions {
+    pattern: Option<Vec<u8>>,
+    count: usize,
+    no_scores: bool,
+}
+
+/// Parses `[MATCH pattern] [COUNT count] [NOSCORES]` the way Redis's
+/// `scanGenericCommand` does: options in any order, a repeated option wins
+/// last, and the first bad option is the error reported (without `ERR `).
+fn parse_zscan_options(args: &[Bytes]) -> Result<ZScanOptions, String> {
+    let mut options = ZScanOptions {
+        pattern: None,
+        count: 10,
+        no_scores: false,
+    };
+    let mut i = 0;
+    while i < args.len() {
+        let has_value = i + 1 < args.len();
+        if args[i].eq_ignore_ascii_case(b"count") && has_value {
+            let count = std::str::from_utf8(&args[i + 1])
+                .ok()
+                .and_then(|s| s.parse::<i64>().ok())
+                .ok_or_else(|| "value is not an integer or out of range".to_string())?;
+            if count < 1 {
+                return Err("syntax error".to_string());
+            }
+            options.count = usize::try_from(count).unwrap_or(usize::MAX);
+            i += 2;
+        } else if args[i].eq_ignore_ascii_case(b"match") && has_value {
+            options.pattern = Some(args[i + 1].to_vec());
+            i += 2;
+        } else if args[i].eq_ignore_ascii_case(b"noscores") {
+            options.no_scores = true;
+            i += 1;
+        } else if args[i].eq_ignore_ascii_case(b"novalues") {
+            return Err("NOVALUES option can only be used in HSCAN".to_string());
+        } else {
+            return Err("syntax error".to_string());
+        }
+    }
+    Ok(options)
 }
 
 /// `ZDIFF numkeys key [key ...] [WITHSCORES]` — members in the first zset but
@@ -2257,6 +2344,92 @@ impl DbOp for ZRandMemberOp {
     }
 }
 
+/// `ZSCAN`.
+struct ZScanOp {
+    node: NodeRef,
+    cursor: Result<usize, String>,
+    options: Result<ZScanOptions, String>,
+}
+
+/// One `ZSCAN` page: the next cursor (`0` when the iteration is complete) and
+/// the members returned.
+struct ZScanResult {
+    cursor: usize,
+    entries: Vec<MemberScore>,
+}
+
+impl DbOp for ZScanOp {
+    fn run<'a>(&'a self, tx: &'a dyn Tx) -> BoxFuture<'a, Result<DbResult, DbError>> {
+        let node = self.node.clone();
+        Box::pin(async move {
+            let cursor = self.cursor.clone().map_err(DbError::Redis)?;
+            let node = node.resolved(tx).await?;
+            if zset_count(tx, &node.public_key).await?.is_none() {
+                let result: DbResult = Box::new(ZScanResult {
+                    cursor: 0,
+                    entries: Vec::new(),
+                });
+                return Ok(result);
+            }
+            let options = self.options.clone().map_err(DbError::Redis)?;
+            let matcher = options.pattern.map(GlobPattern::keyspace);
+
+            // Walk the member index in byte order, skipping the `cursor`
+            // matches earlier pages returned, and stop at the first match
+            // past this page so the next cursor is `0` exactly when nothing
+            // is left.
+            let prefix = node.member_prefix();
+            let mut it = tx.new_prefix_iterator(&prefix).await?;
+            let mut skipped = 0usize;
+            let mut entries = Vec::new();
+            let mut more = false;
+            let mut malformed = false;
+            while it.next().await {
+                let Some(item) = it.item() else {
+                    continue;
+                };
+                let member = &item.key()[prefix.len()..];
+                if matcher.as_ref().is_some_and(|m| !m.is_match(member)) {
+                    continue;
+                }
+                if skipped < cursor {
+                    skipped += 1;
+                    continue;
+                }
+                if entries.len() == options.count {
+                    more = true;
+                    break;
+                }
+                let val = item.value();
+                if val.len() < 8 {
+                    malformed = true;
+                    break;
+                }
+                entries.push(MemberScore {
+                    member: member.to_vec(),
+                    score: f64::from_bits(u64::from_be_bytes(
+                        val[0..8].try_into().expect("slice in range"),
+                    )),
+                });
+            }
+            let err = it.err().cloned();
+            it.close().await?;
+            if let Some(e) = err {
+                return Err(DbError::Kv(e));
+            }
+            if malformed {
+                // As `ZSCORE` treats a member entry too short to hold a score.
+                return Err(DbError::Kv(KvError::KeyNotFound));
+            }
+            let result: DbResult = Box::new(ZScanResult {
+                cursor: if more { cursor + entries.len() } else { 0 },
+                entries,
+            });
+            Ok(result)
+        })
+    }
+}
+
 /// Monotonic counter mixed into [`random_perm`] so successive calls in the
 /// same nanosecond still differ.
 static RAND_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -2557,6 +2730,37 @@ impl WireOp for MemberScoreArrayWire {
                         }
                         RespValue::Array(Some(items))
                     }
+                }
+                Err(_) => internal_error(),
+            },
+            Err(e) => err_resp(&e),
+        }
+    }
+}
+
+/// Replies `ZSCAN`: `[cursor, [member, score, ...]]`, or members only with
+/// `NOSCORES`. Every element is a bulk string on both protocols, as in Redis.
+struct ZScanWire {
+    no_scores: bool,
+}
+
+impl WireOp for ZScanWire {
+    fn reply(&self, result: Result<DbResult, DbError>) -> RespValue {
+        match result {
+            Ok(res) => match res.downcast::<ZScanResult>() {
+                Ok(page) => {
+                    let bulk = |b: &[u8]| RespValue::BulkString(Some(Bytes::copy_from_slice(b)));
+                    let mut items = Vec::with_capacity(page.entries.len() * 2);
+                    for e in &page.entries {
+                        items.push(bulk(&e.member));
+                        if !self.no_scores {
+                            items.push(bulk(format_f64(e.score).as_bytes()));
+                        }
+                    }
+                    RespValue::Array(Some(vec![
+                        bulk(page.cursor.to_string().as_bytes()),
+                        RespValue::Array(Some(items)),
+                    ]))
                 }
                 Err(_) => internal_error(),
             },
