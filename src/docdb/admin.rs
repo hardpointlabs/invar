@@ -7,10 +7,11 @@
 //!
 //! The two drops run in one transaction each, which commits once everything
 //! under the collection (or database) is deleted, and reruns if it loses a
-//! write conflict. A document inserted concurrently into a collection being
-//! dropped is not removed if it commits after the drop's snapshot; the
-//! collection then exists again holding just that document, as if the insert
-//! had come second.
+//! write conflict. Each first takes the write gate ([`Context::gates`]) of
+//! every collection it drops, so it waits for the writes in flight there,
+//! and no write that loaded a collection's indexes commits entries for them
+//! after they're gone. `dropDatabase` drops the collections there were when
+//! it started: one created meanwhile is left, as if created after the drop.
 
 use bson::{doc, Bson, Document};
 use document::Collection;
@@ -101,6 +102,7 @@ pub async fn list_collections(ctx: &Context, cmd: Command<'_>) -> Result<Documen
 pub async fn drop_collection(ctx: &Context, cmd: Command<'_>) -> Result<Document, CommandError> {
     let ns = Namespace::new(cmd.db, string_field(cmd.body, "drop")?)?;
     let collection = Collection::open(ns.keyspace());
+    let _gate = ctx.gates.write(collection.keyspace()).await;
     let mut attempt = 0;
     loop {
         let tx = ctx.store.begin(true, TxIsolation::Snapshot).await?;
@@ -111,19 +113,24 @@ pub async fn drop_collection(ctx: &Context, cmd: Command<'_>) -> Result<Document
                     "ns not found",
                 ));
             }
+            let indexes = collection.indexes(&*tx).await?.len();
             collection.drop_all(&*tx).await?;
-            Ok::<_, CommandError>(())
+            Ok::<_, CommandError>(indexes)
         }
         .await;
-        if let Err(e) = dropped {
-            tx.discard();
-            return Err(e);
-        }
+        let indexes = match dropped {
+            Ok(indexes) => indexes,
+            Err(e) => {
+                tx.discard();
+                return Err(e);
+            }
+        };
         match tx.commit().await {
             Ok(_) => {
                 ctx.cursors.kill_where(|c| *c == ns);
-                // The `_id` index is the only one there is.
-                return Ok(doc! { "nIndexesWas": 1, "ns": ns.full_name(), "ok": 1 });
+                // Plus the `_id` index.
+                let was = (indexes + 1) as i32;
+                return Ok(doc! { "nIndexesWas": was, "ns": ns.full_name(), "ok": 1 });
             }
             Err(kv::kv::Error::Conflict) if attempt < ctx.conflict_retry_count => {
                 attempt += 1;
@@ -138,10 +145,25 @@ pub async fn drop_collection(ctx: &Context, cmd: Command<'_>) -> Result<Document
 /// database that doesn't exist is not an error.
 pub async fn drop_database(ctx: &Context, cmd: Command<'_>) -> Result<Document, CommandError> {
     let db = Namespace::new(cmd.db, "x")?.db;
+    // The gates of the collections there are now, taken in name order (as
+    // no other command takes more than one). A collection created after this
+    // has no index yet, as making one needs its gate.
+    let tx = ctx.store.begin(false, TxIsolation::Snapshot).await?;
+    let names = namespace::list_collections(&*tx, &db).await;
+    tx.discard();
+    let names = names?;
+    let mut gates = vec![];
+    for name in &names {
+        gates.push(
+            ctx.gates
+                .write(&Namespace::new(&db, name)?.keyspace())
+                .await,
+        );
+    }
     let mut attempt = 0;
     loop {
         let tx = ctx.store.begin(true, TxIsolation::Snapshot).await?;
-        let dropped = drop_all_collections(&*tx, &db).await;
+        let dropped = drop_all_collections(&*tx, &db, &names).await;
         let existed = match dropped {
             Ok(existed) => existed,
             Err(e) => {
@@ -168,15 +190,20 @@ pub async fn drop_database(ctx: &Context, cmd: Command<'_>) -> Result<Document, 
     }
 }
 
-/// Deletes every collection in `db` in `tx`. Returns whether there were any.
-async fn drop_all_collections(tx: &dyn Tx, db: &str) -> Result<bool, CommandError> {
-    let names = namespace::list_collections(tx, db).await?;
-    for name in &names {
-        Collection::open(Namespace::new(db, name)?.keyspace())
+/// Deletes the collections `names` of `db` in `tx`. Returns whether any of
+/// them was there to delete.
+async fn drop_all_collections(
+    tx: &dyn Tx,
+    db: &str,
+    names: &[String],
+) -> Result<bool, CommandError> {
+    let mut existed = false;
+    for name in names {
+        existed |= Collection::open(Namespace::new(db, name)?.keyspace())
             .drop_all(tx)
             .await?;
     }
-    Ok(!names.is_empty())
+    Ok(existed)
 }
 
 fn filter_field(body: &Document) -> Result<Filter, CommandError> {

@@ -29,7 +29,8 @@ pub enum ErrorCode {
     ExceededTimeLimit,
     /// Another process has become the writer for this store.
     NotWritablePrimary,
-    /// A write error (not a command error): the `_id` is taken.
+    /// The `_id`, or a unique index's key, is taken. A write error for the
+    /// write commands; a command error otherwise.
     DuplicateKey,
 }
 
@@ -112,6 +113,7 @@ impl From<document::Error> for CommandError {
     fn from(e: document::Error) -> Self {
         match e {
             document::Error::Kv(e) => e.into(),
+            document::Error::Index(e) => index_error(None, &e),
             other => CommandError::new(ErrorCode::InternalError, other.to_string()),
         }
     }
@@ -120,6 +122,36 @@ impl From<document::Error> for CommandError {
 impl From<crate::filter::FilterError> for CommandError {
     fn from(e: crate::filter::FilterError) -> Self {
         CommandError::new(ErrorCode::BadValue, e.to_string())
+    }
+}
+
+/// How an index refusing a document is reported: a unique key that is taken
+/// is `DuplicateKey`, with the index and the clashing key in the message
+/// (`E11000 duplicate key error collection: <ns> index: <name> dup key: {
+/// <field>: <value>, ... }`); a document the index can't hold is
+/// `BadValue`.
+pub fn index_error(ns: Option<&str>, e: &document::IndexError) -> CommandError {
+    match e {
+        document::IndexError::DuplicateKey { name, values, .. } => {
+            let key = values
+                .iter()
+                .map(|(path, value)| match value {
+                    Some(v) => format!("{path}: {v}"),
+                    None => format!("{path}: null"),
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let collection = ns
+                .map(|ns| format!(" collection: {ns}"))
+                .unwrap_or_default();
+            CommandError::new(
+                ErrorCode::DuplicateKey,
+                format!(
+                    "E11000 duplicate key error{collection} index: {name} dup key: {{ {key} }}"
+                ),
+            )
+        }
+        other => CommandError::new(ErrorCode::BadValue, other.to_string()),
     }
 }
 
