@@ -279,3 +279,119 @@ test("the driver's explain", async (db) => {
   assertEquals(reply.queryPlanner.winningPlan.inputStage.indexName, "a_1");
   assert(reply.executionStats.nReturned > 0);
 });
+
+// ---- hint on update, delete and findAndModify ----
+
+const NOT_FOUND =
+  "index specified by index hint is not found: hint provided does not correspond to an existing index";
+
+test("write hints force the access path, not the result", async (db) => {
+  await seed(db);
+  const c = db.collection<Doc>("c");
+  const fives = documents().filter((d) => d.a === 5).map((d) => d._id);
+  const hints = [undefined, "a_1", "a_1_b_-1", "_id_", { $natural: 1 }, { a: 1 }];
+  for (const [k, hint] of hints.entries()) {
+    const updated = await c.updateMany({ a: 5 }, { $set: { k } }, { hint });
+    assertEquals(updated.matchedCount, fives.length, JSON.stringify(hint));
+    assertEquals(updated.modifiedCount, fives.length);
+    // As a command: the driver's findOneAndUpdate takes only a key as a hint.
+    const one = (await command(db, {
+      findAndModify: "c",
+      query: { a: 5 },
+      update: { $set: { one: k } },
+      sort: { b: -1, _id: 1 },
+      new: true,
+      ...(hint === undefined ? {} : { hint }),
+    })).value;
+    const expected = documents().filter((d) => d.a === 5).sort((x, y) => y.b - x.b || x._id - y._id)[0];
+    assertEquals(one._id, expected._id, JSON.stringify(hint));
+    assertEquals(one.one, k);
+  }
+  assertEquals((await c.find({ k: hints.length - 1 }).toArray()).map((d) => d._id).sort(byNumber), fives);
+
+  const deleted = await c.deleteMany({ a: { $gte: 8 }, b: 2 }, { hint: "a_1_b_-1" });
+  const gone = (d: Doc) => d.a >= 8 && d.b === 2;
+  assertEquals(deleted.deletedCount, documents().filter(gone).length);
+  const left = (await c.find({}).toArray()).map((d) => d._id).sort(byNumber);
+  assertEquals(left, documents().filter((d) => !gone(d)).map((d) => d._id));
+});
+
+test("a bad hint fails the write statement", async (db) => {
+  await seed(db);
+  const before = await db.collection<Doc>("c").find({}).toArray();
+  for (const [hint, code, message] of [
+    ["nope", 2, NOT_FOUND],
+    [{ a: -1 }, 2, NOT_FOUND],
+    [5, 14, "The BSON field 'hint' has an incorrect type 'int'; it should be of type 'string'."],
+  ] as const) {
+    const update = await command(db, {
+      update: "c",
+      updates: [{ q: { a: 5 }, u: { $set: { x: 1 } }, multi: true, hint }],
+    });
+    assertEquals(update.n, 0);
+    assertEquals(update.writeErrors.length, 1);
+    assertEquals(update.writeErrors[0].index, 0);
+    assertEquals(update.writeErrors[0].code, code, JSON.stringify(hint));
+    assertEquals(update.writeErrors[0].errmsg, message);
+
+    // Upserting doesn't get round it.
+    const upsert = await command(db, {
+      update: "c",
+      updates: [{ q: { _id: 1000 }, u: { x: 1 }, upsert: true, hint }],
+    });
+    assertEquals(upsert.writeErrors[0].code, code);
+
+    const del = await command(db, { delete: "c", deletes: [{ q: { a: 5 }, limit: 0, hint }] });
+    assertEquals(del.n, 0);
+    assertEquals(del.writeErrors[0].code, code);
+    assertEquals(del.writeErrors[0].errmsg, message);
+
+    const err = await assertRejects(
+      () => command(db, { findAndModify: "c", query: { a: 5 }, remove: true, hint }),
+      MongoServerError,
+    );
+    assertEquals(err.code, code);
+    assertEquals(err.message, message);
+  }
+  assertEquals(await db.collection<Doc>("c").find({}).toArray(), before);
+});
+
+test("a bad hint stops an ordered write, not an unordered one", async (db) => {
+  await seed(db);
+  const statements = [
+    { q: { a: 5 }, u: { $set: { x: 1 } }, multi: true, hint: "nope" },
+    { q: { a: 6 }, u: { $set: { x: 2 } }, multi: true, hint: "a_1" },
+  ];
+  const ordered = await command(db, { update: "c", updates: statements });
+  assertEquals(ordered.n, 0);
+  assertEquals(ordered.writeErrors.map((e: Doc) => e.index), [0]);
+  const unordered = await command(db, { update: "c", updates: statements, ordered: false });
+  assertEquals(unordered.n, documents().filter((d) => d.a === 6).length);
+  assertEquals(unordered.writeErrors.map((e: Doc) => e.index), [0]);
+});
+
+test("a write hint on a missing collection", async (db) => {
+  const upserted = await command(db, {
+    update: "missing",
+    updates: [{ q: { _id: 1 }, u: { v: 1 }, upsert: true, hint: "nope" }],
+  });
+  assertEquals(upserted.n, 1);
+  assertEquals(upserted.upserted, [{ index: 0, _id: 1 }]);
+  const deleted = await command(db, {
+    delete: "missing2",
+    deletes: [{ q: {}, limit: 0, hint: "nope" }],
+  });
+  assertEquals(deleted.n, 0);
+  assertEquals(deleted.writeErrors, undefined);
+  const modified = await command(db, {
+    findAndModify: "missing3",
+    query: { _id: 1 },
+    update: { v: 1 },
+    upsert: true,
+    hint: { a: 1 },
+  });
+  assertEquals(modified.lastErrorObject, { n: 1, updatedExisting: false, upserted: 1 });
+  // The type is still checked.
+  const typed = await command(db, { delete: "missing4", deletes: [{ q: {}, limit: 0, hint: 5 }] });
+  assertEquals(typed.writeErrors[0].code, 14);
+});
