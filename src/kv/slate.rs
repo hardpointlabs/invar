@@ -735,6 +735,66 @@ mod tests {
         store.close().await.expect("close");
     }
 
+    /// Range and prefix iterators opened in a transaction observe its own
+    /// uncommitted sets, overwrites and deletes, merged in key order with the
+    /// snapshot (the guarantee model's iterator row).
+    #[tokio::test]
+    async fn iterators_read_the_transactions_own_writes() {
+        let store = in_memory().await;
+        for (k, v) in [
+            ("p:a", "1"),
+            ("p:b", "2"),
+            ("p:c", "3"),
+            ("p:d", "4"),
+            ("q", "x"),
+        ] {
+            write(&store, k.as_bytes(), v.as_bytes()).await;
+        }
+        let tx = store
+            .begin(true, TxIsolation::Snapshot)
+            .await
+            .expect("begin");
+        tx.set(Entry::new(b"p:b".to_vec(), b"B".to_vec()))
+            .expect("overwrite");
+        tx.set(Entry::new(b"p:bb".to_vec(), b"new".to_vec()))
+            .expect("insert between");
+        tx.set(Entry::new(b"p:e".to_vec(), b"last".to_vec()))
+            .expect("insert after");
+        tx.delete(b"p:c").expect("delete");
+        tx.delete(b"p:a").expect("delete first");
+
+        async fn drain(mut it: Box<dyn KeyValueIterator>) -> Vec<(String, String)> {
+            let mut out = vec![];
+            while it.next().await {
+                let item = it.item().expect("item after next");
+                out.push((
+                    String::from_utf8(item.key().to_vec()).unwrap(),
+                    String::from_utf8(item.value().to_vec()).unwrap(),
+                ));
+            }
+            assert!(it.err().is_none());
+            it.close().await.expect("close iterator");
+            out
+        }
+        let expected: Vec<(String, String)> =
+            [("p:b", "B"), ("p:bb", "new"), ("p:d", "4"), ("p:e", "last")]
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+        let range = tx
+            .new_range_iterator(Bound::Included(b"p:"), Bound::Excluded(b"p;"))
+            .await
+            .expect("range iterator");
+        assert_eq!(drain(range).await, expected, "range");
+        let prefix = tx
+            .new_prefix_iterator(b"p:")
+            .await
+            .expect("prefix iterator");
+        assert_eq!(drain(prefix).await, expected, "prefix");
+        tx.discard();
+        store.close().await.expect("close");
+    }
+
     // --- KeyValueStore tests (SlateDB backend) ---
 
     #[tokio::test]
