@@ -11,11 +11,14 @@
 //!   the `_id` index (an `_id` lookup, or a hint of `_id_`). `IXSCAN` names
 //!   the index and has `indexUsage` with `isMultiKey` and `bounds`, one
 //!   string meant for people;
+//! * `FETCH` over `OR` for a union of an `$or`'s branches, with one `IXSCAN`
+//!   per branch in `inputStages`, in branch order;
 //! * `SORT`, with `sortKey`, if the documents are sorted in memory;
 //! * `LIMIT` on top if there is a `limit`. `skip` has no stage.
 //!
 //! With `executionStats` the read runs to the end, in one snapshot, and each
 //! stage reports `nReturned`: for `IXSCAN` the documents it yielded, for
+//! `OR` those left once documents an earlier branch yielded are skipped, for
 //! `FETCH` and `COLLSCAN` those that matched the filter (skipped ones
 //! included), for `SORT` the same, and for `LIMIT` those returned.
 //! `IXSCAN` adds `totalKeysExamined`.
@@ -27,9 +30,9 @@ use document::{Collection, Direction, IndexBounds, IndexDefinition, Interval};
 use kv::kv::TxIsolation;
 
 use crate::command::{Command, Context};
-use crate::crud::{bad_value, execute_find, plan_find, FindCommand, ReadStats};
+use crate::crud::{bad_value, execute_find, plan_find, BranchStats, FindCommand, ReadStats};
 use crate::error::CommandError;
-use crate::plan::{Access, Plan, ID_INDEX};
+use crate::plan::{Access, Branch, IndexPlan, Plan, ID_INDEX};
 
 /// How much `explain` reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,34 +119,68 @@ fn stages(find: &FindCommand, plan: &Plan, ran: Option<(&ReadStats, u64)>) -> Do
         }
         stage
     };
-    let ixscan = |name: &str, multikey: bool, bounds: String| {
-        let mut stage = counted(
-            doc! {
-                "stage": "IXSCAN",
-                "indexName": name,
-                "direction": "Forward",
-                "indexUsage": { "isMultiKey": multikey, "bounds": [bounds] },
-            },
-            |stats, _| stats.yielded,
-        );
-        if let Some((stats, _)) = ran {
-            stage.insert("totalKeysExamined", stats.keys_examined as i64);
+    // An index scan, with what it yielded and the keys it read if it ran.
+    let ixscan = |name: &str, multikey: bool, bounds: String, counts: Option<BranchStats>| {
+        let mut stage = doc! {
+            "stage": "IXSCAN",
+            "indexName": name,
+            "direction": "Forward",
+            "indexUsage": { "isMultiKey": multikey, "bounds": [bounds] },
+        };
+        if let Some(counts) = counts {
+            stage.insert("nReturned", counts.yielded as i64);
+            stage.insert("totalKeysExamined", counts.keys_examined as i64);
         }
         stage
     };
-    let index = match &plan.access {
-        Access::CollScan => None,
-        Access::IdLookup(id) => Some(ixscan(
+    let id_lookup = |id: &Bson, counts| {
+        ixscan(
             ID_INDEX,
             false,
             format!("_id: {}", Interval::point(id.clone())),
-        )),
-        Access::IdIndexScan => Some(ixscan(ID_INDEX, false, format!("_id: {}", Interval::all()))),
-        Access::Index(index) => Some(ixscan(
+            counts,
+        )
+    };
+    let index_scan = |index: &IndexPlan, counts| {
+        ixscan(
             &index.def.name,
             index.def.multikey.iter().any(|m| *m),
             describe_bounds(&index.def, &index.bounds),
+            counts,
+        )
+    };
+    let totals = ran.map(|(stats, _)| BranchStats {
+        keys_examined: stats.keys_examined,
+        yielded: stats.yielded,
+    });
+    let index = match &plan.access {
+        Access::CollScan => None,
+        Access::IdLookup(id) => Some(id_lookup(id, totals)),
+        Access::IdIndexScan => Some(ixscan(
+            ID_INDEX,
+            false,
+            format!("_id: {}", Interval::all()),
+            totals,
         )),
+        Access::Index(index) => Some(index_scan(index, totals)),
+        Access::Union(branches) => {
+            let inputs: Vec<Bson> = branches
+                .iter()
+                .enumerate()
+                .map(|(i, branch)| {
+                    let counts =
+                        ran.map(|(stats, _)| stats.branches.get(i).copied().unwrap_or_default());
+                    Bson::Document(match branch {
+                        Branch::IdLookup(id) => id_lookup(id, counts),
+                        Branch::Index(index) => index_scan(index, counts),
+                    })
+                })
+                .collect();
+            Some(counted(
+                doc! { "stage": "OR", "inputStages": inputs },
+                |stats, _| stats.yielded,
+            ))
+        }
     };
     let mut stage = match index {
         None => counted(doc! { "stage": "COLLSCAN" }, |stats, _| stats.matched),

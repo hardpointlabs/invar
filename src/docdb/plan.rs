@@ -9,10 +9,23 @@
 //!   statistics): the longest equality prefix, then having a range field,
 //!   then providing the sort, then being unique with every field pinned,
 //!   then fewer fields, then the lower index id;
+//! * or, for an `$or` in the top-level conjunction, a union of one index (or
+//!   `_id` point read) per branch, if even its weakest branch ranks strictly
+//!   above that best index by equality prefix, then range field, then
+//!   providing the sort (which a union never does);
 //! * otherwise a scan of every record.
 //!
 //! Whatever the path, the whole filter is evaluated against every document
 //! it yields, so bounds only ever need to be a superset of the matches.
+//!
+//! # Unions
+//!
+//! Each branch of the `$or` is planned with its own conditions and those of
+//! the conjunction outside the `$or`, so the branches' bounds together cover
+//! every match. A union is scanned branch by branch; a document a branch
+//! yields is skipped if an earlier branch would have yielded it (it has a
+//! key within that branch's bounds, or is the record it read), so each
+//! comes back once with no set of seen ids. A `hint` never gives a union.
 //!
 //! # Bounds
 //!
@@ -141,6 +154,18 @@ pub enum Access {
     IdIndexScan,
     /// An index, within bounds.
     Index(IndexPlan),
+    /// The union of an `$or`'s branches, scanned in order. A document a
+    /// branch finds is skipped if an earlier branch would have found it.
+    Union(Vec<Branch>),
+}
+
+/// One branch of an [`Access::Union`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum Branch {
+    /// Read the one record with this `_id`.
+    IdLookup(Bson),
+    /// An index, within bounds.
+    Index(IndexPlan),
 }
 
 /// An index and the part of it to scan.
@@ -207,12 +232,19 @@ pub fn plan(
     if id.is_some() {
         return Ok(records(false));
     }
-    let best = indexes
-        .iter()
-        .filter(|d| d.options.missing_as_null && d.format == FORMAT)
-        .map(|d| candidate(d, &conditions, sort))
-        .filter(|c| c.eq_prefix > 0 || c.has_range)
-        .max_by(|a, b| a.rank().cmp(&b.rank()));
+    let best = best_candidate(indexes, &conditions, sort);
+    // A union never provides the sort, so that counts against it.
+    let single = best
+        .as_ref()
+        .map(|c| (c.eq_prefix, c.has_range, c.provides_sort));
+    if let Some((weakest, branches)) = best_union(filter, &conditions, indexes) {
+        if single.is_none_or(|single| (weakest.0, weakest.1, false) > single) {
+            return Ok(Plan {
+                access: Access::Union(branches),
+                sort_provided: false,
+            });
+        }
+    }
     Ok(match best {
         Some(c) => Plan {
             sort_provided: c.provides_sort,
@@ -220,6 +252,67 @@ pub fn plan(
         },
         None => records(false),
     })
+}
+
+/// The best index for `conditions` that bounds at least one field.
+fn best_candidate(
+    indexes: &[IndexDefinition],
+    conditions: &[(&FieldPath, &Condition)],
+    sort: Option<&SortSpec>,
+) -> Option<Candidate> {
+    indexes
+        .iter()
+        .filter(|d| d.options.missing_as_null && d.format == FORMAT)
+        .map(|d| candidate(d, conditions, sort))
+        .filter(|c| c.eq_prefix > 0 || c.has_range)
+        .max_by(|a, b| a.rank().cmp(&b.rank()))
+}
+
+/// The best union of an `$or` in the filter's top-level conjunction, with
+/// the rank of its weakest branch: (equality prefix, range field), an `_id`
+/// point read ranking above any index. `None` if no `$or` has an index or a
+/// point read for every branch.
+fn best_union(
+    filter: &Filter,
+    outer: &[(&FieldPath, &Condition)],
+    indexes: &[IndexDefinition],
+) -> Option<((usize, bool), Vec<Branch>)> {
+    ors(filter)
+        .into_iter()
+        .filter_map(|branches| {
+            let mut weakest = (usize::MAX, true);
+            let planned = branches
+                .iter()
+                .map(|branch| {
+                    if let Some(id) = branch.id_equality().filter(|id| id_lookup_is_exact(id)) {
+                        return Some(Branch::IdLookup(id.clone()));
+                    }
+                    // The branch's own conditions and those outside the `$or`.
+                    let mut conditions = outer.to_vec();
+                    conditions.extend(self::conditions(branch));
+                    let c = best_candidate(indexes, &conditions, None)?;
+                    weakest = weakest.min((c.eq_prefix, c.has_range));
+                    Some(Branch::Index(c.plan))
+                })
+                .collect::<Option<Vec<_>>>()?;
+            Some((weakest, planned))
+        })
+        .max_by(|a, b| a.0.cmp(&b.0))
+}
+
+/// The `$or`s of the filter's top-level conjunction, nested `$and`s
+/// included: each one's branches.
+fn ors(filter: &Filter) -> Vec<&[Filter]> {
+    let mut out = vec![];
+    let mut stack = vec![filter];
+    while let Some(f) = stack.pop() {
+        match f {
+            Filter::And(subs) => stack.extend(subs.iter().rev()),
+            Filter::Or(branches) => out.push(branches.as_slice()),
+            Filter::Field { .. } | Filter::Nor(_) => {}
+        }
+    }
+    out
 }
 
 /// One index, as it would serve a read.
@@ -541,6 +634,16 @@ mod tests {
             Access::CollScan => "COLLSCAN".into(),
             Access::IdLookup(_) => "IDLOOKUP".into(),
             Access::IdIndexScan => ID_INDEX.into(),
+            Access::Union(branches) => {
+                let names: Vec<String> = branches
+                    .into_iter()
+                    .map(|b| match b {
+                        Branch::IdLookup(_) => "IDLOOKUP".into(),
+                        Branch::Index(i) => i.def.name,
+                    })
+                    .collect();
+                format!("OR({})", names.join(","))
+            }
         };
         (name, p.sort_provided)
     }
@@ -608,7 +711,7 @@ mod tests {
             ("COLLSCAN".into(), false)
         );
         assert_eq!(
-            chosen(doc! {"$or": [{"a": 1}, {"b": 1}]}, None),
+            chosen(doc! {"$or": [{"a": 1}, {"z": 1}]}, None),
             ("COLLSCAN".into(), false)
         );
         assert_eq!(
@@ -739,5 +842,89 @@ mod tests {
                 format!("The BSON field 'hint' has an incorrect type '{name}'; it should be of type 'string'.")
             );
         }
+    }
+
+    #[test]
+    fn unions_an_or_when_every_branch_beats_one_index() {
+        // Nothing outside the `$or`: a union if every branch has an index.
+        assert_eq!(
+            chosen(doc! {"$or": [{"a": 1}, {"b": 2}]}, None),
+            ("OR(a_1,b_1)".into(), false)
+        );
+        assert_eq!(
+            chosen(doc! {"$or": [{"_id": 1}, {"a": 2}]}, None),
+            ("OR(IDLOOKUP,a_1)".into(), false)
+        );
+        // Each branch also has the conditions outside the `$or`.
+        assert_eq!(
+            chosen(doc! {"a": 1, "$or": [{"b": 1}, {"b": 2}]}, None),
+            ("OR(a_1_b_1,a_1_b_1)".into(), false)
+        );
+        assert_eq!(
+            chosen(doc! {"a": {"$gt": 1}, "$or": [{"b": 1}, {"c": 2}]}, None),
+            ("OR(b_1,c_-1_d_1)".into(), false)
+        );
+        // A tie goes to the single index.
+        assert_eq!(
+            chosen(doc! {"a": 1, "$or": [{"b": 1}, {"z": 2}]}, None),
+            ("a_1".into(), false)
+        );
+        // As does a single index that provides the sort.
+        assert_eq!(
+            chosen(
+                doc! {"a": {"$gt": 1}, "$or": [{"a": {"$lt": 9}}, {"a": 20}]},
+                Some(doc! {"a": 1})
+            ),
+            ("a_1".into(), true)
+        );
+        // A union never provides the sort.
+        assert_eq!(
+            chosen(doc! {"$or": [{"a": 1}, {"b": 2}]}, Some(doc! {"a": 1})),
+            ("OR(a_1,b_1)".into(), false)
+        );
+        // Of two `$or`s, the one whose weakest branch is stronger.
+        assert_eq!(
+            chosen(
+                doc! {"$and": [
+                    {"$or": [{"a": {"$gt": 1}}, {"b": 2}]},
+                    {"$or": [{"a": 1}, {"b": 2}]},
+                ]},
+                None
+            ),
+            ("OR(a_1,b_1)".into(), false)
+        );
+        let union = planned(
+            doc! {"$and": [{"$or": [{"a": {"$gt": 1}}, {"b": 2}]}, {"$or": [{"a": 1}, {"b": 2}]}]},
+            None,
+            None,
+        );
+        let Access::Union(branches) = union.access else {
+            panic!("not a union");
+        };
+        let Branch::Index(first) = &branches[0] else {
+            panic!("not an index");
+        };
+        assert!(first.bounds.fields[0].is_points().unwrap());
+        // No union under a hint, an `$or` in a branch, or one branch with no
+        // index.
+        assert_eq!(
+            describe(planned(
+                doc! {"$or": [{"a": 1}, {"b": 2}]},
+                None,
+                Some(Bson::String("a_1".into()))
+            )),
+            ("a_1".into(), false)
+        );
+        assert_eq!(
+            chosen(
+                doc! {"$or": [{"a": 1}, {"$or": [{"b": 2}, {"c": 1}]}]},
+                None
+            ),
+            ("COLLSCAN".into(), false)
+        );
+        assert_eq!(
+            chosen(doc! {"$nor": [{"a": 1}, {"b": 2}]}, None),
+            ("COLLSCAN".into(), false)
+        );
     }
 }
