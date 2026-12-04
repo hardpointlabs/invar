@@ -6,19 +6,20 @@
 //! encodings bytewise orders the values:
 //!
 //! ```text
-//! missing < null < numbers < strings < documents < arrays < binary
-//!         < ObjectIds < booleans < datetimes < timestamps
+//! empty array entry < missing < null < numbers < strings < documents
+//!   < arrays < binary < ObjectIds < booleans < datetimes < timestamps
 //! ```
 //!
 //! | Type | Tag | Payload |
 //! |---|---|---|
-//! | missing | `01` | none |
-//! | null | `02` | none |
+//! | empty array entry | `01` | none |
+//! | missing | `02` | none |
+//! | null | `03` | none |
 //! | number (`Int32`, `Int64`, `Double`) | `10` | 8 bytes: the value as a double, order-preserving (sign bit flipped for positives, every bit for negatives); then 8 bytes: the exact integer minus that double, as a sign-flipped `i64`. `-0` is `0`; NaN is 16 zero bytes and sorts first |
 //! | string | `20` | UTF-8, `00` escaped as `00 FF`, terminated `00 01` |
-//! | document | `30` | per field: `01`, the name as for a string, the value's encoding; then `00` |
+//! | document | `30` | per field: the value's tag, the name as for a string, the value's payload; then `00` |
 //! | array | `40` | each element's encoding, then `00` |
-//! | binary | `50` | the subtype byte, then the bytes as for a string |
+//! | binary | `50` | the length as a `u32`, the subtype byte, then the bytes |
 //! | ObjectId | `60` | its 12 bytes |
 //! | boolean | `70` | `00` or `01` |
 //! | datetime | `80` | milliseconds, sign-flipped `i64` |
@@ -30,8 +31,18 @@
 //! differ order by those, and ones whose doubles are equal differ by exactly
 //! the difference of their remainders.
 //!
-//! Documents order field by field (name, then value), arrays element by
-//! element, and a shorter one first when one is a prefix of the other.
+//! Documents order field by field: the value's type, then the name, then the
+//! value. Arrays order element by element. Of two documents or arrays where
+//! one is a prefix of the other, the shorter is first. Binary data orders by
+//! length, then subtype, then bytes.
+//!
+//! The **empty array entry** is not the encoding of a value: it is the entry
+//! a field holding an empty array contributes to an index (see
+//! [`encode_empty_array`]), and it sorts below everything, so that a
+//! multikey index read in key order, each document kept at its first entry,
+//! puts a document whose array is empty first. An empty array *inside* a
+//! value (an element of an array, a field of a document) is encoded as an
+//! array: `40 00`.
 //!
 //! Other types (decimal128, regular expressions, JavaScript, min and max key,
 //! the deprecated types) are [`Unsupported`]: writing them to an index fails
@@ -49,10 +60,9 @@ pub const FORMAT: u16 = 1;
 mod tag {
     /// Ends a document or array. Lower than every tag.
     pub const END: u8 = 0x00;
-    /// Starts each field of a document.
-    pub const FIELD: u8 = 0x01;
-    pub const MISSING: u8 = 0x01;
-    pub const NULL: u8 = 0x02;
+    pub const EMPTY_ARRAY: u8 = 0x01;
+    pub const MISSING: u8 = 0x02;
+    pub const NULL: u8 = 0x03;
     pub const NUMBER: u8 = 0x10;
     pub const STRING: u8 = 0x20;
     pub const DOCUMENT: u8 = 0x30;
@@ -68,6 +78,11 @@ mod tag {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unsupported(pub ElementType);
 
+/// Appends the entry of a field holding an empty array.
+pub fn encode_empty_array(out: &mut Vec<u8>) {
+    out.push(tag::EMPTY_ARRAY);
+}
+
 /// Appends the encoding of a missing value.
 pub fn encode_missing(out: &mut Vec<u8>) {
     out.push(tag::MISSING);
@@ -75,50 +90,60 @@ pub fn encode_missing(out: &mut Vec<u8>) {
 
 /// Appends the encoding of `v`.
 pub fn encode_value(v: &Bson, out: &mut Vec<u8>) -> Result<(), Unsupported> {
+    out.push(tag_of(v)?);
+    encode_payload(v, out)
+}
+
+fn tag_of(v: &Bson) -> Result<u8, Unsupported> {
+    Ok(match v {
+        Bson::Null => tag::NULL,
+        Bson::Int32(_) | Bson::Int64(_) | Bson::Double(_) => tag::NUMBER,
+        Bson::String(_) => tag::STRING,
+        Bson::Document(_) => tag::DOCUMENT,
+        Bson::Array(_) => tag::ARRAY,
+        Bson::Binary(_) => tag::BINARY,
+        Bson::ObjectId(_) => tag::OBJECT_ID,
+        Bson::Boolean(_) => tag::BOOLEAN,
+        Bson::DateTime(_) => tag::DATE_TIME,
+        Bson::Timestamp(_) => tag::TIMESTAMP,
+        other => return Err(Unsupported(other.element_type())),
+    })
+}
+
+/// Appends `v`'s encoding without its tag.
+fn encode_payload(v: &Bson, out: &mut Vec<u8>) -> Result<(), Unsupported> {
     match v {
-        Bson::Null => out.push(tag::NULL),
+        Bson::Null => {}
         Bson::Int32(i) => integer(*i as i64, out),
         Bson::Int64(i) => integer(*i, out),
         Bson::Double(d) => double(*d, out),
-        Bson::String(s) => {
-            out.push(tag::STRING);
-            escaped(s.as_bytes(), out);
-        }
+        Bson::String(s) => escaped(s.as_bytes(), out),
         Bson::Document(d) => {
-            out.push(tag::DOCUMENT);
+            // Type, then name, then value: the tag goes before the name.
             for (name, value) in d {
-                out.push(tag::FIELD);
+                out.push(tag_of(value)?);
                 escaped(name.as_bytes(), out);
-                encode_value(value, out)?;
+                encode_payload(value, out)?;
             }
             out.push(tag::END);
         }
         Bson::Array(items) => {
-            out.push(tag::ARRAY);
             for item in items {
                 encode_value(item, out)?;
             }
             out.push(tag::END);
         }
         Bson::Binary(b) => {
-            out.push(tag::BINARY);
+            // BSON caps a binary value's length at i32::MAX.
+            let len = u32::try_from(b.bytes.len()).expect("binary longer than BSON allows");
+            out.extend_from_slice(&len.to_be_bytes());
             out.push(u8::from(b.subtype));
-            escaped(&b.bytes, out);
+            out.extend_from_slice(&b.bytes);
         }
-        Bson::ObjectId(oid) => {
-            out.push(tag::OBJECT_ID);
-            out.extend_from_slice(&oid.bytes());
-        }
-        Bson::Boolean(b) => {
-            out.push(tag::BOOLEAN);
-            out.push(*b as u8);
-        }
-        Bson::DateTime(dt) => {
-            out.push(tag::DATE_TIME);
-            out.extend_from_slice(&flip_i64(dt.timestamp_millis()));
-        }
+        Bson::ObjectId(oid) => out.extend_from_slice(&oid.bytes()),
+        Bson::Boolean(b) => out.push(*b as u8),
+        Bson::DateTime(dt) => out.extend_from_slice(&flip_i64(dt.timestamp_millis())),
         Bson::Timestamp(ts) => {
-            out.push(tag::TIMESTAMP);
             out.extend_from_slice(&ts.time.to_be_bytes());
             out.extend_from_slice(&ts.increment.to_be_bytes());
         }
@@ -138,13 +163,11 @@ fn integer(i: i64, out: &mut Vec<u8>) {
     let d = i as f64;
     // `d` is at most 2^63, which fits an i128 exactly; the remainder is small.
     let remainder = (i as i128 - d as i128) as i64;
-    out.push(tag::NUMBER);
     out.extend_from_slice(&double_bits(d));
     out.extend_from_slice(&flip_i64(remainder));
 }
 
 fn double(d: f64, out: &mut Vec<u8>) {
-    out.push(tag::NUMBER);
     if d.is_nan() {
         // No other double encodes to all zeros (that would be a NaN), so
         // NaN sorts below -inf.
@@ -272,7 +295,10 @@ mod tests {
             (Bson::String(x), Bson::String(y)) => x.as_bytes().cmp(y.as_bytes()),
             (Bson::Document(x), Bson::Document(y)) => {
                 for ((nx, vx), (ny, vy)) in x.iter().zip(y.iter()) {
-                    let o = nx.as_bytes().cmp(ny.as_bytes()).then(reference(vx, vy));
+                    let o = rank(vx)
+                        .cmp(&rank(vy))
+                        .then(nx.as_bytes().cmp(ny.as_bytes()))
+                        .then(reference(vx, vy));
                     if o != Ordering::Equal {
                         return o;
                     }
@@ -288,8 +314,11 @@ mod tests {
                 }
                 x.len().cmp(&y.len())
             }
-            (Bson::Binary(x), Bson::Binary(y)) => u8::from(x.subtype)
-                .cmp(&u8::from(y.subtype))
+            (Bson::Binary(x), Bson::Binary(y)) => x
+                .bytes
+                .len()
+                .cmp(&y.bytes.len())
+                .then(u8::from(x.subtype).cmp(&u8::from(y.subtype)))
                 .then(x.bytes.cmp(&y.bytes)),
             (Bson::ObjectId(x), Bson::ObjectId(y)) => x.bytes().cmp(&y.bytes()),
             (Bson::Boolean(x), Bson::Boolean(y)) => x.cmp(y),
@@ -485,11 +514,42 @@ mod tests {
     }
 
     #[test]
-    fn missing_sorts_first_and_unsupported_types_fail() {
+    fn embedded_documents_order_by_type_then_name() {
+        // A number is below a string whatever the field names.
+        assert!(enc(&Bson::Document(doc! { "b": 1 })) < enc(&Bson::Document(doc! { "a": "x" })));
+        // Names decide between values of one type.
+        assert!(enc(&Bson::Document(doc! { "a": 9 })) < enc(&Bson::Document(doc! { "b": 1 })));
+        // Numbers are one type.
+        assert!(
+            enc(&Bson::Document(doc! { "a": 2_i64 })) < enc(&Bson::Document(doc! { "b": 1.5 }))
+        );
+    }
+
+    #[test]
+    fn binary_orders_by_length_then_subtype_then_bytes() {
+        let bin = |subtype: BinarySubtype, bytes: &[u8]| {
+            enc(&Bson::Binary(Binary {
+                subtype,
+                bytes: bytes.to_vec(),
+            }))
+        };
+        assert!(bin(BinarySubtype::Uuid, &[]) < bin(BinarySubtype::Generic, &[0]));
+        assert!(bin(BinarySubtype::Generic, &[9]) < bin(BinarySubtype::Uuid, &[0]));
+        assert!(bin(BinarySubtype::Generic, &[0, 9]) < bin(BinarySubtype::Generic, &[1, 0]));
+    }
+
+    #[test]
+    fn empty_array_entry_and_missing_sort_first_and_unsupported_types_fail() {
+        let mut empty = vec![];
+        encode_empty_array(&mut empty);
         let mut missing = vec![];
         encode_missing(&mut missing);
+        assert!(empty < missing);
         assert!(missing < enc(&Bson::Null));
         assert!(missing < enc(&Bson::Double(f64::NAN)));
+        // An empty array as a value is an array, unlike the entry.
+        assert_ne!(empty, enc(&Bson::Array(vec![])));
+        assert!(enc(&Bson::String("".into())) < enc(&Bson::Array(vec![])));
         for v in [
             Bson::MinKey,
             Bson::MaxKey,

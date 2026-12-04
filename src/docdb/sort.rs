@@ -363,4 +363,192 @@ mod tests {
             .key(&doc! {"v": [Decimal128::from_bytes([0; 16])]})
             .is_err());
     }
+
+    // ---- index order agrees with sort order ----
+    //
+    // A planner may let an index stand in for a sort only if reading the
+    // index in key order, keeping each document at its first entry, gives
+    // the order `SortSpec` gives. These tests hold the index key encoding
+    // (`document::index::encoding`) and multikey extraction to that.
+
+    use bson::{spec::BinarySubtype, Binary, Timestamp};
+    use document::index::encoding::encode_value;
+    use document::{
+        Collection, CreateIndex, Direction, DocumentId, DocumentPath, IndexField, IndexOptions,
+        IndexSpec, Keyspace,
+    };
+    use kv::kv::{KeyValueStore, TxIsolation};
+
+    /// xorshift64*: deterministic values without a dependency.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        }
+
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+
+        fn pick<T: Copy>(&mut self, items: &[T]) -> T {
+            items[self.below(items.len() as u64) as usize]
+        }
+    }
+
+    fn small_string(r: &mut Rng) -> String {
+        (0..r.below(3))
+            .map(|_| r.pick(&['\0', 'a', 'b', 'é']))
+            .collect()
+    }
+
+    /// A value of a type an index can hold. Few distinct values per type,
+    /// so that ties and near-ties are common.
+    fn indexable(r: &mut Rng, depth: u32) -> Bson {
+        let kinds = if depth >= 2 { 11 } else { 13 };
+        match r.below(kinds) {
+            0 => Bson::Null,
+            1 => Bson::Int32(r.pick(&[-1, 0, 1, 2])),
+            2 => Bson::Int64(r.pick(&[1, 2, 1 << 53, (1 << 53) + 1, i64::MIN])),
+            3 => Bson::Double(r.pick(&[
+                f64::NAN,
+                f64::NEG_INFINITY,
+                -0.0,
+                0.5,
+                1.0,
+                9_007_199_254_740_992.0,
+            ])),
+            4 => Bson::String(small_string(r)),
+            5 => Bson::Binary(Binary {
+                subtype: r.pick(&[BinarySubtype::Generic, BinarySubtype::Uuid]),
+                bytes: small_string(r).into_bytes(),
+            }),
+            6 => Bson::ObjectId(ObjectId::from_bytes([r.below(3) as u8; 12])),
+            7 => Bson::Boolean(r.below(2) == 0),
+            8 => Bson::DateTime(bson::DateTime::from_millis(r.pick(&[-5, 0, 5]))),
+            9 => Bson::Timestamp(Timestamp {
+                time: r.below(2) as u32,
+                increment: r.below(2) as u32,
+            }),
+            10 => Bson::Int32(r.below(3) as i32),
+            11 => {
+                let mut d = Document::new();
+                for _ in 0..r.below(3) {
+                    d.insert(r.pick(&["a", "b"]), indexable(r, depth + 1));
+                }
+                Bson::Document(d)
+            }
+            _ => Bson::Array((0..r.below(3)).map(|_| indexable(r, depth + 1)).collect()),
+        }
+    }
+
+    fn encoded(v: &Bson) -> Vec<u8> {
+        let mut out = vec![];
+        encode_value(v, &mut out).unwrap();
+        out
+    }
+
+    #[test]
+    fn index_key_order_is_value_order() {
+        let mut r = Rng(0x5EED_50E7);
+        let values: Vec<Bson> = (0..500).map(|_| indexable(&mut r, 0)).collect();
+        for a in &values {
+            for b in &values {
+                assert_eq!(
+                    encoded(a).cmp(&encoded(b)),
+                    compare_values(a, b),
+                    "{a:?} vs {b:?}"
+                );
+            }
+        }
+    }
+
+    /// The order a multikey index gives, read in key order with each
+    /// document kept at its first entry, against the order `SortSpec` gives
+    /// documents read in id order (ties keep id order: the sort is stable).
+    #[tokio::test]
+    async fn reading_an_index_in_key_order_gives_the_sort_order() {
+        let store = kv::slate::SlateDb::in_memory().await.unwrap();
+        let collection = Collection::open(Keyspace {
+            records: b"r:".to_vec(),
+            internal: b"i:".to_vec(),
+            record_meta: 1,
+        });
+
+        let mut r = Rng(0xA110_7E5E);
+        let docs: Vec<(u32, Document)> = (0..300)
+            .map(|i| {
+                let mut d = doc! {"_id": i as i32};
+                match r.below(5) {
+                    0 => {}
+                    1 => {
+                        d.insert("v", Bson::Array(vec![]));
+                    }
+                    2 | 3 => {
+                        let items = (0..1 + r.below(3)).map(|_| indexable(&mut r, 1));
+                        d.insert("v", Bson::Array(items.collect()));
+                    }
+                    _ => {
+                        d.insert("v", indexable(&mut r, 1));
+                    }
+                }
+                (i, d)
+            })
+            .collect();
+        let tx = store.begin(true, TxIsolation::Snapshot).await.unwrap();
+        for (i, d) in &docs {
+            let id = DocumentId::from(&i.to_be_bytes()[..]);
+            collection.insert(&*tx, &id, d.clone()).await.unwrap();
+        }
+        tx.commit().await.unwrap();
+
+        let gates = document::CatalogGates::new();
+        for (direction, ascending) in [(Direction::Asc, 1), (Direction::Desc, -1)] {
+            let gate = gates.write(collection.keyspace()).await;
+            let created = collection
+                .create_index(
+                    &store,
+                    &gate,
+                    IndexSpec {
+                        name: format!("v_{ascending}"),
+                        fields: vec![IndexField::new(DocumentPath::fields(["v"]), direction)],
+                        options: IndexOptions {
+                            unique: false,
+                            missing_as_null: true,
+                        },
+                    },
+                )
+                .await
+                .unwrap();
+            drop(gate);
+            let CreateIndex::Created(idx) = created else {
+                panic!("not created: {created:?}");
+            };
+
+            // Non-unique entry keys end with the document id: 4 bytes here.
+            let prefix = collection.keyspace().index_entries_prefix(idx);
+            let tx = store.begin(false, TxIsolation::Snapshot).await.unwrap();
+            let mut iter = tx.new_prefix_iterator(&prefix).await.unwrap();
+            let mut from_index: Vec<u32> = vec![];
+            while iter.next().await {
+                let key = iter.item().unwrap().key();
+                let id = u32::from_be_bytes(key[key.len() - 4..].try_into().unwrap());
+                if !from_index.contains(&id) {
+                    from_index.push(id);
+                }
+            }
+            iter.close().await.unwrap();
+            tx.discard();
+
+            let s = spec(doc! {"v": ascending});
+            let mut keyed: Vec<_> = docs.iter().map(|(i, d)| (s.key(d).unwrap(), *i)).collect();
+            keyed.sort_by(|a, b| s.compare(&a.0, &b.0));
+            let sorted: Vec<u32> = keyed.into_iter().map(|(_, i)| i).collect();
+
+            assert_eq!(from_index, sorted, "direction {ascending}");
+        }
+    }
 }

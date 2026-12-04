@@ -3,8 +3,10 @@
 //! For each indexed field the path is followed through embedded documents.
 //! A missing step makes the field missing (`null` with `missing_as_null`).
 //! An array at the end of the path contributes one value per distinct
-//! element (an empty array contributes one `[]` value) and makes the field
-//! multikey; an array before the end is [`IndexError::ArrayInPath`].
+//! element and makes the field multikey; an empty array contributes the
+//! empty array entry ([`encode_empty_array`]), which sorts below every value,
+//! and makes the field multikey too. An array before the end is
+//! [`IndexError::ArrayInPath`].
 //!
 //! A compound key is the cross product of its fields' values, allowed only
 //! when at most one of the fields is multikey in the document
@@ -17,7 +19,7 @@ use bson::{Bson, Document};
 
 use crate::error::IndexError;
 use crate::index::definition::{Direction, IndexDefinition};
-use crate::index::encoding::{complement_from, encode_missing, encode_value};
+use crate::index::encoding::{complement_from, encode_empty_array, encode_missing, encode_value};
 use crate::model::Value;
 use crate::path::Segment;
 
@@ -36,7 +38,7 @@ pub(crate) fn extract(def: &IndexDefinition, doc: &Document) -> Result<Extracted
     let mut per_field: Vec<Vec<(Vec<u8>, Option<Value>)>> = vec![];
     let mut multikey = vec![];
     for field in &def.fields {
-        let (values, is_array) = resolve(def, field.path.segments(), doc)?;
+        let (values, shape) = resolve(def, field.path.segments(), doc)?;
         let mut encoded: BTreeMap<Vec<u8>, Option<Value>> = BTreeMap::new();
         for value in values {
             let value = match value {
@@ -45,6 +47,7 @@ pub(crate) fn extract(def: &IndexDefinition, doc: &Document) -> Result<Extracted
             };
             let mut bytes = vec![];
             match &value {
+                _ if shape == Shape::EmptyArray => encode_empty_array(&mut bytes),
                 None => encode_missing(&mut bytes),
                 Some(v) => encode_value(v, &mut bytes).map_err(|unsupported| {
                     IndexError::UnsupportedType {
@@ -61,7 +64,7 @@ pub(crate) fn extract(def: &IndexDefinition, doc: &Document) -> Result<Extracted
             encoded.entry(bytes).or_insert(value);
         }
         per_field.push(encoded.into_iter().collect());
-        multikey.push(is_array);
+        multikey.push(shape != Shape::Scalar);
     }
     if multikey.iter().filter(|m| **m).count() > 1 {
         return Err(IndexError::ParallelArrays {
@@ -91,13 +94,24 @@ pub(crate) fn extract(def: &IndexDefinition, doc: &Document) -> Result<Extracted
     })
 }
 
-/// The values at `path`: `[None]` if it's missing. The flag says whether the
-/// last step found an array.
+/// What the last step of a path found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shape {
+    /// A single value, or nothing.
+    Scalar,
+    /// A non-empty array.
+    Array,
+    /// An empty array.
+    EmptyArray,
+}
+
+/// The values at `path`: `[None]` if it's missing, the elements of an array,
+/// or `[[]]` for an empty array, with what the last step found.
 fn resolve(
     def: &IndexDefinition,
     path: &[Segment],
     doc: &Document,
-) -> Result<(Vec<Option<Value>>, bool), IndexError> {
+) -> Result<(Vec<Option<Value>>, Shape), IndexError> {
     let (last, parents) = path.split_last().expect("index paths are never empty");
     let mut cur = doc;
     for (depth, Segment::Field(name)) in parents.iter().enumerate() {
@@ -110,15 +124,17 @@ fn resolve(
                     path: crate::path::DocumentPath::new(path[..=depth].to_vec()),
                 })
             }
-            _ => return Ok((vec![None], false)),
+            _ => return Ok((vec![None], Shape::Scalar)),
         }
     }
     let Segment::Field(last) = last;
     Ok(match cur.get(last) {
-        None => (vec![None], false),
-        Some(Bson::Array(items)) if items.is_empty() => (vec![Some(Bson::Array(vec![]))], true),
-        Some(Bson::Array(items)) => (items.iter().cloned().map(Some).collect(), true),
-        Some(v) => (vec![Some(v.clone())], false),
+        None => (vec![None], Shape::Scalar),
+        Some(Bson::Array(items)) if items.is_empty() => {
+            (vec![Some(Bson::Array(vec![]))], Shape::EmptyArray)
+        }
+        Some(Bson::Array(items)) => (items.iter().cloned().map(Some).collect(), Shape::Array),
+        Some(v) => (vec![Some(v.clone())], Shape::Scalar),
     })
 }
 
@@ -214,6 +230,16 @@ mod tests {
                 Some(Bson::Array(vec![])),
                 Some(Bson::String("k".into()))
             ]]
+        );
+        assert_eq!(empty.multikey, vec![true, false]);
+        // The empty array's entry is below a null's, and not the entry of an
+        // array holding an empty array.
+        let null = extract(&d, &doc! { "a": null, "b": "k" }).unwrap();
+        let nested = extract(&d, &doc! { "a": [[]], "b": "k" }).unwrap();
+        assert!(empty.keys.keys().next() < null.keys.keys().next());
+        assert_ne!(
+            empty.keys.keys().collect::<Vec<_>>(),
+            nested.keys.keys().collect::<Vec<_>>()
         );
         assert_eq!(
             extract(&d, &doc! { "a": [1], "b": [2] }),
