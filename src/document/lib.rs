@@ -16,10 +16,11 @@
 //! * the record codec ([`record`]): format marker, revision and BSON body;
 //! * collections ([`Collection`]): point reads, inserts, deletes and scans;
 //! * secondary indexes ([`index`]): unique and non-unique ordered indexes,
-//!   maintained by every write and built offline under a [`gate`].
+//!   maintained by every write and built offline under a [`gate`], and
+//!   scanned within value bounds ([`Collection::index_scan`]). Choosing an
+//!   index is the host's job (query planning RFC).
 //!
-//! Still to come, per the RFC's phasing: mutations, index reads (a
-//! planner), predicates and cursors.
+//! Still to come, per the RFC's phasing: mutations, predicates and cursors.
 
 pub mod collection;
 pub mod error;
@@ -34,7 +35,9 @@ pub use collection::{Collection, Scan, ScanSpec, Stored};
 pub use error::{Error, IndexError};
 pub use gate::{CatalogGates, CatalogReadGuard, CatalogWriteGuard};
 pub use index::{
-    CreateIndex, Direction, IndexDefinition, IndexField, IndexId, IndexOptions, IndexSpec,
+    keys_in_bounds, CreateIndex, Direction, Endpoint, EntryPosition, FieldBounds, IndexBounds,
+    IndexDefinition, IndexField, IndexHit, IndexId, IndexOptions, IndexScan, IndexScanSpec,
+    IndexSpec, IndexState, Interval, KeyRanges, ScanCounters, TypeClass,
 };
 pub use keyspace::Keyspace;
 pub use model::{Document, DocumentId, Value};

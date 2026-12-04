@@ -4,7 +4,8 @@
 //!
 //! Supported so far: the handshake (`hello`, and its legacy names `isMaster`
 //! and `ismaster`), `ping`, and `find`, `getMore`, `killCursors`, `insert`,
-//! `update`, `delete` and `findAndModify` (see [`crate::crud`]), `listDatabases`, `listCollections`,
+//! `update`, `delete` and `findAndModify` (see [`crate::crud`]), `explain` of a `find` (see
+//! [`crate::explain`]), `listDatabases`, `listCollections`,
 //! `drop` and `dropDatabase` (see [`crate::admin`]), and `createIndexes`, `listIndexes` and `dropIndexes` (see
 //! [`crate::indexes`]). Anything else is `CommandNotFound`.
 
@@ -18,6 +19,7 @@ use crate::admin;
 use crate::crud;
 use crate::cursor::CursorRegistry;
 use crate::error::{CommandError, ErrorCode};
+use crate::explain;
 use crate::indexes;
 use crate::wire::{DocumentSequence, MAX_BSON_OBJECT_SIZE, MAX_MESSAGE_SIZE, ZSTD};
 
@@ -108,6 +110,7 @@ async fn execute(
         "update" => crud::update(ctx, cmd).await,
         "delete" => crud::delete(ctx, cmd).await,
         "findAndModify" => crud::find_and_modify(ctx, cmd).await,
+        "explain" => explain::explain(ctx, cmd).await,
         "listDatabases" => admin::list_databases(ctx, cmd).await,
         "listCollections" => admin::list_collections(ctx, cmd).await,
         "drop" => admin::drop_collection(ctx, cmd).await,

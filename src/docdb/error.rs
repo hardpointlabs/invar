@@ -17,6 +17,8 @@ pub enum ErrorCode {
     /// Something went wrong that the client can't fix by changing its request.
     InternalError,
     BadValue,
+    /// A command field of the wrong BSON type.
+    TypeMismatch,
     NamespaceNotFound,
     /// A sort needed more memory than it is allowed.
     QueryExceededMemoryLimitNoDiskUseAllowed,
@@ -39,6 +41,7 @@ impl ErrorCode {
         match self {
             ErrorCode::InternalError => 1,
             ErrorCode::BadValue => 2,
+            ErrorCode::TypeMismatch => 14,
             ErrorCode::NamespaceNotFound => 26,
             ErrorCode::QueryExceededMemoryLimitNoDiskUseAllowed => 292,
             ErrorCode::CursorNotFound => 43,
@@ -54,6 +57,7 @@ impl ErrorCode {
         match self {
             ErrorCode::InternalError => "InternalError",
             ErrorCode::BadValue => "BadValue",
+            ErrorCode::TypeMismatch => "TypeMismatch",
             ErrorCode::NamespaceNotFound => "NamespaceNotFound",
             ErrorCode::QueryExceededMemoryLimitNoDiskUseAllowed => {
                 "QueryExceededMemoryLimitNoDiskUseAllowed"

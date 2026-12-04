@@ -12,6 +12,8 @@
 //! * [`admin`]: listing and dropping databases and collections.
 //! * [`indexes`]: creating, listing and dropping indexes.
 //! * [`filter`]: query filters.
+//! * [`plan`]: which access path (index or not) a read uses.
+//! * [`explain`]: reporting a `find`'s access path.
 //! * [`projection`]: which fields a read returns.
 //! * [`update`]: how an update changes a document.
 //! * [`cursor`]: server-side cursors.
@@ -25,11 +27,13 @@ pub mod command;
 pub mod crud;
 pub mod cursor;
 pub mod error;
+pub mod explain;
 pub mod filter;
 pub mod indexes;
 pub mod listener;
 pub mod namespace;
 pub mod oid;
+pub mod plan;
 pub mod projection;
 pub mod sort;
 #[cfg(test)]

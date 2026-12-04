@@ -27,6 +27,14 @@ pub enum Error {
     /// A document could not be encoded to BSON.
     #[error("encoding failed: {0}")]
     Codec(String),
+    /// Index bounds a scan can't serve: a range before the last bounded
+    /// field, or a value the key encoding doesn't cover.
+    #[error("unsupported index bounds: {0}")]
+    UnsupportedBounds(String),
+    /// The index isn't `Ready` (or doesn't exist) in the transaction's
+    /// snapshot.
+    #[error("index {0} is not ready")]
+    IndexNotReady(IndexId),
     /// A write or an index build broke an index's rules. Nothing was written
     /// for the document concerned.
     #[error(transparent)]

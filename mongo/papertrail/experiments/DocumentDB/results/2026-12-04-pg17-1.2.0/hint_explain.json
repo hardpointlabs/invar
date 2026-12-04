@@ -14,7 +14,7 @@
     },
     "reply": {
       "explainVersion": 2,
-      "currentDateTime": "2026-12-04T19:34:36.006Z",
+      "currentDateTime": "2026-12-04T20:30:39.806Z",
       "command": "db.runCommand({explain: { 'find': 'c', 'filter': { 'a': 5, 'b': 3 } }})",
       "queryPlanner": {
         "namespace": "hint_explain.c",
@@ -90,7 +90,7 @@
     },
     "reply": {
       "explainVersion": 2,
-      "currentDateTime": "2026-12-04T19:34:36.016Z",
+      "currentDateTime": "2026-12-04T20:30:39.816Z",
       "command": "db.runCommand({explain: { 'find': 'c', 'filter': { 'a': 5, 'b': 3 }, 'hint': 'a_1' }})",
       "queryPlanner": {
         "namespace": "hint_explain.c",
@@ -169,7 +169,7 @@
     },
     "reply": {
       "explainVersion": 2,
-      "currentDateTime": "2026-12-04T19:34:36.026Z",
+      "currentDateTime": "2026-12-04T20:30:39.825Z",
       "command": "db.runCommand({explain: { 'find': 'c', 'filter': { 'a': 5, 'b': 3 }, 'hint': { 'a': 1 } }})",
       "queryPlanner": {
         "namespace": "hint_explain.c",
@@ -246,7 +246,7 @@
     },
     "reply": {
       "explainVersion": 2,
-      "currentDateTime": "2026-12-04T19:34:36.035Z",
+      "currentDateTime": "2026-12-04T20:30:39.832Z",
       "command": "db.runCommand({explain: { 'find': 'c', 'filter': { 'a': 5, 'b': 3 }, 'hint': 'a_1_b_-1' }})",
       "queryPlanner": {
         "namespace": "hint_explain.c",
@@ -321,7 +321,7 @@
     },
     "reply": {
       "explainVersion": 2,
-      "currentDateTime": "2026-12-04T19:34:36.044Z",
+      "currentDateTime": "2026-12-04T20:30:39.839Z",
       "command": "db.runCommand({explain: { 'find': 'c', 'filter': { 'b': 3 }, 'hint': 'a_1' }})",
       "queryPlanner": {
         "namespace": "hint_explain.c",
@@ -408,7 +408,7 @@
     },
     "reply": {
       "explainVersion": 2,
-      "currentDateTime": "2026-12-04T19:34:36.047Z",
+      "currentDateTime": "2026-12-04T20:30:39.841Z",
       "command": "db.runCommand({explain: { 'find': 'c', 'filter': { 'a': 5, 'b': 3 }, 'hint': '_id_' }})",
       "queryPlanner": {
         "namespace": "hint_explain.c",
@@ -479,7 +479,7 @@
     },
     "reply": {
       "explainVersion": 2,
-      "currentDateTime": "2026-12-04T19:34:36.049Z",
+      "currentDateTime": "2026-12-04T20:30:39.843Z",
       "command": "db.runCommand({explain: { 'find': 'c', 'filter': { 'a': 5, 'b': 3 }, 'hint': { '_id': 1 } }})",
       "queryPlanner": {
         "namespace": "hint_explain.c",
@@ -550,7 +550,7 @@
     },
     "reply": {
       "explainVersion": 2,
-      "currentDateTime": "2026-12-04T19:34:36.050Z",
+      "currentDateTime": "2026-12-04T20:30:39.845Z",
       "command": "db.runCommand({explain: { 'find': 'c', 'filter': { 'a': 5, 'b': 3 }, 'hint': { '$natural': 1 } }})",
       "queryPlanner": {
         "namespace": "hint_explain.c",
@@ -621,7 +621,7 @@
     },
     "reply": {
       "explainVersion": 2,
-      "currentDateTime": "2026-12-04T19:34:36.052Z",
+      "currentDateTime": "2026-12-04T20:30:39.847Z",
       "command": "db.runCommand({explain: { 'find': 'c', 'filter': { 'a': 5, 'b': 3 }, 'hint': { '$natural': -1 } }})",
       "queryPlanner": {
         "namespace": "hint_explain.c",
@@ -695,7 +695,7 @@
     },
     "reply": {
       "explainVersion": 2,
-      "currentDateTime": "2026-12-04T19:34:36.059Z",
+      "currentDateTime": "2026-12-04T20:30:39.853Z",
       "command": "db.runCommand({explain: { 'find': 'c', 'filter': { 'a': { '$gte': 90 } }, 'sort': { 'a': 1 }, 'limit': 3, 'hint': 'a_1' }})",
       "queryPlanner": {
         "namespace": "hint_explain.c",
@@ -778,7 +778,7 @@
     },
     "reply": {
       "explainVersion": 2,
-      "currentDateTime": "2026-12-04T19:34:36.068Z",
+      "currentDateTime": "2026-12-04T20:30:39.861Z",
       "command": "db.runCommand({explain: { 'find': 'c', 'filter': { 'a': { '$gte': 90 } }, 'sort': { 'b': 1 }, 'limit': 3, 'hint': 'a_1' }})",
       "queryPlanner": {
         "namespace": "hint_explain.c",
@@ -1538,6 +1538,335 @@
     }
   },
   {
+    "id": "X15",
+    "about": "hint of type long",
+    "command": {
+      "find": "c",
+      "filter": {
+        "a": 5,
+        "b": 3
+      },
+      "hint": {
+        "high": 0,
+        "low": 5,
+        "unsigned": false
+      }
+    },
+    "reply": {
+      "error": {
+        "code": 14,
+        "codeName": "TypeMismatch",
+        "errmsg": "The BSON field 'hint' has an incorrect type 'long'; it should be of type 'string'."
+      }
+    }
+  },
+  {
+    "id": "X16",
+    "about": "hint of type double",
+    "command": {
+      "find": "c",
+      "filter": {
+        "a": 5,
+        "b": 3
+      },
+      "hint": 5.5
+    },
+    "reply": {
+      "error": {
+        "code": 14,
+        "codeName": "TypeMismatch",
+        "errmsg": "The BSON field 'hint' has an incorrect type 'double'; it should be of type 'string'."
+      }
+    }
+  },
+  {
+    "id": "X17",
+    "about": "hint of type objectId",
+    "command": {
+      "find": "c",
+      "filter": {
+        "a": 5,
+        "b": 3
+      },
+      "hint": "000000000000000000000000"
+    },
+    "reply": {
+      "error": {
+        "code": 14,
+        "codeName": "TypeMismatch",
+        "errmsg": "The BSON field 'hint' has an incorrect type 'objectId'; it should be of type 'string'."
+      }
+    }
+  },
+  {
+    "id": "X18",
+    "about": "hint of type date",
+    "command": {
+      "find": "c",
+      "filter": {
+        "a": 5,
+        "b": 3
+      },
+      "hint": "1970-01-01T00:00:00.000Z"
+    },
+    "reply": {
+      "error": {
+        "code": 14,
+        "codeName": "TypeMismatch",
+        "errmsg": "The BSON field 'hint' has an incorrect type 'date'; it should be of type 'string'."
+      }
+    }
+  },
+  {
+    "id": "X19",
+    "about": "hint of type timestamp",
+    "command": {
+      "find": "c",
+      "filter": {
+        "a": 5,
+        "b": 3
+      },
+      "hint": {
+        "$timestamp": "4294967297"
+      }
+    },
+    "reply": {
+      "error": {
+        "code": 14,
+        "codeName": "TypeMismatch",
+        "errmsg": "The BSON field 'hint' has an incorrect type 'timestamp'; it should be of type 'string'."
+      }
+    }
+  },
+  {
+    "id": "X20",
+    "about": "hint of type binData",
+    "command": {
+      "find": "c",
+      "filter": {
+        "a": 5,
+        "b": 3
+      },
+      "hint": "AQ=="
+    },
+    "reply": {
+      "error": {
+        "code": 14,
+        "codeName": "TypeMismatch",
+        "errmsg": "The BSON field 'hint' has an incorrect type 'binData'; it should be of type 'string'."
+      }
+    }
+  },
+  {
+    "id": "X21",
+    "about": "hint of type regex",
+    "command": {
+      "find": "c",
+      "filter": {
+        "a": 5,
+        "b": 3
+      },
+      "hint": {
+        "pattern": "a",
+        "options": ""
+      }
+    },
+    "reply": {
+      "error": {
+        "code": 14,
+        "codeName": "TypeMismatch",
+        "errmsg": "The BSON field 'hint' has an incorrect type 'regex'; it should be of type 'string'."
+      }
+    }
+  },
+  {
+    "id": "X22",
+    "about": "hint of type decimal",
+    "command": {
+      "find": "c",
+      "filter": {
+        "a": 5,
+        "b": 3
+      },
+      "hint": {
+        "$numberDecimal": "1"
+      }
+    },
+    "reply": {
+      "error": {
+        "code": 14,
+        "codeName": "TypeMismatch",
+        "errmsg": "The BSON field 'hint' has an incorrect type 'decimal'; it should be of type 'string'."
+      }
+    }
+  },
+  {
+    "id": "X23",
+    "about": "hint of type minKey",
+    "command": {
+      "find": "c",
+      "filter": {
+        "a": 5,
+        "b": 3
+      },
+      "hint": {}
+    },
+    "reply": {
+      "error": {
+        "code": 14,
+        "codeName": "TypeMismatch",
+        "errmsg": "The BSON field 'hint' has an incorrect type 'minKey'; it should be of type 'string'."
+      }
+    }
+  },
+  {
+    "id": "X24",
+    "about": "hint of type maxKey",
+    "command": {
+      "find": "c",
+      "filter": {
+        "a": 5,
+        "b": 3
+      },
+      "hint": {}
+    },
+    "reply": {
+      "error": {
+        "code": 14,
+        "codeName": "TypeMismatch",
+        "errmsg": "The BSON field 'hint' has an incorrect type 'maxKey'; it should be of type 'string'."
+      }
+    }
+  },
+  {
+    "id": "X25",
+    "about": "hint of type javascript",
+    "command": {
+      "find": "c",
+      "filter": {
+        "a": 5,
+        "b": 3
+      },
+      "hint": {
+        "code": "1"
+      }
+    },
+    "reply": {
+      "error": {
+        "code": 14,
+        "codeName": "TypeMismatch",
+        "errmsg": "The BSON field 'hint' has an incorrect type 'javascript'; it should be of type 'string'."
+      }
+    }
+  },
+  {
+    "id": "X26",
+    "about": "hint key with a non-numeric direction",
+    "command": {
+      "find": "c",
+      "filter": {
+        "a": 5,
+        "b": 3
+      },
+      "hint": {
+        "a": "hashed"
+      }
+    },
+    "reply": {
+      "error": {
+        "code": 2,
+        "codeName": "BadValue",
+        "errmsg": "index specified by index hint is not found: hint provided does not correspond to an existing index"
+      }
+    }
+  },
+  {
+    "id": "X27",
+    "about": "hint key with direction 1.0 as a double",
+    "command": {
+      "find": "c",
+      "filter": {
+        "a": 5,
+        "b": 3
+      },
+      "hint": {
+        "a": 1
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": 0,
+        "ns": "hint_explain.c",
+        "firstBatch": [
+          {
+            "_id": 605,
+            "a": 5,
+            "b": 3,
+            "tags": [
+              2,
+              0
+            ]
+          },
+          {
+            "_id": 1305,
+            "a": 5,
+            "b": 3,
+            "tags": [
+              0,
+              0
+            ]
+          },
+          {
+            "_id": 2005,
+            "a": 5,
+            "b": 3,
+            "tags": [
+              1,
+              0
+            ]
+          },
+          {
+            "_id": 2705,
+            "a": 5,
+            "b": 3,
+            "tags": [
+              2,
+              0
+            ]
+          },
+          {
+            "_id": 3405,
+            "a": 5,
+            "b": 3,
+            "tags": [
+              0,
+              0
+            ]
+          },
+          {
+            "_id": 4105,
+            "a": 5,
+            "b": 3,
+            "tags": [
+              1,
+              0
+            ]
+          },
+          {
+            "_id": 4805,
+            "a": 5,
+            "b": 3,
+            "tags": [
+              2,
+              0
+            ]
+          }
+        ]
+      },
+      "ok": 1
+    }
+  },
+  {
     "id": "W01",
     "about": "update, known hint",
     "command": {
@@ -1822,7 +2151,7 @@
     },
     "reply": {
       "explainVersion": 2,
-      "currentDateTime": "2026-12-04T19:34:36.094Z",
+      "currentDateTime": "2026-12-04T20:30:39.905Z",
       "command": "db.runCommand({explain: { 'find': 'c', 'filter': { '_id': 7 } }})",
       "queryPlanner": {
         "namespace": "hint_explain.c",
@@ -1865,7 +2194,7 @@
     },
     "reply": {
       "explainVersion": 2,
-      "currentDateTime": "2026-12-04T19:34:36.095Z",
+      "currentDateTime": "2026-12-04T20:30:39.906Z",
       "command": "db.runCommand({explain: { 'find': 'c', 'filter': { 'b': 3 } }})",
       "queryPlanner": {
         "namespace": "hint_explain.c",
@@ -1929,7 +2258,7 @@
     },
     "reply": {
       "explainVersion": 2,
-      "currentDateTime": "2026-12-04T19:34:36.097Z",
+      "currentDateTime": "2026-12-04T20:30:39.910Z",
       "command": "db.runCommand({explain: { 'find': 'c', 'filter': {}, 'sort': { 'b': 1 }, 'limit': 2 }})",
       "queryPlanner": {
         "namespace": "hint_explain.c",
@@ -2004,7 +2333,7 @@
     },
     "reply": {
       "explainVersion": 2,
-      "currentDateTime": "2026-12-04T19:34:36.105Z",
+      "currentDateTime": "2026-12-04T20:30:39.916Z",
       "command": "db.runCommand({explain: { 'find': 'c', 'filter': { 'a': 5 }, 'skip': 2, 'limit': 3 }})",
       "queryPlanner": {
         "namespace": "hint_explain.c",
@@ -2078,7 +2407,7 @@
     },
     "reply": {
       "explainVersion": 2,
-      "currentDateTime": "2026-12-04T19:34:36.111Z",
+      "currentDateTime": "2026-12-04T20:30:39.922Z",
       "command": "db.runCommand({explain: { 'find': 'c', 'filter': { 'tags': 2 } }})",
       "queryPlanner": {
         "namespace": "hint_explain.c",
@@ -2153,7 +2482,7 @@
     },
     "reply": {
       "explainVersion": 2,
-      "currentDateTime": "2026-12-04T19:34:36.124Z",
+      "currentDateTime": "2026-12-04T20:30:39.934Z",
       "command": "db.runCommand({explain: { 'find': 'c', 'filter': { '$or': [{ 'a': 5 }, { 'tags': 4 }] } }})",
       "queryPlanner": {
         "namespace": "hint_explain.c",
@@ -2253,10 +2582,10 @@
     },
     "reply": {
       "explainVersion": 2,
-      "currentDateTime": "2026-12-04T19:34:36.130Z",
+      "currentDateTime": "2026-12-04T20:30:39.940Z",
       "command": "db.runCommand({explain: { 'find': 'c', 'filter': { 'a': 5, 'b': 3 } }})",
-      "explainCommandPlanningTimeMillis": 0.105,
-      "explainCommandExecTimeMillis": 0.058,
+      "explainCommandPlanningTimeMillis": 0.091,
+      "explainCommandExecTimeMillis": 0.045,
       "queryPlanner": {
         "namespace": "hint_explain.c",
         "winningPlan": {
@@ -2314,22 +2643,22 @@
       },
       "executionStats": {
         "nReturned": 7,
-        "executionTimeMillis": 0.045,
-        "executionStartAtTimeMillis": 0.043,
+        "executionTimeMillis": 0.034,
+        "executionStartAtTimeMillis": 0.032,
         "totalDocsExamined": 7,
         "totalKeysExamined": 7,
         "executionStages": {
           "stage": "FETCH",
           "nReturned": 7,
-          "executionTimeMillis": 0.045,
-          "executionStartAtTimeMillis": 0.043,
+          "executionTimeMillis": 0.034,
+          "executionStartAtTimeMillis": 0.032,
           "totalKeysExamined": 7,
           "numBlocksFromCache": 12,
           "inputStage": {
             "stage": "IXSCAN",
             "nReturned": 7,
-            "executionTimeMillis": 0.045,
-            "executionStartAtTimeMillis": 0.043,
+            "executionTimeMillis": 0.034,
+            "executionStartAtTimeMillis": 0.032,
             "indexName": "a_1_b_-1",
             "indexUsage": {
               "scanLoops": 14,
@@ -2362,10 +2691,10 @@
     },
     "reply": {
       "explainVersion": 2,
-      "currentDateTime": "2026-12-04T19:34:36.140Z",
+      "currentDateTime": "2026-12-04T20:30:39.947Z",
       "command": "db.runCommand({explain: { 'find': 'c', 'filter': { 'a': 5, 'b': 3 } }})",
-      "explainCommandPlanningTimeMillis": 0.102,
-      "explainCommandExecTimeMillis": 0.032,
+      "explainCommandPlanningTimeMillis": 0.091,
+      "explainCommandExecTimeMillis": 0.027,
       "queryPlanner": {
         "namespace": "hint_explain.c",
         "winningPlan": {
@@ -2423,22 +2752,22 @@
       },
       "executionStats": {
         "nReturned": 7,
-        "executionTimeMillis": 0.019,
-        "executionStartAtTimeMillis": 0.017,
+        "executionTimeMillis": 0.015,
+        "executionStartAtTimeMillis": 0.013,
         "totalDocsExamined": 7,
         "totalKeysExamined": 7,
         "executionStages": {
           "stage": "FETCH",
           "nReturned": 7,
-          "executionTimeMillis": 0.019,
-          "executionStartAtTimeMillis": 0.017,
+          "executionTimeMillis": 0.015,
+          "executionStartAtTimeMillis": 0.013,
           "totalKeysExamined": 7,
           "numBlocksFromCache": 12,
           "inputStage": {
             "stage": "IXSCAN",
             "nReturned": 7,
-            "executionTimeMillis": 0.019,
-            "executionStartAtTimeMillis": 0.017,
+            "executionTimeMillis": 0.015,
+            "executionStartAtTimeMillis": 0.013,
             "indexName": "a_1_b_-1",
             "indexUsage": {
               "scanLoops": 14,
@@ -2471,10 +2800,10 @@
     },
     "reply": {
       "explainVersion": 2,
-      "currentDateTime": "2026-12-04T19:34:36.148Z",
+      "currentDateTime": "2026-12-04T20:30:39.954Z",
       "command": "db.runCommand({explain: { 'find': 'c', 'filter': { 'a': 5, 'b': 3 } }})",
-      "explainCommandPlanningTimeMillis": 0.101,
-      "explainCommandExecTimeMillis": 0.031,
+      "explainCommandPlanningTimeMillis": 0.093,
+      "explainCommandExecTimeMillis": 0.027,
       "queryPlanner": {
         "namespace": "hint_explain.c",
         "winningPlan": {
@@ -2547,7 +2876,7 @@
     },
     "reply": {
       "explainVersion": 2,
-      "currentDateTime": "2026-12-04T19:34:36.156Z",
+      "currentDateTime": "2026-12-04T20:30:39.961Z",
       "command": "db.runCommand({explain: { 'find': 'c', 'filter': { 'a': 5, 'b': 3 } }})",
       "queryPlanner": {
         "namespace": "hint_explain.c",
@@ -2646,7 +2975,7 @@
     },
     "reply": {
       "explainVersion": 2,
-      "currentDateTime": "2026-12-04T19:34:36.169Z",
+      "currentDateTime": "2026-12-04T20:30:39.973Z",
       "command": "db.runCommand({explain: { 'find': 'small', 'filter': { 'a': 1 } }})",
       "queryPlanner": {
         "namespace": "hint_explain.small",
@@ -2711,7 +3040,7 @@
     },
     "reply": {
       "explainVersion": 2,
-      "currentDateTime": "2026-12-04T19:34:36.170Z",
+      "currentDateTime": "2026-12-04T20:30:39.975Z",
       "command": "db.runCommand({explain: { 'find': 'small', 'filter': { 'a': 1 }, 'hint': { '$natural': 1 } }})",
       "queryPlanner": {
         "namespace": "hint_explain.small",

@@ -5,11 +5,20 @@
 //! `killCursors`. Drivers may send those on any connection to the server, so
 //! the registry is shared by all of a listener's connections.
 //!
-//! A cursor doesn't hold a transaction open. It records where its last batch
-//! ended, and each `getMore` reads the next batch from a fresh snapshot,
-//! starting just after that document. Every batch is consistent in itself and
-//! no document is returned twice, but a later batch sees writes committed
-//! since the earlier ones.
+//! A cursor doesn't hold a transaction open. It records its access path
+//! (see [`crate::plan`]) and where its last batch ended, and each `getMore`
+//! reads the next batch from a fresh snapshot, starting just after that
+//! position. Every batch is consistent in itself, but a later batch sees
+//! writes committed since the earlier ones. Over the records, no document is
+//! returned twice. Over an index, a document whose key moves backward past
+//! the cursor between batches is missed, and one whose key moves forward
+//! past it is returned again: both are accepted (query planning RFC).
+//!
+//! If the index a cursor reads is dropped, or becomes multikey, between
+//! batches, the next `getMore` re-plans the read against the indexes there
+//! are then. It skips every document the old plan would already have
+//! returned, by working out each document's position in the old index from
+//! the copied definition ([`Passed`]).
 //!
 //! Cursors idle for longer than the idle timeout are dropped; a `getMore` for
 //! one then fails with `CursorNotFound`, like one for an id that never
@@ -20,11 +29,13 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use bson::Document;
-use document::DocumentId;
+use document::{DocumentId, EntryPosition, IndexBounds, IndexDefinition, KeyRanges, Stored};
 
 use crate::filter::Filter;
 use crate::namespace::Namespace;
+use crate::plan::Access;
 use crate::projection::Projection;
+use crate::sort::SortSpec;
 
 /// How long a cursor can sit unused before it is dropped.
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
@@ -32,17 +43,74 @@ pub const IDLE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// Where a cursor's next batch comes from.
 #[derive(Debug, Clone)]
 pub enum CursorSource {
-    /// The collection, read afresh for each batch.
-    Scan {
-        filter: Filter,
-        /// The id of the last document returned; the next batch starts after it.
-        resume_after: DocumentId,
-    },
-    /// Documents already read and sorted (by a `find` with `sort`), which have
-    /// no stable position in the collection to resume from. They are a copy
-    /// taken at the `find`'s snapshot and are held in memory until returned,
-    /// killed or idle past the timeout. `skip` and `limit` are already applied.
+    /// Read afresh for each batch.
+    Read(Box<ReadCursor>),
+    /// Documents already read and sorted (by a `find` with a `sort` no index
+    /// provided), which have no stable position to resume from. They are a
+    /// copy taken at the `find`'s snapshot and are held in memory until
+    /// returned, killed or idle past the timeout. `skip` and `limit` are
+    /// already applied.
     Sorted(VecDeque<Document>),
+}
+
+/// A read that resumes where its last batch ended.
+#[derive(Debug, Clone)]
+pub struct ReadCursor {
+    pub filter: Filter,
+    /// The `find`'s sort, if the access path provides it: kept to re-plan.
+    pub sort: Option<SortSpec>,
+    pub access: Access,
+    /// Where the last batch ended; from the start if `None`.
+    pub resume_after: Option<Resume>,
+    /// Positions in indexes the read used before it was re-planned: a
+    /// document at or before one of them was returned already.
+    pub passed: Vec<Passed>,
+}
+
+/// Where a read is in its access path.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Resume {
+    /// After this record.
+    Record(DocumentId),
+    /// After this index entry.
+    Entry(EntryPosition),
+}
+
+/// How far a read got in an index it no longer uses.
+#[derive(Debug, Clone)]
+pub struct Passed {
+    def: IndexDefinition,
+    ranges: KeyRanges,
+    position: EntryPosition,
+}
+
+impl Passed {
+    pub fn new(
+        def: IndexDefinition,
+        bounds: &IndexBounds,
+        position: EntryPosition,
+    ) -> Result<Self, document::Error> {
+        let ranges = KeyRanges::new(&def, bounds)?;
+        Ok(Self {
+            def,
+            ranges,
+            position,
+        })
+    }
+
+    /// Whether the read had already returned `stored` (if it matched): its
+    /// first key within the bounds is at or before the position. A document
+    /// with no key there, or whose keys the old index can't extract, can't
+    /// have been returned.
+    pub fn returned(&self, stored: &Stored) -> bool {
+        match self.ranges.keys_in(&self.def, &stored.doc) {
+            Ok(keys) => keys
+                .into_iter()
+                .next()
+                .is_some_and(|first| EntryPosition::new(first, stored.id.clone()) <= self.position),
+            Err(_) => false,
+        }
+    }
 }
 
 /// What a cursor needs to produce its next batch.
@@ -147,10 +215,13 @@ mod tests {
     fn state() -> CursorState {
         CursorState {
             ns: Namespace::new("db", "c").unwrap(),
-            source: CursorSource::Scan {
+            source: CursorSource::Read(Box::new(ReadCursor {
                 filter: Filter::all(),
-                resume_after: DocumentId::from(&b"k"[..]),
-            },
+                sort: None,
+                access: Access::CollScan,
+                resume_after: Some(Resume::Record(DocumentId::from(&b"k"[..]))),
+                passed: vec![],
+            })),
             remaining: None,
             projection: None,
         }

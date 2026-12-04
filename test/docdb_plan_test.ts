@@ -1,0 +1,281 @@
+// docdb query planning: `find` over indexes, `hint` and `explain`, through
+// the official MongoDB driver, against the docdb daemon run-tests.sh starts on
+// :27017 (query planning RFC, "Testing").
+//
+// Each test uses a database of its own, so tests don't see each other's data.
+import { Db, MongoClient, MongoServerError } from "mongodb";
+import { assert, assertEquals, assertRejects } from "@std/assert";
+
+const URI = "mongodb://localhost:27017/?directConnection=true&serverSelectionTimeoutMS=5000";
+
+// The driver's monitor keeps timers and sockets alive across the test body.
+const opts = { sanitizeOps: false, sanitizeResources: false };
+
+// deno-lint-ignore no-explicit-any
+type Doc = any;
+
+let dbCounter = 0;
+
+function test(name: string, fn: (db: Db) => Promise<void>) {
+  Deno.test({
+    name: `docdb plan: ${name}`,
+    ...opts,
+    fn: async () => {
+      const client = new MongoClient(URI);
+      try {
+        await client.connect();
+        const db = `pl${Date.now()}_${Math.floor(Math.random() * 1e9)}_${dbCounter++}`;
+        await fn(client.db(db));
+      } finally {
+        await client.close();
+      }
+    },
+  });
+}
+
+/** 60 documents: `a` in 0..9, `b` in 0..2, `tags` an array for some. */
+function documents(): Doc[] {
+  const docs = [];
+  for (let i = 0; i < 60; i++) {
+    const doc: Doc = { _id: i, a: (i * 7) % 10, b: i % 3 };
+    if (i % 4 === 0) doc.tags = [i % 5, (i + 2) % 5];
+    if (i % 9 === 0) delete doc.a;
+    if (i % 11 === 0) doc.a = null;
+    docs.push(doc);
+  }
+  return docs;
+}
+
+/** `c` with indexes on `a`, `tags` and `{a: 1, b: -1}`, and `plain`, an
+ * unindexed copy. */
+async function seed(db: Db) {
+  const c = db.collection<Doc>("c");
+  await c.createIndex({ a: 1 });
+  await c.createIndex({ tags: 1 });
+  await c.createIndex({ a: 1, b: -1 });
+  await c.insertMany(documents());
+  await db.collection<Doc>("plain").insertMany(documents());
+}
+
+async function command(db: Db, body: Doc): Promise<Doc> {
+  return await db.command(body);
+}
+
+/** The ids a `find` returns, paging in small batches. */
+async function ids(db: Db, collection: string, query: Doc): Promise<unknown[]> {
+  const cursor = db.collection<Doc>(collection).find(query.filter ?? {}, {
+    sort: query.sort,
+    skip: query.skip,
+    limit: query.limit,
+    hint: query.hint,
+    batchSize: 4,
+  });
+  return (await cursor.toArray()).map((d) => d._id);
+}
+
+const byNumber = (a: unknown, b: unknown) => (a as number) - (b as number);
+
+test("results agree with and without a hint, and without indexes", async (db) => {
+  await seed(db);
+  const queries: Doc[] = [
+    { filter: { a: 5 } },
+    { filter: { a: { $gte: 3, $lt: 6 } } },
+    { filter: { a: { $in: [1, 4, null] } } },
+    { filter: { a: { $exists: false } } },
+    { filter: { a: null } },
+    { filter: { tags: 2 } },
+    { filter: { tags: { $gt: 1, $lt: 3 } } },
+    { filter: { tags: [] } },
+    { filter: { a: 3, b: { $lte: 1 } } },
+    { filter: { a: { $gt: 2 }, b: 1 }, sort: { a: 1 } },
+    { filter: { a: { $gte: 1 } }, sort: { a: 1, b: -1 }, limit: 7 },
+    { filter: { a: { $gte: 1 } }, sort: { a: 1, b: -1 }, skip: 3, limit: 5 },
+    { filter: { b: 2 }, sort: { a: -1 } },
+    { filter: { a: 4 }, sort: { b: -1 } },
+    { filter: { tags: { $gte: 0 } }, sort: { tags: 1 } },
+    { filter: { $or: [{ a: 1 }, { b: 2 }] } },
+  ];
+  const hints = [undefined, "a_1", "tags_1", "a_1_b_-1", "_id_", { $natural: 1 }, { a: 1 }];
+  for (const query of queries) {
+    const expected = await ids(db, "plain", query);
+    for (const hint of hints) {
+      const got = await ids(db, "c", { ...query, hint });
+      const what = `${JSON.stringify(query)} hint ${JSON.stringify(hint)}`;
+      if (query.sort) {
+        assertEquals(got, expected, what);
+      } else {
+        assertEquals(got.sort(byNumber), [...expected].sort(byNumber), what);
+      }
+    }
+  }
+});
+
+test("a hint that names no index fails", async (db) => {
+  await seed(db);
+  // Sent as commands: the driver leaves out an empty hint.
+  for (const hint of ["nope", { b: 1 }, { a: -1 }, {}, "", { $natural: 1, a: 1 }]) {
+    const err = await assertRejects(
+      () => command(db, { find: "c", filter: { a: 5 }, hint }),
+      MongoServerError,
+      undefined,
+      JSON.stringify(hint),
+    );
+    assertEquals(err.code, 2);
+    assertEquals(
+      err.message,
+      "index specified by index hint is not found: hint provided does not correspond to an existing index",
+    );
+  }
+});
+
+test("a hint of the wrong type fails", async (db) => {
+  await seed(db);
+  for (const [hint, type] of [[1, "int"], [true, "bool"], [[1], "array"], [null, "null"]]) {
+    const err = await assertRejects(
+      () => command(db, { find: "c", filter: {}, hint }),
+      MongoServerError,
+    );
+    assertEquals(err.code, 14);
+    assertEquals(
+      err.message,
+      `The BSON field 'hint' has an incorrect type '${type}'; it should be of type 'string'.`,
+    );
+  }
+});
+
+test("a hint on a missing collection", async (db) => {
+  const reply = await command(db, { find: "missing", filter: {}, hint: "nope" });
+  assertEquals(reply.cursor.firstBatch, []);
+  const err = await assertRejects(
+    () => command(db, { find: "missing", filter: {}, hint: 1 }),
+    MongoServerError,
+  );
+  assertEquals(err.code, 14);
+});
+
+/** The `winningPlan` of a `find`, as `explain` gives it. */
+async function plan(db: Db, find: Doc): Promise<Doc> {
+  const reply = await command(db, { explain: { find: "c", ...find } });
+  assertEquals(reply.explainVersion, 2);
+  assertEquals(reply.queryPlanner.namespace, `${db.databaseName}.c`);
+  assertEquals(reply.executionStats, undefined);
+  return reply.queryPlanner.winningPlan;
+}
+
+test("explain names the access path", async (db) => {
+  await seed(db);
+  assertEquals(await plan(db, { filter: { b: 1 } }), { stage: "COLLSCAN" });
+  assertEquals(await plan(db, { filter: { a: 5 }, hint: { $natural: 1 } }), { stage: "COLLSCAN" });
+  assertEquals(await plan(db, { filter: { _id: 7 } }), {
+    stage: "FETCH",
+    inputStage: {
+      stage: "IXSCAN",
+      indexName: "_id_",
+      direction: "Forward",
+      indexUsage: { isMultiKey: false, bounds: ["_id: [7, 7]"] },
+    },
+  });
+  assertEquals((await plan(db, { filter: { b: 1 }, hint: "_id_" })).inputStage.indexName, "_id_");
+  assertEquals(await plan(db, { filter: { a: 5 } }), {
+    stage: "FETCH",
+    inputStage: {
+      stage: "IXSCAN",
+      indexName: "a_1",
+      direction: "Forward",
+      indexUsage: { isMultiKey: false, bounds: ["a: [5, 5]"] },
+    },
+  });
+  const tags = await plan(db, { filter: { tags: 2 } });
+  assertEquals(tags.inputStage.indexName, "tags_1");
+  assertEquals(tags.inputStage.indexUsage.isMultiKey, true);
+  // The longer equality prefix wins.
+  const compound = await plan(db, { filter: { a: 5, b: 1 } });
+  assertEquals(compound.inputStage.indexName, "a_1_b_-1");
+  assertEquals(compound.inputStage.indexUsage.bounds, ["a: [5, 5]; b (descending): [1, 1]"]);
+});
+
+test("explain shows sorts and limits", async (db) => {
+  await seed(db);
+  // An index that provides the sort: no SORT stage.
+  assertEquals(await plan(db, { filter: { a: { $gt: 2 } }, sort: { a: 1 } }), {
+    stage: "FETCH",
+    inputStage: {
+      stage: "IXSCAN",
+      indexName: "a_1",
+      direction: "Forward",
+      indexUsage: { isMultiKey: false, bounds: ["a: (2, end of numbers]"] },
+    },
+  });
+  const sorted = await plan(db, { filter: { a: 5 }, sort: { b: 1 }, skip: 1, limit: 2 });
+  assertEquals(sorted.stage, "LIMIT");
+  assertEquals(sorted.inputStage.stage, "SORT");
+  assertEquals(sorted.inputStage.sortKey, [{ b: 1 }]);
+  assertEquals(sorted.inputStage.inputStage.stage, "FETCH");
+  // A reversed sort isn't provided.
+  assertEquals((await plan(db, { filter: { a: { $gt: 2 } }, sort: { a: -1 } })).stage, "SORT");
+});
+
+test("explain executionStats counts what the read examined", async (db) => {
+  await seed(db);
+  const matching = documents().filter((d) => d.a === 5).length;
+  for (const verbosity of ["executionStats", "allPlansExecution"]) {
+    const reply = await command(db, { explain: { find: "c", filter: { a: 5 } }, verbosity });
+    const stats = reply.executionStats;
+    assertEquals(stats.nReturned, matching, verbosity);
+    assertEquals(stats.totalKeysExamined, matching);
+    assertEquals(stats.totalDocsExamined, matching);
+    assertEquals(stats.executionStages.stage, "FETCH");
+    assertEquals(stats.executionStages.nReturned, matching);
+    assertEquals(stats.executionStages.inputStage.totalKeysExamined, matching);
+    assert(typeof stats.executionTimeMillis === "number");
+  }
+  // A sort the index provides stops at the limit.
+  const limited = await command(db, {
+    explain: { find: "c", filter: { a: { $gte: 0 } }, sort: { a: 1 }, limit: 3 },
+    verbosity: "executionStats",
+  });
+  assertEquals(limited.executionStats.nReturned, 3);
+  assertEquals(limited.executionStats.totalDocsExamined, 3);
+  assertEquals(limited.executionStats.executionStages.stage, "LIMIT");
+  // A scan of the records examines every document and no keys.
+  const scan = await command(db, {
+    explain: { find: "c", filter: { b: 1 } },
+    verbosity: "executionStats",
+  });
+  assertEquals(scan.executionStats.totalDocsExamined, 60);
+  assertEquals(scan.executionStats.totalKeysExamined, 0);
+  assertEquals(scan.executionStats.nReturned, 20);
+});
+
+test("explain verbosity and what can be explained", async (db) => {
+  await seed(db);
+  const unknown = await command(db, { explain: { find: "c", filter: {} }, verbosity: "loud" });
+  assertEquals(unknown.queryPlanner.winningPlan, { stage: "COLLSCAN" });
+  assertEquals(unknown.executionStats, undefined);
+  for (
+    const explained of [
+      { update: "c", updates: [{ q: { a: 1 }, u: { $set: { b: 1 } } }] },
+      { delete: "c", deletes: [{ q: { a: 1 }, limit: 0 }] },
+      { findAndModify: "c", query: { a: 1 }, remove: true },
+    ]
+  ) {
+    const err = await assertRejects(
+      () => command(db, { explain: explained }),
+      MongoServerError,
+    );
+    assertEquals(err.code, 2);
+    assertEquals(err.message, "Unrecognized explain command.");
+  }
+  // Nothing was changed or removed.
+  assertEquals(
+    await db.collection<Doc>("c").find({ a: 1 }).toArray(),
+    documents().filter((d) => d.a === 1),
+  );
+});
+
+test("the driver's explain", async (db) => {
+  await seed(db);
+  const reply = await db.collection<Doc>("c").find({ a: 5 }).explain("executionStats");
+  assertEquals(reply.queryPlanner.winningPlan.inputStage.indexName, "a_1");
+  assert(reply.executionStats.nReturned > 0);
+});
