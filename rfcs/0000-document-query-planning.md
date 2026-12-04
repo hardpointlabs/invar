@@ -10,8 +10,9 @@ Addendum to: "A document storage crate" (PR #154, `rfcs/0004-document-storage-cr
 Builds on: the ordered indexes of #185, the index key order fixes of #186, and the `kv` iterator contract
 and filter/encoding agreement tests of #187.
 
-docdb is a clean-room implementation: everything this addendum says about wire-visible behaviour comes from
-`mongo/papertrail/research`, from decisions recorded here, or is left as an open question.
+docdb is a clean-room implementation. Everything this addendum says about wire-visible behaviour comes from
+`mongo/papertrail/research`, from decisions recorded here, or from experiments against Microsoft's
+MIT-licensed DocumentDB (see Sources), or is left as an open question.
 
 
 # Summary
@@ -184,11 +185,16 @@ pub struct IndexBounds { pub fields: Vec<FieldBounds> }   // one per index field
   knowing that numbers are tag `10`. #187's tests guarantee each class docdb's range operators use is one
   unbroken run. With `missing_as_null` (which docdb always sets) no entry has class `Missing`.
 * `EmptyArray` addresses the dedicated empty-array entry (#186), which is not the encoding of any value.
-* **Shape limit in this version.** Fields `0..k` may hold only point intervals, field `k` may hold any
-  intervals, and fields after `k` must be `all()`. The byte ranges are the cross product of the point lists
-  with field `k`'s intervals, capped at `MAX_RANGES` (proposed: 1,000). Bounds outside this shape, or over
-  the cap, are an `Error::UnsupportedBounds`. The planner never asks for them: it widens trailing fields
-  to `all()` first.
+* **Shape in this version.** Each field's bounds are a list of intervals, not one interval. Fields `0..k`
+  may hold only point intervals (several, from `$in`), field `k` may hold any intervals, and fields after
+  `k` must be `all()`. The scan walks the cross product of the point lists with field `k`'s intervals, one
+  byte range each. Bounds outside this shape are an `Error::UnsupportedBounds`; the planner doesn't ask for
+  them.
+* **Widening, never truncating.** Bounds may only ever be widened (a field replaced by `all()`, which is a
+  superset), never cut short: a scan that stops early or skips ranges would miss matching documents. The
+  number of ranges is therefore not capped in this version. A very large cross product (a long `$in` on
+  each of two fields, say) makes a long but correct scan. Taming such queries belongs to a future cost
+  model (see Pathological queries).
 * Values that the encoding does not support (decimal128, regex, MinKey/MaxKey, …) cannot appear in an
   index, because #185 refuses writes that would index them. A bound endpoint with such a value is
   `UnsupportedBounds`. The planner does not produce one, because filter operands of those types fall back
@@ -278,8 +284,9 @@ in-crate uses (partial filters, `ArrayOp::Pull`) and is not used for planning.
 
 ### Inputs
 
-The `Filter`, the `SortSpec` (if any), `skip`, `limit`, and the collection's index definitions as read in
-the command's own transaction. Only `Ready` definitions are considered.
+The `Filter`, the `SortSpec` (if any), `skip`, `limit`, `hint` (if any), and the collection's index
+definitions as read in the command's own transaction. Only `Ready` definitions are considered. With a
+`hint`, steps 3 and 4 are skipped for the hinted index (see `hint`).
 
 ### 1. Normalise
 
@@ -318,9 +325,6 @@ For each `Ready` index, build `IndexBounds` from its fields in order:
   sorts by: under `{a: {$gte: 5}}` the document `{a: [1, 10]}` is first met at 10 but sorts by 1.) A sort
   whose directions are all the reverse of the index's needs a reverse scan (see Reverse scans).
 
-If the cross product exceeds `MAX_RANGES`, drop the range field, then the last equality field, until it
-fits.
-
 ### 4. Choose
 
 Discard candidates with no bounded field. Order the rest lexicographically by:
@@ -352,11 +356,51 @@ access path → Filter (whole filter) → Sort (if not provided) → Skip → Li
 lands it returns whatever order the access path produces, and `skip`/`limit` without a `sort` may select
 different documents than before. Tests that rely on `_id` order without a `sort` must add one.
 
+### `hint`
+
+**Decision:** `hint` forces the access path. The planner does not second-guess it.
+
+* `hint` names an index the way `dropIndexes` already does (#185): a string is the index's name, a
+  document is its key. The hinted index is used with whatever bounds the filter gives its fields, and
+  `all()` for the rest, so a hint that the filter doesn't constrain scans the whole index. Results are the
+  same as without the hint (the residual is the whole filter); only the work done differs.
+* A hinted index provides the sort only by the usual rule. Otherwise the matches are sorted in memory.
+* The papertrail research gives `hint`'s shape on `find`, `update`, `delete` and `findAndModify` (a string
+  or a document), with wire-version requirements, but not its meaning or its errors. `find` gets it first;
+  the write commands follow with the write-path phase.
+* What happens for a hint naming no `Ready` index, a hint of the wrong type, and whether a hint can force a
+  collection scan, are open questions. DocumentDB can't settle them: the build tested accepts and ignores
+  all three (observation O3).
+
+### `explain`
+
+**Decision:** `explain` reports what kind of scan ran and which index it used, using the shape observed
+from DocumentDB (observations O1 and O2):
+
+* `queryPlanner.winningPlan`: a tree of stages, each `{stage, inputStage?}`. The stages Invar produces are
+  `COLLSCAN`, `IXSCAN` (with `indexName`), `FETCH` (above an index scan), `SORT` (an in-memory sort) and
+  `LIMIT`/`SKIP`, plus the `_id` point read (stage name to be confirmed by experiment). Index bounds are
+  reported on the `IXSCAN` stage.
+* `executionStats` (at that verbosity): `nReturned`, `totalKeysExamined`, `totalDocsExamined` and
+  `executionTimeMillis`, overall and per stage, from `ScanCounters`.
+* `explainVersion` and `command` as observed.
+
+Fields DocumentDB reports that describe its own storage (block-cache counts, cost estimates) are not
+reproduced. Which verbosities to support beyond `queryPlanner` and `executionStats`, and `explain` around
+`update`, `delete` and `findAndModify`, are to be settled by further experiments.
+
 ### Observability
 
-The `ScanCounters` totals, the chosen plan and its reason are logged at debug level for every planned read
-and feed metrics. Rust tests assert on them. A wire-level `explain` is out of scope: the papertrail
-research does not specify it (open question).
+The `ScanCounters` totals, the chosen plan and its reason are also logged at debug level for every planned
+read and feed metrics.
+
+### Pathological queries
+
+The planner chooses an access path but nothing bounds the total work a query may do: a long `$in` on two
+fields, a filter no index helps on a large collection, or a sort over many matches. **To do later, not in
+this version:** a cost function over the whole execution (ranges, keys and documents examined, sort
+memory) used both to choose between plans and to refuse or limit pathological ones. Until then the only
+limit is the existing sort memory cap.
 
 ## docdb: write paths
 
@@ -455,9 +499,11 @@ Until then such queries narrow with the index and sort in memory (as in the exam
   `getMore` batches. Assert that every document that matched throughout and did not move is returned
   exactly once, and that nothing is returned that never matched. Drop the index between batches, with and
   without a sort, and assert the same.
-* **Integration (Deno).** Wire tests can't force a plan, so each case loads the same documents into two
-  collections, one indexed and one not, and compares the results of the same queries. Plan choice and
-  work done are asserted in Rust, on `ScanCounters`, not on wall time.
+* **Integration (Deno).** Each case runs its queries with and without a `hint`, and against an unindexed
+  copy of the collection, and compares results. `explain` asserts the plan and the keys and documents
+  examined, not wall time.
+* **Behaviour against DocumentDB.** Where semantics are unclear, the same query runs against DocumentDB
+  and Invar and the replies are compared. Each conclusion is recorded with its source (see Sources).
 * **Workloads.** The Axon sample app (capture its command log first and turn the shapes into integration
   cases). Other candidate workloads need checking against the clean-room rule: run as unmodified clients,
   without reading code that isn't Apache-licensed.
@@ -467,13 +513,15 @@ Until then such queries narrow with the index and sort in memory (as in the exam
 1. **Reads.**
    - Crate: bounds, `keys_in_bounds`, `index_scan` with the entry check and de-duplication, counters.
    - docdb: planner for `find` over top-level `$and` of `$eq`/range/`$in`/`$exists: false`, with index
-     sort (forward only) and limit pushdown; index cursors, including re-planning after a drop.
+     sort (forward only) and limit pushdown; `hint` and `explain` on `find`; index cursors, including
+     re-planning after a drop.
 
    This is what Axon's reads need.
-2. **Write paths** through the planner, removing `find_matches`' workaround.
-3. **Later:** `$or` as a union of index scans, reverse scans once `kv` has them, `IndexStats` and
-   cost-based choice, complement bounds for negations, dotted paths through arrays (as a shared
-   abstraction).
+2. **Write paths** through the planner, removing `find_matches`' workaround; `hint` and `explain` on the
+   write commands.
+3. **Later:** `$or` as a union of index scans, reverse scans once `kv` has them, `IndexStats` and a cost
+   function over the whole execution (see Pathological queries), complement bounds for negations, dotted
+   paths through arrays (as a shared abstraction).
 
 # Drawbacks
 
@@ -509,13 +557,41 @@ Until then such queries narrow with the index and sort in memory (as in the exam
 * **Hold one snapshot across `getMore`s.** It would remove the misses and repeats, but it pins an LSM
   snapshot for as long as a client keeps a cursor open, up to the 10-minute idle timeout.
 
+# Sources
+
+Each behavioural conclusion above comes from one of these. Documented claims and experimental
+observations are kept apart.
+
+* **Papertrail research** (`mongo/papertrail/research`), documented: the shape of `hint` on `find`
+  (`05-core-command-specifications.md`, `find` command body), on update and delete statements and on
+  `findAndModify`, with their wire-version requirements.
+* **Decisions** by the maintainer, recorded in this addendum: order without a sort; documents that change
+  between `getMore` batches; re-planning after an index drop; dotted paths through arrays deferred;
+  `hint` forces the access path; `explain` reports the scan and index; no truncating range cap, with a cost
+  function later.
+* **DocumentDB documentation**, documented: the repository (`microsoft/documentdb`, commit `39b6e84`)
+  has no user documentation of `hint` or of `explain`'s output. The project's documentation site was not
+  reachable from the environment used.
+* **DocumentDB experiments**, observed: the `documentdb-local` container image (digest
+  `sha256:0fcf634531c1917ad0855ff9f4354aca0a5c5d8e435f08250568deb37eeb0ad5`, `buildInfo` version 7.0.0),
+  run on 2026-12-04 with the MongoDB Node driver, on a 5,000-document collection with indexes `{a: 1}`,
+  `{a: 1, b: -1}` and a multikey `{tags: 1}`:
+  * **O1.** `explain` with `queryPlanner` verbosity returns `queryPlanner.winningPlan` as a tree of stages
+    (`stage`, `inputStage`). Observed stages: `COLLSCAN`, `IXSCAN` (with `indexName` and the filter
+    conditions applied to the index), `FETCH` above `IXSCAN`, `SORT`, `LIMIT`.
+  * **O2.** With `executionStats` verbosity it adds `executionStats` with `nReturned`,
+    `executionTimeMillis`, `totalDocsExamined`, `totalKeysExamined` and a per-stage `executionStages` tree.
+    The reply also carries `explainVersion: 2` and the explained `command`.
+  * **O3.** `hint` on `find` had no visible effect: hinting `{a: 1}` by name or by key still used
+    `{a: 1, b: -1}`; `{$natural: 1}` still used an index; a hint naming no index, or of type int, returned
+    results without an error.
+
 # Unresolved Questions
 
-> **Open Question:** `hint`. The papertrail research gives its shape on `find`, `update`, `delete` and
-> `findAndModify` (a string or a document) but not its meaning, nor errors for an unknown or unusable
-> index. It stays rejected, as today, until that is specified.
+> **Open Question:** `hint` errors and `$natural`. What should a hint naming no `Ready` index, or of the
+> wrong type, return? Can a hint force a collection scan, and how is it spelled? Neither the papertrail
+> research nor DocumentDB (O3) settles this.
 
-> **Open Question:** `explain`. Not in the papertrail research. Should it be researched and added, or
-> should plan visibility stay internal (logs, metrics, Rust tests)?
-
-> **Open Question:** `MAX_RANGES`. 1,000 is a guess; `$in` lists from real clients should set it.
+> **Open Question:** `explain` beyond `find` with `queryPlanner`/`executionStats`: other verbosities,
+> `explain` around write commands, and the stage name for an `_id` point read. To be settled by further
+> DocumentDB experiments.
