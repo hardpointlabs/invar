@@ -1,19 +1,23 @@
 //! Collections: named sets of documents in a [`Keyspace`].
 //!
 //! A [`Collection`] is a cheap handle that does no I/O when opened. Every
-//! method takes the host's transaction and none commits: whatever the host
-//! does in that transaction commits or discards with it.
+//! method but [`Collection::create_index`] takes the host's transaction and
+//! none commits: whatever the host does in that transaction commits or
+//! discards with it.
 //!
-//! So far: point reads, inserts, puts, deletes and ordered scans, and the
-//! collection's own lifecycle: [`Collection::create`], [`Collection::exists`]
-//! and [`Collection::drop_all`]. Mutations, indexes and filtered reads come
-//! later (see the RFC's phasing).
+//! So far: point reads, inserts, puts, deletes and ordered scans, the
+//! collection's own lifecycle ([`Collection::create`], [`Collection::exists`]
+//! and [`Collection::drop_all`]), and its indexes, which every write
+//! maintains ([`Collection::create_index`], [`Collection::indexes`]).
+//! Mutations and filtered reads come later (see the RFC's phasing).
 
 use std::ops::Bound;
 
-use kv::kv::{Entry, Error as KvError, Item, KeyValueIterator, Tx};
+use kv::kv::{Entry, Error as KvError, Item, KeyValueIterator, KeyValueStore, Tx};
 
 use crate::error::Error;
+use crate::gate::CatalogWriteGuard;
+use crate::index::{self, CreateIndex, IndexDefinition, IndexId, IndexSpec, IndexState};
 use crate::keyspace::Keyspace;
 use crate::model::{Document, DocumentId};
 use crate::record::{self, StoredBody};
@@ -150,6 +154,7 @@ impl Collection {
         }
         let revision = 1;
         let value = record::encode(revision, &doc)?;
+        index::maintain(self, tx, id, None, Some(&doc)).await?;
         tx.set(
             Entry::new(self.keyspace.record_key(id), value).metadata(self.keyspace.record_meta),
         )?;
@@ -164,11 +169,10 @@ impl Collection {
     /// if there is one. A replaced document's revision is bumped; a new one
     /// starts at revision 1.
     pub async fn put(&self, tx: &dyn Tx, id: &DocumentId, doc: Document) -> Result<Stored, Error> {
-        let revision = match self.get(tx, id).await? {
-            Some(old) => old.revision + 1,
-            None => 1,
-        };
+        let old = self.get(tx, id).await?;
+        let revision = old.as_ref().map_or(1, |old| old.revision + 1);
         let value = record::encode(revision, &doc)?;
+        index::maintain(self, tx, id, old.as_ref().map(|o| &o.doc), Some(&doc)).await?;
         tx.set(
             Entry::new(self.keyspace.record_key(id), value).metadata(self.keyspace.record_meta),
         )?;
@@ -181,11 +185,53 @@ impl Collection {
 
     /// Removes the document with this id. Returns whether there was one.
     pub async fn delete(&self, tx: &dyn Tx, id: &DocumentId) -> Result<bool, Error> {
-        if self.get(tx, id).await?.is_none() {
+        let Some(old) = self.get(tx, id).await? else {
             return Ok(false);
-        }
+        };
+        index::maintain(self, tx, id, Some(&old.doc), None).await?;
         tx.delete(&self.keyspace.record_key(id))?;
         Ok(true)
+    }
+
+    /// The collection's indexes that writes maintain (`Ready`), in id
+    /// order. Indexes left `Building` or `Dropping` by a dead process are not
+    /// listed; the next [`Collection::create_index`] removes them.
+    pub async fn indexes(&self, tx: &dyn Tx) -> Result<Vec<IndexDefinition>, Error> {
+        Ok(index::load(&self.keyspace, tx)
+            .await?
+            .into_iter()
+            .filter(|d| d.state == IndexState::Ready)
+            .collect())
+    }
+
+    /// Creates an index and builds it, creating the collection if need be.
+    /// Unlike the other methods this runs its own transactions on `store`
+    /// (the build is batched), and needs the collection's
+    /// [`crate::gate::CatalogGates`] write guard: see [`crate::gate`].
+    pub async fn create_index(
+        &self,
+        store: &dyn KeyValueStore,
+        gate: &CatalogWriteGuard,
+        spec: IndexSpec,
+    ) -> Result<CreateIndex, Error> {
+        index::create(self, store, gate, spec).await
+    }
+
+    /// Removes an index, its entries and its definition, in `tx`. Returns
+    /// whether there was one. Needs the collection's write guard, held
+    /// until `tx` commits or is discarded, so that no write maintains the
+    /// index meanwhile. A large index makes a large transaction.
+    pub async fn drop_index(
+        &self,
+        tx: &dyn Tx,
+        gate: &CatalogWriteGuard,
+        id: IndexId,
+    ) -> Result<bool, Error> {
+        assert!(
+            gate.covers(&self.keyspace),
+            "drop_index needs the collection's own gate"
+        );
+        index::delete(tx, &self.keyspace, id).await
     }
 
     /// The collection's documents in id byte order, read in `tx`'s snapshot.

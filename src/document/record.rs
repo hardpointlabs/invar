@@ -42,17 +42,41 @@ pub const COLLECTION_FORMAT: i32 = 1;
 
 /// The value of a collection record (`I ++ 00`): a BSON document holding the
 /// collection's `format`, its `options` (none yet) and the `next_index_id` to
-/// hand out (indexes don't exist yet, so 1).
+/// hand out.
 pub fn encode_collection_record() -> Result<Vec<u8>, Error> {
+    encode_collection_record_with(1)
+}
+
+/// A collection record whose next index id is `next_index_id`.
+pub fn encode_collection_record_with(next_index_id: u32) -> Result<Vec<u8>, Error> {
+    let next = i64::from(next_index_id);
     let doc = bson::doc! {
         "format": COLLECTION_FORMAT,
         "options": {},
-        "next_index_id": 1_i32,
+        // An i32 while it fits, as collection records have always had.
+        "next_index_id": match i32::try_from(next) {
+            Ok(n) => bson::Bson::Int32(n),
+            Err(_) => bson::Bson::Int64(next),
+        },
     };
     let mut out = Vec::new();
     doc.to_writer(&mut out)
         .map_err(|e| Error::Codec(e.to_string()))?;
     Ok(out)
+}
+
+/// The next index id a collection record holds.
+pub fn decode_next_index_id(value: &[u8]) -> Result<u32, Error> {
+    let doc = Document::from_reader(value).map_err(|e| corrupt(&e.to_string()))?;
+    if doc.get_i32("format").ok() != Some(COLLECTION_FORMAT) {
+        return Err(corrupt("unknown collection record format"));
+    }
+    let next = match doc.get("next_index_id") {
+        Some(bson::Bson::Int32(n)) => i64::from(*n),
+        Some(bson::Bson::Int64(n)) => *n,
+        _ => return Err(corrupt("collection record has no next_index_id")),
+    };
+    u32::try_from(next).map_err(|_| corrupt("next_index_id out of range"))
 }
 
 /// Decodes a record value. The BSON body must account for every byte after

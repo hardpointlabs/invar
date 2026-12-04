@@ -14,18 +14,28 @@
 //! * the value model ([`Value`], [`Document`], [`DocumentId`]);
 //! * the physical key layout ([`keyspace::Keyspace`]);
 //! * the record codec ([`record`]): format marker, revision and BSON body;
-//! * collections ([`Collection`]): point reads, inserts, deletes and scans.
+//! * collections ([`Collection`]): point reads, inserts, deletes and scans;
+//! * secondary indexes ([`index`]): unique and non-unique ordered indexes,
+//!   maintained by every write and built offline under a [`gate`].
 //!
-//! Still to come, per the RFC's phasing: paths and resolution, mutations,
-//! then indexes, predicates and cursors.
+//! Still to come, per the RFC's phasing: mutations, index reads (a
+//! planner), predicates and cursors.
 
 pub mod collection;
 pub mod error;
+pub mod gate;
+pub mod index;
 pub mod keyspace;
 pub mod model;
+pub mod path;
 pub mod record;
 
 pub use collection::{Collection, Scan, ScanSpec, Stored};
-pub use error::Error;
+pub use error::{Error, IndexError};
+pub use gate::{CatalogGates, CatalogReadGuard, CatalogWriteGuard};
+pub use index::{
+    CreateIndex, Direction, IndexDefinition, IndexField, IndexId, IndexOptions, IndexSpec,
+};
 pub use keyspace::Keyspace;
 pub use model::{Document, DocumentId, Value};
+pub use path::DocumentPath;
