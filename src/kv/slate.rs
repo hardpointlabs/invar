@@ -735,11 +735,12 @@ mod tests {
         store.close().await.expect("close");
     }
 
-    /// Range and prefix iterators opened in a transaction observe its own
-    /// uncommitted sets, overwrites and deletes, merged in key order with the
-    /// snapshot (the guarantee model's iterator row).
+    /// Range and prefix iterators observe the transaction's own uncommitted
+    /// sets, overwrites and deletes made before they were created, merged in
+    /// key order with the snapshot, and none made after (the guarantee
+    /// model's iterator row).
     #[tokio::test]
-    async fn iterators_read_the_transactions_own_writes() {
+    async fn iterators_read_the_transactions_own_writes_as_of_their_creation() {
         let store = in_memory().await;
         for (k, v) in [
             ("p:a", "1"),
@@ -791,6 +792,16 @@ mod tests {
             .await
             .expect("prefix iterator");
         assert_eq!(drain(prefix).await, expected, "prefix");
+
+        // Writes made while an iterator is open aren't seen by it.
+        let open = tx
+            .new_prefix_iterator(b"p:")
+            .await
+            .expect("prefix iterator");
+        tx.set(Entry::new(b"p:c".to_vec(), b"again".to_vec()))
+            .expect("set while open");
+        tx.delete(b"p:d").expect("delete while open");
+        assert_eq!(drain(open).await, expected, "open while writing");
         tx.discard();
         store.close().await.expect("close");
     }
