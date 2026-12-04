@@ -290,9 +290,10 @@ definitions as read in the command's own transaction. Only `Ready` definitions a
 
 ### 1. Normalise
 
-Flatten nested top-level `$and`s into one list of conditions and group the conditions by path. `$or`,
-`$nor` and `Not` contribute no bounds in this version. They remain in the residual (which is always the
-whole filter).
+Flatten nested top-level `$and`s into one list of conditions and group the conditions by path. `$nor` and
+`Not` contribute no bounds. An `$or` in the top-level conjunction contributes no bounds to a single index,
+but may be planned as a union (see "`$or` as a union of index scans"). All of them remain in the residual
+(which is always the whole filter).
 
 ### 2. Bounds per path
 
@@ -518,6 +519,53 @@ bounds per index cursor. It needs no state that a `getMore` does not already hav
 
 Sorted (in-memory) cursors and `_id`-order scan cursors are unchanged: neither depends on an index.
 
+## docdb: `$or` as a union of index scans
+
+An `$or` can be answered by scanning one index per branch and combining the results, where no single index
+narrows the read as well.
+
+**Which `$or`.** Only an `$or` in the top-level conjunction (nested `$and`s flattened), as in
+`{x: 5, $or: [{a: 1}, {b: 2}]}`. An `$or` inside a branch, or under `$nor` or `$not`, contributes no bounds.
+
+**Branches.** Each branch is planned as if it were a filter of its own: its own conditions plus every
+condition of the conjunction outside the `$or`. The bounds are a superset of what the branch matches, so
+together the branches cover every document the whole filter matches. A branch with an `_id` equality on a
+scalar is a point read of that record; otherwise it takes its best index by the usual ranking (with no
+sort). If any branch has no index with a bounded field, the `$or` can't be a union.
+
+**Decision: when a union is chosen.** By the fixed rules, not by cost. A branch ranks by its equality prefix,
+then whether it has a range field; an `_id` point read ranks above every index. The union ranks as its
+weakest branch, and providing a sort counts against it (a union never provides one). The union is used only
+if it ranks strictly above the best single-index plan by (equality prefix, range field, provides sort); a
+tie goes to the single index, which is one scan. If the conjunction has several `$or`s, the one whose union
+ranks highest is considered. Without statistics the planner can't see that the conditions outside the `$or`
+are selective and the branches aren't; that waits for the cost function (see Pathological queries). A
+`hint` always forces one access path, never a union.
+
+**Decision: each document once, with no set of seen ids.** Branches are scanned in order. A document found
+by a later branch is skipped if an earlier branch would have yielded it: for an index branch, if the
+document has a key within that branch's bounds (computed from the document, as `keys_in_bounds` does); for a
+point read, if it is that record. Within one snapshot this returns each matching document exactly once,
+because a branch's scan yields every document with a key in its bounds (see Index scan). It costs one key
+extraction per earlier index branch per document found.
+
+**Order, sort and limit.** Without a sort the order is branch by branch, each in its own index order. A union
+never provides a sort: with one, the matches are sorted in memory. `limit` stops the union like any other
+read.
+
+**Cursors.** A union cursor resumes at a branch and a position within it. Between batches the same rules as
+for one index apply, per branch: a document that moves may be missed or repeated. If any branch's index is
+dropped or becomes multikey, the cursor re-plans. Everything the old plan returned is then skipped: all of
+each finished branch (a document with a key in its bounds, or the record it read) and the current branch up
+to its position.
+
+**`explain`.** As DocumentDB 1.2.0 reports a union (E06): `FETCH` over an `OR` stage whose `inputStages` hold
+one `IXSCAN` per branch, in branch order (`IXSCAN(_id_)` for a point read). With `executionStats`, each
+`IXSCAN` reports its own `nReturned` (before de-duplication) and `totalKeysExamined`, and `OR` reports the
+documents left after de-duplication.
+
+**Writes.** `update`, `delete` and `findAndModify` plan their targets the same way, so they use unions too.
+
 ## Dotted paths through arrays
 
 **Decision: not in this version.** Today, in a path `a.b` where `a` holds an array, the filter treats
@@ -587,7 +635,8 @@ Until then such queries narrow with the index and sort in memory (as in the exam
   batches can be missed or repeated.
 * **A re-planned sorted cursor can fail** with the sort memory cap where the original `find` did not.
 * **Rule-based choice** will sometimes pick a worse index than statistics would.
-* **The planner can't use an index for `$or`, negations or reversed sorts** in the first version.
+* **The planner can't use an index for negations or reversed sorts** in the first version, nor for an `$or`
+  except as a union of index scans chosen by fixed rules.
 
 # Rationale / Alternatives
 
@@ -618,7 +667,8 @@ observations are kept apart.
   (`05-core-command-specifications.md`, `find` command body), on update and delete statements and on
   `findAndModify`, with their wire-version requirements.
 * **Decisions** by the maintainer, recorded in this addendum: order without a sort, for `find` and for
-  writes that change one document; documents that change
+  writes that change one document; `$or` as a union chosen by fixed rules, each document once with no set of
+  seen ids; documents that change
   between `getMore` batches; re-planning after an index drop; dotted paths through arrays deferred;
   `hint` forces the access path; `explain` reports the scan and index; no truncating range cap, with a cost
   function later; `hint`'s errors and `explain`'s shape taken from DocumentDB, openly, except that `update`,
