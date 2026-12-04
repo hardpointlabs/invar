@@ -387,11 +387,15 @@ DocumentDB 1.2.0 in `mongo/papertrail/experiments/DocumentDB/results/2026-12-04-
 * **`$natural` sort.** DocumentDB rejects a `$natural` sort with a non-`$natural` hint (X10). Invar rejects
   every `$natural` sort already (`sort.rs`), and keeps doing so. If it supports one later, it adopts X10's
   error.
-* **Other commands.** `find` gets `hint` first. Until then, and for the write commands until the
-  write-path phase, a `hint` stays rejected as unsupported, as it is today. On DocumentDB, `update` and
-  `delete` don't check their hint at all, and `findAndModify` checks only its type (W01–W04, W09–W11). See
-  Unresolved Questions. Invar has no `count`, `aggregate` or `distinct`; when it does, they take `find`'s
-  errors (W05, W06).
+* **`update` and `delete`.** **Decision:** a statement's `hint` follows `find`'s rules: it forces the
+  access path used to find the statement's targets, and a bad hint fails with `find`'s errors. This
+  departs from DocumentDB on purpose: there, `update` and `delete` accept any hint, including one naming
+  no index or of the wrong type, and apply the statement anyway (W02, W03, W09, W10). Invar fails loudly
+  instead.
+* **Phasing.** `find` gets `hint` first. Until the write-path phase, a `hint` on `update`, `delete` or
+  `findAndModify` stays rejected as unsupported, as it is today. On DocumentDB, `findAndModify` checks
+  only the hint's type (W04, W11); see Unresolved Questions. Invar has no `count`, `aggregate` or
+  `distinct`; when it does, they take `find`'s errors (W05, W06).
 
 ### `explain`
 
@@ -420,9 +424,9 @@ DocumentDB 1.2.0 (cases E.., in the same results):
   `IXSCAN` reports `indexName`, `direction: "Forward"`, and `indexUsage` with `isMultiKey` and `bounds`
   (one human-readable string, not meant to be parsed; its notation is settled in implementation).
 
-  **A departure from DocumentDB 1.2.0:** it never reports `COLLSCAN`. A scan with no usable index, or with
-  a `$natural` hint, shows as `IXSCAN(_id_)` (E02, E11, H08, H09). Invar reports `COLLSCAN`, as
-  DocumentDB 0.104 did (pilot), because it tells the user no index helped. See Unresolved Questions.
+  **Decision, departing from DocumentDB 1.2.0:** it never reports `COLLSCAN`. A scan with no usable index,
+  or with a `$natural` hint, shows as `IXSCAN(_id_)` (E02, E11, H08, H09). Invar reports `COLLSCAN`, as
+  DocumentDB 0.104 did (pilot), because it is clearer: it tells the user no index helped.
 * **`executionStats`:** `nReturned`, `executionTimeMillis`, `totalKeysExamined`, `totalDocsExamined`, and
   `executionStages`, the same tree with `nReturned` per stage and `totalKeysExamined` on `IXSCAN` (E07),
   from `ScanCounters`.
@@ -560,8 +564,8 @@ Until then such queries narrow with the index and sort in memory (as in the exam
      re-planning after a drop.
 
    This is what Axon's reads need.
-2. **Write paths** through the planner, removing `find_matches`' workaround; `hint` on the write
-   commands (see Unresolved Questions). `explain` of them stays an error, as on DocumentDB.
+2. **Write paths** through the planner, removing `find_matches`' workaround; `hint` on `update` and
+   `delete` with `find`'s rules, and on `findAndModify` (see Unresolved Questions). `explain` of them stays an error, as on DocumentDB.
 3. **Later:** `$or` as a union of index scans, reverse scans once `kv` has them, `IndexStats` and a cost
    function over the whole execution (see Pathological queries), complement bounds for negations, dotted
    paths through arrays (as a shared abstraction).
@@ -611,7 +615,8 @@ observations are kept apart.
 * **Decisions** by the maintainer, recorded in this addendum: order without a sort; documents that change
   between `getMore` batches; re-planning after an index drop; dotted paths through arrays deferred;
   `hint` forces the access path; `explain` reports the scan and index; no truncating range cap, with a cost
-  function later; `hint`'s errors and `explain`'s shape taken from DocumentDB, openly.
+  function later; `hint`'s errors and `explain`'s shape taken from DocumentDB, openly, except that `update`
+  and `delete` fail on a bad hint and an unnarrowed record-store scan is reported as `COLLSCAN`.
 * **DocumentDB documentation**, documented: the repository (`microsoft/documentdb`, commit `39b6e84`)
   has no user documentation of `hint` or of `explain`'s output. Its `CHANGELOG.md` lists support for index
   hints on find, aggregate, count and distinct under v0.106-0 (August 29, 2025). The project's
@@ -628,11 +633,6 @@ observations are kept apart.
 
 # Unresolved Questions
 
-> **Open Question:** `hint` on `update`, `delete` and `findAndModify`. DocumentDB accepts any hint on
-> `update` and `delete`, including one naming no index or of the wrong type, and checks only the type on
-> `findAndModify` (code 9 `FailedToParse`). Whether a valid hint changes their access path can't be
-> observed, since they can't be explained. Should Invar mirror that, or apply `find`'s rules (force the
-> hinted index, and the same errors)?
-
-> **Open Question:** a record-store scan that nothing narrows. This addendum reports `COLLSCAN`, as
-> DocumentDB 0.104 did; DocumentDB 1.2.0 reports `IXSCAN(_id_)`. Is the departure wanted?
+> **Open Question:** `hint` on `findAndModify`. `update` and `delete` take `find`'s rules (see `hint`).
+> DocumentDB checks only the type of `findAndModify`'s hint, with its own error (code 9 `FailedToParse`,
+> W11), and accepts one naming no index (W04). Does `findAndModify` take `find`'s rules too?
