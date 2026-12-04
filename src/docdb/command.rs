@@ -4,18 +4,21 @@
 //!
 //! Supported so far: the handshake (`hello`, and its legacy names `isMaster`
 //! and `ismaster`), `ping`, and `find`, `getMore`, `killCursors`, `insert`,
-//! `update`, `delete` and `findAndModify` (see [`crate::crud`]), and `listDatabases`, `listCollections`,
-//! `drop` and `dropDatabase` (see [`crate::admin`]). Anything else is `CommandNotFound`.
+//! `update`, `delete` and `findAndModify` (see [`crate::crud`]), `listDatabases`, `listCollections`,
+//! `drop` and `dropDatabase` (see [`crate::admin`]), and `createIndexes`, `listIndexes` and `dropIndexes` (see
+//! [`crate::indexes`]). Anything else is `CommandNotFound`.
 
 use std::sync::Arc;
 
 use bson::{doc, Bson, Document};
+use document::CatalogGates;
 use kv::kv::KeyValueStore;
 
 use crate::admin;
 use crate::crud;
 use crate::cursor::CursorRegistry;
 use crate::error::{CommandError, ErrorCode};
+use crate::indexes;
 use crate::wire::{DocumentSequence, MAX_BSON_OBJECT_SIZE, MAX_MESSAGE_SIZE, ZSTD};
 
 /// The oldest wire version we advertise. Drivers refuse servers whose
@@ -33,6 +36,10 @@ pub struct Context {
     pub cursors: CursorRegistry,
     /// How many times a write command reruns after losing a write conflict.
     pub conflict_retry_count: usize,
+    /// Keeps index builds and collection drops apart from document writes
+    /// (see [`document::gate`]): every document write holds its
+    /// collection's read side.
+    pub gates: CatalogGates,
 }
 
 impl Context {
@@ -41,6 +48,7 @@ impl Context {
             store,
             cursors: CursorRegistry::default(),
             conflict_retry_count,
+            gates: CatalogGates::new(),
         }
     }
 }
@@ -104,6 +112,9 @@ async fn execute(
         "listCollections" => admin::list_collections(ctx, cmd).await,
         "drop" => admin::drop_collection(ctx, cmd).await,
         "dropDatabase" => admin::drop_database(ctx, cmd).await,
+        "createIndexes" => indexes::create_indexes(ctx, cmd).await,
+        "listIndexes" => indexes::list_indexes(ctx, cmd).await,
+        "dropIndexes" => indexes::drop_indexes(ctx, cmd).await,
         _ => Err(CommandError::new(
             ErrorCode::CommandNotFound,
             format!("no such command: '{name}'"),

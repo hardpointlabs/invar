@@ -406,6 +406,34 @@ mod tests {
             .await
     }
 
+    /// `Tx::get` observes the transaction's own uncommitted sets and deletes
+    /// (the guarantee model's read-your-writes row); the document crate's
+    /// unique indexes rely on it.
+    #[tokio::test]
+    async fn get_reads_the_transactions_own_writes() {
+        let store = temp_store();
+        write(&store, b"gone", b"old").await;
+        let tx = store
+            .begin(true, TxIsolation::Snapshot)
+            .await
+            .expect("begin");
+        tx.set(Entry::new(b"new".to_vec(), b"v".to_vec()))
+            .expect("set");
+        assert_eq!(tx.get(b"new").await.expect("own set").value(), b"v");
+        tx.set(Entry::new(b"new".to_vec(), b"v2".to_vec()))
+            .expect("set");
+        assert_eq!(tx.get(b"new").await.expect("own overwrite").value(), b"v2");
+        tx.delete(b"gone").expect("delete");
+        assert!(matches!(tx.get(b"gone").await, Err(Error::KeyNotFound)));
+        tx.discard();
+        assert!(matches!(
+            read_value(&store, b"new").await,
+            Err(Error::KeyNotFound)
+        ));
+        assert_eq!(read_value(&store, b"gone").await.expect("kept"), b"old");
+        store.close().await.expect("close");
+    }
+
     // --- KeyValueStore tests (Fjall backend) ---
 
     #[tokio::test]

@@ -26,6 +26,16 @@
 //! fail. Failed statements are reported in `writeErrors`. If the commit loses
 //! a write conflict to a concurrent writer, the whole command reruns, up to
 //! the configured retry count.
+//!
+//! A failed statement leaves nothing written. A write to one document that
+//! a unique index refuses writes nothing, but a multi-document update can be
+//! refused at its second document, after writing the first; the transaction
+//! can't undo just that, so the command is rerun from the start with that
+//! statement failed.
+//!
+//! Every write command holds its collection's read gate
+//! ([`Context::gates`]) for its whole run, reruns included, so no index is
+//! built or dropped under it.
 
 use std::collections::{BTreeSet, HashSet, VecDeque};
 
@@ -35,7 +45,7 @@ use kv::kv::{Tx, TxIsolation};
 
 use crate::command::{Command, Context, MAX_WRITE_BATCH_SIZE};
 use crate::cursor::{CursorSource, CursorState};
-use crate::error::{write_error, CommandError, ErrorCode};
+use crate::error::{index_error, write_error, CommandError, ErrorCode};
 use crate::filter::Filter;
 use crate::namespace::{encode_id, id_lookup_is_exact, prepare_insert, Namespace};
 use crate::projection::{project_all, Projection};
@@ -274,6 +284,7 @@ pub async fn insert(ctx: &Context, cmd: Command<'_>) -> Result<Document, Command
         .collect();
 
     let collection = Collection::open(ns.keyspace());
+    let _gate = ctx.gates.read(collection.keyspace()).await;
     let mut attempt = 0;
     loop {
         let tx = ctx.store.begin(true, TxIsolation::Snapshot).await?;
@@ -319,16 +330,10 @@ async fn insert_all(
                     n += 1;
                     continue;
                 }
-                Err(document::Error::AlreadyExists) => write_error(
-                    i,
-                    ErrorCode::DuplicateKey,
-                    format!(
-                        "E11000 duplicate key error collection: {} dup key: {{ _id: {} }}",
-                        ns.full_name(),
-                        doc.get("_id").expect("prepared documents have an _id")
-                    ),
-                ),
-                Err(e) => return Err(e.into()),
+                Err(e) => {
+                    let e = statement_error(ns, doc, e)?;
+                    write_error(i, e.code, e.message)
+                }
             },
         };
         errors.push(failure);
@@ -353,6 +358,7 @@ pub async fn delete(ctx: &Context, cmd: Command<'_>) -> Result<Document, Command
         .collect();
 
     let collection = Collection::open(ns.keyspace());
+    let _gate = ctx.gates.read(collection.keyspace()).await;
     let mut attempt = 0;
     loop {
         let tx = ctx.store.begin(true, TxIsolation::Snapshot).await?;
@@ -515,18 +521,26 @@ pub async fn update(ctx: &Context, cmd: Command<'_>) -> Result<Document, Command
     if is_set(body.get("let")) {
         return Err(bad_value("update option 'let' is not supported"));
     }
-    let statements: Vec<Result<UpdateStatement, Document>> = statements(cmd, "updates")?
+    let mut statements: Vec<Result<UpdateStatement, Document>> = statements(cmd, "updates")?
         .iter()
         .enumerate()
         .map(|(i, s)| parse_update(s).map_err(|e| write_error(i, e.code, e.message)))
         .collect();
 
     let collection = Collection::open(ns.keyspace());
+    let _gate = ctx.gates.read(collection.keyspace()).await;
     let mut attempt = 0;
     loop {
         let tx = ctx.store.begin(true, TxIsolation::Snapshot).await?;
         let outcome = match update_all(&*tx, &collection, &ns, &statements, ordered).await {
-            Ok(outcome) => outcome,
+            Ok(Ok(outcome)) => outcome,
+            Ok(Err(Partial { index, error })) => {
+                // Statement `index` failed part-way: rerun without it. Each
+                // rerun fails one more statement, so this ends.
+                tx.discard();
+                statements[index] = Err(error);
+                continue;
+            }
             Err(e) => {
                 tx.discard();
                 return Err(e);
@@ -566,13 +580,20 @@ struct UpdateOutcome {
     errors: Vec<Document>,
 }
 
+/// An update statement that failed after writing part of its change: the
+/// command must rerun with it failed with `error`.
+struct Partial {
+    index: usize,
+    error: Document,
+}
+
 async fn update_all(
     tx: &dyn Tx,
     collection: &Collection,
     ns: &Namespace,
     statements: &[Result<UpdateStatement, Document>],
     ordered: bool,
-) -> Result<UpdateOutcome, CommandError> {
+) -> Result<Result<UpdateOutcome, Partial>, CommandError> {
     let mut outcome = UpdateOutcome::default();
     // Documents written by earlier statements.
     let mut touched = BTreeSet::new();
@@ -590,7 +611,13 @@ async fn update_all(
                     outcome.upserted.push(doc! { "index": i as i32, "_id": id });
                     continue;
                 }
-                Err(e) => write_error(i, e.code, e.message),
+                Err(StatementError { error, partial }) => {
+                    let error = write_error(i, error.code, error.message);
+                    if partial {
+                        return Ok(Err(Partial { index: i, error }));
+                    }
+                    error
+                }
             },
         };
         outcome.errors.push(failure);
@@ -598,7 +625,23 @@ async fn update_all(
             break;
         }
     }
-    Ok(outcome)
+    Ok(Ok(outcome))
+}
+
+/// An update statement's write error. `partial` if the statement had
+/// already written part of its change.
+struct StatementError {
+    error: CommandError,
+    partial: bool,
+}
+
+impl From<CommandError> for StatementError {
+    fn from(error: CommandError) -> Self {
+        Self {
+            error,
+            partial: false,
+        }
+    }
 }
 
 enum UpdateResult {
@@ -611,14 +654,15 @@ enum UpdateResult {
 }
 
 /// Runs one update statement. The outer error fails the command; the inner
-/// one is the statement's write error, and leaves nothing written.
+/// one is the statement's write error, which leaves nothing written unless
+/// it says it is `partial`.
 async fn update_one(
     tx: &dyn Tx,
     collection: &Collection,
     ns: &Namespace,
     s: &UpdateStatement,
     touched: &mut BTreeSet<DocumentId>,
-) -> Result<Result<UpdateResult, CommandError>, CommandError> {
+) -> Result<Result<UpdateResult, StatementError>, CommandError> {
     let matches = find_matches(tx, collection, &s.filter, !s.multi, touched).await?;
     if matches.is_empty() {
         if !s.upsert {
@@ -635,7 +679,7 @@ async fn update_one(
                         doc.get("_id").cloned().unwrap_or(Bson::Null),
                     ))
                 }
-                Err(e) => Err(e),
+                Err(e) => Err(e.into()),
             },
         );
     }
@@ -644,15 +688,20 @@ async fn update_one(
     for (id, old) in &matches {
         let new = match apply_update(&s.update, old) {
             Ok(new) => new,
-            Err(e) => return Ok(Err(e)),
+            Err(e) => return Ok(Err(e.into())),
         };
         if let Some(new) = new {
             writes.push((id, new));
         }
     }
     let modified = writes.len();
-    for (id, new) in writes {
-        collection.put(tx, id, new).await?;
+    for (written, (id, new)) in writes.into_iter().enumerate() {
+        if let Err(e) = collection.put(tx, id, new.clone()).await {
+            return Ok(Err(StatementError {
+                error: statement_error(ns, &new, e)?,
+                partial: written > 0,
+            }));
+        }
         touched.insert(id.clone());
     }
     Ok(Ok(UpdateResult::Updated {
@@ -705,15 +754,29 @@ async fn upsert(
     collection.create(tx).await?;
     match collection.insert(tx, &id, doc.clone()).await {
         Ok(_) => Ok(Ok((id, doc))),
-        Err(document::Error::AlreadyExists) => Ok(Err(CommandError::new(
+        Err(e) => Ok(Err(statement_error(ns, &doc, e)?)),
+    }
+}
+
+/// Sorts a failed write of `doc`: a taken `_id`, or a document an index
+/// refuses, is the statement's error (`Ok`); anything else fails the
+/// command (`Err`).
+pub(crate) fn statement_error(
+    ns: &Namespace,
+    doc: &Document,
+    e: document::Error,
+) -> Result<CommandError, CommandError> {
+    match e {
+        document::Error::AlreadyExists => Ok(CommandError::new(
             ErrorCode::DuplicateKey,
             format!(
                 "E11000 duplicate key error collection: {} dup key: {{ _id: {} }}",
                 ns.full_name(),
-                doc.get("_id").expect("prepared documents have an _id")
+                doc.get("_id").unwrap_or(&Bson::Null)
             ),
-        ))),
-        Err(e) => Err(e.into()),
+        )),
+        document::Error::Index(e) => Ok(index_error(Some(&ns.full_name()), &e)),
+        e => Err(e.into()),
     }
 }
 
@@ -814,6 +877,7 @@ pub async fn find_and_modify(ctx: &Context, cmd: Command<'_>) -> Result<Document
     };
 
     let collection = Collection::open(ns.keyspace());
+    let _gate = ctx.gates.read(collection.keyspace()).await;
     let mut attempt = 0;
     loop {
         let tx = ctx.store.begin(true, TxIsolation::Snapshot).await?;
@@ -900,7 +964,9 @@ async fn modify_one(
         Some((id, old)) => {
             let new = match apply_update(update, &old)? {
                 Some(new) => {
-                    collection.put(tx, &id, new.clone()).await?;
+                    if let Err(e) = collection.put(tx, &id, new.clone()).await {
+                        return Err(statement_error(ns, &new, e)?);
+                    }
                     new
                 }
                 None => old.clone(),
