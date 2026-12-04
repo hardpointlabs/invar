@@ -14,6 +14,7 @@
 //! |------------------------------|--------------------------------------------------|
 //! | Tx (get/set/delete/commit)   | Snapshot isolation, write-write conflict detection (`Error::Conflict`) |
 //! | Tx::new_iterator             | Same snapshot as the enclosing Tx; lexicographic key order |
+//! | Tx::get                      | Observes the Tx's own uncommitted sets and deletes (read-your-writes) |
 //! | KeyValueStore::merge         | Not yet implemented. |
 //!
 //! All get/set/delete calls made through a Tx observe a consistent snapshot
