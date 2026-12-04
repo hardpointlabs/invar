@@ -13,8 +13,9 @@
 //! | Entry point                 | Guarantee                                        |
 //! |------------------------------|--------------------------------------------------|
 //! | Tx (get/set/delete/commit)   | Snapshot isolation, write-write conflict detection (`Error::Conflict`) |
-//! | Tx::new_iterator             | Same snapshot as the enclosing Tx; lexicographic key order |
+//! | Tx::new_range_iterator, Tx::new_prefix_iterator | Same snapshot as the enclosing Tx; lexicographic key order |
 //! | Tx::get                      | Observes the Tx's own uncommitted sets and deletes (read-your-writes) |
+//! | Tx::new_range_iterator, Tx::new_prefix_iterator | Fixed when created: observe the Tx's own sets and deletes made before then (read-your-writes), merged in key order, and none made after |
 //! | KeyValueStore::merge         | Not yet implemented. |
 //!
 //! All get/set/delete calls made through a Tx observe a consistent snapshot
@@ -22,6 +23,15 @@
 //! single indivisible unit on a successful commit, or not at all on error.
 //! Two concurrent mutating transactions whose write sets intersect cannot
 //! both commit, the loser's commit returns `Error::Conflict`.
+//!
+//! An iterator is a view of the Tx as it was when the iterator was created:
+//! the snapshot plus the Tx's own writes up to that point. A Tx may write
+//! into a range it is iterating; the open iterator doesn't see those writes
+//! (so a scan that updates what it finds can't meet its own updates), and an
+//! iterator created afterwards does. Both backends work this way by design:
+//! SlateDB takes the transaction's in-range writes when the iterator is
+//! created, and Fjall reads the transaction's own writes only up to the
+//! sequence number current at creation.
 //!
 //! What a successful commit promises depends on the store's [`AckLevel`]
 //! (RFC 0004). At [`AckLevel::Buffered`], the default, commit returning `Ok`
@@ -279,13 +289,17 @@ pub trait Tx: Send + Sync + 'static {
     /// An unbounded start key means starting from the beginning of the keyspace
     /// An unbounded end key means this iterator will run through the whole keyspace (assuming
     /// caller keeps iterating).
+    ///
+    /// The iterator sees the Tx's own writes made before this call and none
+    /// made after (see the module's guarantee model).
     async fn new_range_iterator(
         &self,
         start: std::ops::Bound<&[u8]>,
         end: std::ops::Bound<&[u8]>,
     ) -> Result<Box<dyn KeyValueIterator>, Error>;
 
-    /// Create a KeyValueIterator with an arbitrary start key prefix
+    /// Create a KeyValueIterator with an arbitrary start key prefix. Sees the
+    /// Tx's own writes as [`Tx::new_range_iterator`] does.
     async fn new_prefix_iterator(&self, prefix: &[u8]) -> Result<Box<dyn KeyValueIterator>, Error>;
 
     async fn commit(self: Box<Self>) -> Result<Option<WriteHandle>, Error>;

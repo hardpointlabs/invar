@@ -32,6 +32,8 @@ pub mod namespace;
 pub mod oid;
 pub mod projection;
 pub mod sort;
+#[cfg(test)]
+mod test_values;
 pub mod update;
 pub mod wire;
 
