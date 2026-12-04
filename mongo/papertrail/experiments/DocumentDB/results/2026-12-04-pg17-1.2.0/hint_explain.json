@@ -1,0 +1,2762 @@
+[
+  {
+    "id": "H01",
+    "about": "no hint",
+    "command": {
+      "explain": {
+        "find": "c",
+        "filter": {
+          "a": 5,
+          "b": 3
+        }
+      },
+      "verbosity": "queryPlanner"
+    },
+    "reply": {
+      "explainVersion": 2,
+      "currentDateTime": "2026-12-04T19:34:36.006Z",
+      "command": "db.runCommand({explain: { 'find': 'c', 'filter': { 'a': 5, 'b': 3 } }})",
+      "queryPlanner": {
+        "namespace": "hint_explain.c",
+        "winningPlan": {
+          "stage": "FETCH",
+          "ns": "hint_explain.c",
+          "startupCost": 0,
+          "totalCost": 4.01,
+          "estimatedTotalKeysExamined": 6,
+          "inputStage": {
+            "stage": "IXSCAN",
+            "ns": "hint_explain.c",
+            "indexName": "a_1_b_-1",
+            "direction": "Forward",
+            "indexUsage": {
+              "indexKeyString": "{\"a\": 1,\"b\": -1}",
+              "isMultiKey": false,
+              "bounds": [
+                "[\"a\": [5, 5], \"b\": DESC[3, 3]]"
+              ]
+            },
+            "startupCost": 0,
+            "totalCost": 4.01,
+            "indexFilterSet": [
+              {
+                "a": {
+                  "$eq": 5
+                }
+              },
+              {
+                "b": {
+                  "$eq": 3
+                }
+              }
+            ],
+            "estimatedTotalKeysExamined": 6
+          }
+        },
+        "indexCosts": [
+          {
+            "namespace": "hint_explain.c",
+            "costs": [
+              {
+                "indexName": "_id_",
+                "indexKeyString": "{\"_id\": 1}",
+                "startupCost": 0.282,
+                "totalCost": 4.47,
+                "selectivity": 0.005,
+                "estimatedPercentIndexPagesLoaded": 3.7,
+                "estimatedTotalIndexEntries": 5000,
+                "boundarySelectivity": 0.005
+              }
+            ]
+          }
+        ]
+      },
+      "ok": 1
+    }
+  },
+  {
+    "id": "H02",
+    "about": "hint by name, single-field index",
+    "command": {
+      "explain": {
+        "find": "c",
+        "filter": {
+          "a": 5,
+          "b": 3
+        },
+        "hint": "a_1"
+      },
+      "verbosity": "queryPlanner"
+    },
+    "reply": {
+      "explainVersion": 2,
+      "currentDateTime": "2026-12-04T19:34:36.016Z",
+      "command": "db.runCommand({explain: { 'find': 'c', 'filter': { 'a': 5, 'b': 3 }, 'hint': 'a_1' }})",
+      "queryPlanner": {
+        "namespace": "hint_explain.c",
+        "winningPlan": {
+          "stage": "FETCH",
+          "ns": "hint_explain.c",
+          "startupCost": 0,
+          "totalCost": 66.51,
+          "runtimeFilterSet": [
+            {
+              "b": {
+                "$eq": 3
+              }
+            }
+          ],
+          "estimatedTotalKeysExamined": 2,
+          "inputStage": {
+            "stage": "IXSCAN",
+            "indexName": "a_1",
+            "isBitmap": true,
+            "indexUsage": {
+              "indexKeyString": "{\"a\": 1}",
+              "isMultiKey": false,
+              "bounds": [
+                "[\"a\": [5, 5]]"
+              ]
+            },
+            "startupCost": 0,
+            "totalCost": 0,
+            "indexFilterSet": [
+              {
+                "a": {
+                  "$eq": 5
+                }
+              }
+            ],
+            "estimatedTotalKeysExamined": 50
+          }
+        },
+        "indexCosts": [
+          {
+            "namespace": "hint_explain.c",
+            "costs": [
+              {
+                "indexName": "_id_",
+                "indexKeyString": "{\"_id\": 1}",
+                "startupCost": 0.282,
+                "totalCost": 4.47,
+                "selectivity": 0.005,
+                "estimatedPercentIndexPagesLoaded": 3.7,
+                "estimatedTotalIndexEntries": 5000,
+                "boundarySelectivity": 0.005
+              }
+            ]
+          }
+        ]
+      },
+      "ok": 1
+    }
+  },
+  {
+    "id": "H03",
+    "about": "hint by key, single-field index",
+    "command": {
+      "explain": {
+        "find": "c",
+        "filter": {
+          "a": 5,
+          "b": 3
+        },
+        "hint": {
+          "a": 1
+        }
+      },
+      "verbosity": "queryPlanner"
+    },
+    "reply": {
+      "explainVersion": 2,
+      "currentDateTime": "2026-12-04T19:34:36.026Z",
+      "command": "db.runCommand({explain: { 'find': 'c', 'filter': { 'a': 5, 'b': 3 }, 'hint': { 'a': 1 } }})",
+      "queryPlanner": {
+        "namespace": "hint_explain.c",
+        "winningPlan": {
+          "stage": "FETCH",
+          "ns": "hint_explain.c",
+          "startupCost": 0,
+          "totalCost": 66.51,
+          "runtimeFilterSet": [
+            {
+              "b": {
+                "$eq": 3
+              }
+            }
+          ],
+          "estimatedTotalKeysExamined": 2,
+          "inputStage": {
+            "stage": "IXSCAN",
+            "indexName": "a_1",
+            "isBitmap": true,
+            "indexUsage": {
+              "indexKeyString": "{\"a\": 1}",
+              "isMultiKey": false,
+              "bounds": [
+                "[\"a\": [5, 5]]"
+              ]
+            },
+            "startupCost": 0,
+            "totalCost": 0,
+            "indexFilterSet": [
+              {
+                "a": {
+                  "$eq": 5
+                }
+              }
+            ],
+            "estimatedTotalKeysExamined": 50
+          }
+        },
+        "indexCosts": [
+          {
+            "namespace": "hint_explain.c",
+            "costs": [
+              {
+                "indexName": "_id_",
+                "indexKeyString": "{\"_id\": 1}",
+                "startupCost": 0.282,
+                "totalCost": 4.47,
+                "selectivity": 0.005,
+                "estimatedPercentIndexPagesLoaded": 3.7,
+                "estimatedTotalIndexEntries": 5000,
+                "boundarySelectivity": 0.005
+              }
+            ]
+          }
+        ]
+      },
+      "ok": 1
+    }
+  },
+  {
+    "id": "H04",
+    "about": "hint by name, compound index",
+    "command": {
+      "explain": {
+        "find": "c",
+        "filter": {
+          "a": 5,
+          "b": 3
+        },
+        "hint": "a_1_b_-1"
+      },
+      "verbosity": "queryPlanner"
+    },
+    "reply": {
+      "explainVersion": 2,
+      "currentDateTime": "2026-12-04T19:34:36.035Z",
+      "command": "db.runCommand({explain: { 'find': 'c', 'filter': { 'a': 5, 'b': 3 }, 'hint': 'a_1_b_-1' }})",
+      "queryPlanner": {
+        "namespace": "hint_explain.c",
+        "winningPlan": {
+          "stage": "FETCH",
+          "ns": "hint_explain.c",
+          "startupCost": 0,
+          "totalCost": 0,
+          "estimatedTotalKeysExamined": 2,
+          "inputStage": {
+            "stage": "IXSCAN",
+            "ns": "hint_explain.c",
+            "indexName": "a_1_b_-1",
+            "direction": "Forward",
+            "indexUsage": {
+              "indexKeyString": "{\"a\": 1,\"b\": -1}",
+              "isMultiKey": false,
+              "bounds": [
+                "[\"a\": [5, 5], \"b\": DESC[3, 3]]"
+              ]
+            },
+            "startupCost": 0,
+            "totalCost": 0,
+            "indexFilterSet": [
+              {
+                "a": {
+                  "$eq": 5
+                }
+              },
+              {
+                "b": {
+                  "$eq": 3
+                }
+              }
+            ],
+            "estimatedTotalKeysExamined": 2
+          }
+        },
+        "indexCosts": [
+          {
+            "namespace": "hint_explain.c",
+            "costs": [
+              {
+                "indexName": "_id_",
+                "indexKeyString": "{\"_id\": 1}",
+                "startupCost": 0.282,
+                "totalCost": 4.47,
+                "selectivity": 0.005,
+                "estimatedPercentIndexPagesLoaded": 3.7,
+                "estimatedTotalIndexEntries": 5000,
+                "boundarySelectivity": 0.005
+              }
+            ]
+          }
+        ]
+      },
+      "ok": 1
+    }
+  },
+  {
+    "id": "H05",
+    "about": "hint an index the filter doesn't constrain",
+    "command": {
+      "explain": {
+        "find": "c",
+        "filter": {
+          "b": 3
+        },
+        "hint": "a_1"
+      },
+      "verbosity": "queryPlanner"
+    },
+    "reply": {
+      "explainVersion": 2,
+      "currentDateTime": "2026-12-04T19:34:36.044Z",
+      "command": "db.runCommand({explain: { 'find': 'c', 'filter': { 'b': 3 }, 'hint': 'a_1' }})",
+      "queryPlanner": {
+        "namespace": "hint_explain.c",
+        "winningPlan": {
+          "stage": "FETCH",
+          "ns": "hint_explain.c",
+          "startupCost": 0,
+          "totalCost": 0,
+          "runtimeFilterSet": [
+            {
+              "b": {
+                "$eq": 3
+              }
+            }
+          ],
+          "estimatedTotalKeysExamined": 4,
+          "inputStage": {
+            "stage": "IXSCAN",
+            "ns": "hint_explain.c",
+            "indexName": "a_1",
+            "direction": "Forward",
+            "indexUsage": {
+              "indexKeyString": "{\"a\": 1}",
+              "isMultiKey": false,
+              "bounds": [
+                "[\"a\": (MinKey, MaxKey)]"
+              ]
+            },
+            "startupCost": 0,
+            "totalCost": 0,
+            "runtimeFilterSet": [
+              {
+                "b": {
+                  "$eq": 3
+                }
+              }
+            ],
+            "indexFilterSet": [
+              {
+                "a": {
+                  "$range": {
+                    "fullScan": true
+                  }
+                }
+              }
+            ],
+            "estimatedTotalKeysExamined": 4
+          }
+        },
+        "indexCosts": [
+          {
+            "namespace": "hint_explain.c",
+            "costs": [
+              {
+                "indexName": "_id_",
+                "indexKeyString": "{\"_id\": 1}",
+                "startupCost": 0.282,
+                "totalCost": 4.47,
+                "selectivity": 0.005,
+                "estimatedPercentIndexPagesLoaded": 3.7,
+                "estimatedTotalIndexEntries": 5000,
+                "boundarySelectivity": 0.005
+              }
+            ]
+          }
+        ]
+      },
+      "ok": 1
+    }
+  },
+  {
+    "id": "H06",
+    "about": "hint the _id index by name",
+    "command": {
+      "explain": {
+        "find": "c",
+        "filter": {
+          "a": 5,
+          "b": 3
+        },
+        "hint": "_id_"
+      },
+      "verbosity": "queryPlanner"
+    },
+    "reply": {
+      "explainVersion": 2,
+      "currentDateTime": "2026-12-04T19:34:36.047Z",
+      "command": "db.runCommand({explain: { 'find': 'c', 'filter': { 'a': 5, 'b': 3 }, 'hint': '_id_' }})",
+      "queryPlanner": {
+        "namespace": "hint_explain.c",
+        "winningPlan": {
+          "stage": "FETCH",
+          "ns": "hint_explain.c",
+          "startupCost": 4.47,
+          "totalCost": 55.15,
+          "runtimeFilterSet": [
+            {
+              "a": {
+                "$eq": 5
+              }
+            },
+            {
+              "b": {
+                "$eq": 3
+              }
+            }
+          ],
+          "estimatedTotalKeysExamined": 2,
+          "inputStage": {
+            "stage": "IXSCAN",
+            "indexName": "_id_",
+            "isBitmap": true,
+            "indexUsage": {},
+            "startupCost": 0,
+            "totalCost": 0,
+            "estimatedTotalKeysExamined": 25
+          }
+        },
+        "indexCosts": [
+          {
+            "namespace": "hint_explain.c",
+            "costs": [
+              {
+                "indexName": "_id_",
+                "indexKeyString": "{\"_id\": 1}",
+                "startupCost": 0.282,
+                "totalCost": 4.47,
+                "selectivity": 0.005,
+                "estimatedPercentIndexPagesLoaded": 3.7,
+                "estimatedTotalIndexEntries": 5000,
+                "boundarySelectivity": 0.005
+              }
+            ]
+          }
+        ]
+      },
+      "ok": 1
+    }
+  },
+  {
+    "id": "H07",
+    "about": "hint the _id index by key",
+    "command": {
+      "explain": {
+        "find": "c",
+        "filter": {
+          "a": 5,
+          "b": 3
+        },
+        "hint": {
+          "_id": 1
+        }
+      },
+      "verbosity": "queryPlanner"
+    },
+    "reply": {
+      "explainVersion": 2,
+      "currentDateTime": "2026-12-04T19:34:36.049Z",
+      "command": "db.runCommand({explain: { 'find': 'c', 'filter': { 'a': 5, 'b': 3 }, 'hint': { '_id': 1 } }})",
+      "queryPlanner": {
+        "namespace": "hint_explain.c",
+        "winningPlan": {
+          "stage": "FETCH",
+          "ns": "hint_explain.c",
+          "startupCost": 4.47,
+          "totalCost": 55.15,
+          "runtimeFilterSet": [
+            {
+              "a": {
+                "$eq": 5
+              }
+            },
+            {
+              "b": {
+                "$eq": 3
+              }
+            }
+          ],
+          "estimatedTotalKeysExamined": 2,
+          "inputStage": {
+            "stage": "IXSCAN",
+            "indexName": "_id_",
+            "isBitmap": true,
+            "indexUsage": {},
+            "startupCost": 0,
+            "totalCost": 0,
+            "estimatedTotalKeysExamined": 25
+          }
+        },
+        "indexCosts": [
+          {
+            "namespace": "hint_explain.c",
+            "costs": [
+              {
+                "indexName": "_id_",
+                "indexKeyString": "{\"_id\": 1}",
+                "startupCost": 0.282,
+                "totalCost": 4.47,
+                "selectivity": 0.005,
+                "estimatedPercentIndexPagesLoaded": 3.7,
+                "estimatedTotalIndexEntries": 5000,
+                "boundarySelectivity": 0.005
+              }
+            ]
+          }
+        ]
+      },
+      "ok": 1
+    }
+  },
+  {
+    "id": "H08",
+    "about": "hint $natural: 1",
+    "command": {
+      "explain": {
+        "find": "c",
+        "filter": {
+          "a": 5,
+          "b": 3
+        },
+        "hint": {
+          "$natural": 1
+        }
+      },
+      "verbosity": "queryPlanner"
+    },
+    "reply": {
+      "explainVersion": 2,
+      "currentDateTime": "2026-12-04T19:34:36.050Z",
+      "command": "db.runCommand({explain: { 'find': 'c', 'filter': { 'a': 5, 'b': 3 }, 'hint': { '$natural': 1 } }})",
+      "queryPlanner": {
+        "namespace": "hint_explain.c",
+        "winningPlan": {
+          "stage": "FETCH",
+          "ns": "hint_explain.c",
+          "startupCost": 4.47,
+          "totalCost": 55.15,
+          "runtimeFilterSet": [
+            {
+              "a": {
+                "$eq": 5
+              }
+            },
+            {
+              "b": {
+                "$eq": 3
+              }
+            }
+          ],
+          "estimatedTotalKeysExamined": 2,
+          "inputStage": {
+            "stage": "IXSCAN",
+            "indexName": "_id_",
+            "isBitmap": true,
+            "indexUsage": {},
+            "startupCost": 0,
+            "totalCost": 0,
+            "estimatedTotalKeysExamined": 25
+          }
+        },
+        "indexCosts": [
+          {
+            "namespace": "hint_explain.c",
+            "costs": [
+              {
+                "indexName": "_id_",
+                "indexKeyString": "{\"_id\": 1}",
+                "startupCost": 0.282,
+                "totalCost": 4.47,
+                "selectivity": 0.005,
+                "estimatedPercentIndexPagesLoaded": 3.7,
+                "estimatedTotalIndexEntries": 5000,
+                "boundarySelectivity": 0.005
+              }
+            ]
+          }
+        ]
+      },
+      "ok": 1
+    }
+  },
+  {
+    "id": "H09",
+    "about": "hint $natural: -1",
+    "command": {
+      "explain": {
+        "find": "c",
+        "filter": {
+          "a": 5,
+          "b": 3
+        },
+        "hint": {
+          "$natural": -1
+        }
+      },
+      "verbosity": "queryPlanner"
+    },
+    "reply": {
+      "explainVersion": 2,
+      "currentDateTime": "2026-12-04T19:34:36.052Z",
+      "command": "db.runCommand({explain: { 'find': 'c', 'filter': { 'a': 5, 'b': 3 }, 'hint': { '$natural': -1 } }})",
+      "queryPlanner": {
+        "namespace": "hint_explain.c",
+        "winningPlan": {
+          "stage": "FETCH",
+          "ns": "hint_explain.c",
+          "startupCost": 4.47,
+          "totalCost": 55.15,
+          "runtimeFilterSet": [
+            {
+              "a": {
+                "$eq": 5
+              }
+            },
+            {
+              "b": {
+                "$eq": 3
+              }
+            }
+          ],
+          "estimatedTotalKeysExamined": 2,
+          "inputStage": {
+            "stage": "IXSCAN",
+            "indexName": "_id_",
+            "isBitmap": true,
+            "indexUsage": {},
+            "startupCost": 0,
+            "totalCost": 0,
+            "estimatedTotalKeysExamined": 25
+          }
+        },
+        "indexCosts": [
+          {
+            "namespace": "hint_explain.c",
+            "costs": [
+              {
+                "indexName": "_id_",
+                "indexKeyString": "{\"_id\": 1}",
+                "startupCost": 0.282,
+                "totalCost": 4.47,
+                "selectivity": 0.005,
+                "estimatedPercentIndexPagesLoaded": 3.7,
+                "estimatedTotalIndexEntries": 5000,
+                "boundarySelectivity": 0.005
+              }
+            ]
+          }
+        ]
+      },
+      "ok": 1
+    }
+  },
+  {
+    "id": "H10",
+    "about": "hint with a sort the hinted index provides",
+    "command": {
+      "explain": {
+        "find": "c",
+        "filter": {
+          "a": {
+            "$gte": 90
+          }
+        },
+        "sort": {
+          "a": 1
+        },
+        "limit": 3,
+        "hint": "a_1"
+      },
+      "verbosity": "queryPlanner"
+    },
+    "reply": {
+      "explainVersion": 2,
+      "currentDateTime": "2026-12-04T19:34:36.059Z",
+      "command": "db.runCommand({explain: { 'find': 'c', 'filter': { 'a': { '$gte': 90 } }, 'sort': { 'a': 1 }, 'limit': 3, 'hint': 'a_1' }})",
+      "queryPlanner": {
+        "namespace": "hint_explain.c",
+        "winningPlan": {
+          "stage": "LIMIT",
+          "startupCost": 0,
+          "totalCost": 0.01,
+          "estimatedTotalKeysExamined": 3,
+          "inputStage": {
+            "stage": "FETCH",
+            "ns": "hint_explain.c",
+            "startupCost": 0,
+            "totalCost": 0,
+            "estimatedTotalKeysExamined": 4,
+            "inputStage": {
+              "stage": "IXSCAN",
+              "ns": "hint_explain.c",
+              "indexName": "a_1",
+              "direction": "Forward",
+              "indexUsage": {
+                "indexKeyString": "{\"a\": 1}",
+                "isMultiKey": false,
+                "bounds": [
+                  "[\"a\": [90, Infinity]]"
+                ]
+              },
+              "startupCost": 0,
+              "totalCost": 0,
+              "hasOrderBy": true,
+              "indexFilterSet": [
+                {
+                  "a": {
+                    "$gte": 90
+                  }
+                }
+              ],
+              "estimatedTotalKeysExamined": 4
+            }
+          }
+        },
+        "indexCosts": [
+          {
+            "namespace": "hint_explain.c",
+            "costs": [
+              {
+                "indexName": "_id_",
+                "indexKeyString": "{\"_id\": 1}",
+                "startupCost": 0.282,
+                "totalCost": 4.47,
+                "selectivity": 0.005,
+                "estimatedPercentIndexPagesLoaded": 3.7,
+                "estimatedTotalIndexEntries": 5000,
+                "boundarySelectivity": 0.005
+              }
+            ]
+          }
+        ]
+      },
+      "ok": 1
+    }
+  },
+  {
+    "id": "H11",
+    "about": "hint with a sort the hinted index doesn't provide",
+    "command": {
+      "explain": {
+        "find": "c",
+        "filter": {
+          "a": {
+            "$gte": 90
+          }
+        },
+        "sort": {
+          "b": 1
+        },
+        "limit": 3,
+        "hint": "a_1"
+      },
+      "verbosity": "queryPlanner"
+    },
+    "reply": {
+      "explainVersion": 2,
+      "currentDateTime": "2026-12-04T19:34:36.068Z",
+      "command": "db.runCommand({explain: { 'find': 'c', 'filter': { 'a': { '$gte': 90 } }, 'sort': { 'b': 1 }, 'limit': 3, 'hint': 'a_1' }})",
+      "queryPlanner": {
+        "namespace": "hint_explain.c",
+        "winningPlan": {
+          "stage": "LIMIT",
+          "startupCost": 0.05,
+          "totalCost": 0.06,
+          "estimatedTotalKeysExamined": 3,
+          "inputStage": {
+            "stage": "SORT",
+            "startupCost": 0.05,
+            "totalCost": 0.06,
+            "sortKeysCount": 1,
+            "sortKey": [
+              {
+                "b": 1
+              }
+            ],
+            "estimatedTotalKeysExamined": 4,
+            "inputStage": {
+              "stage": "FETCH",
+              "ns": "hint_explain.c",
+              "startupCost": 0,
+              "totalCost": 0,
+              "estimatedTotalKeysExamined": 4,
+              "inputStage": {
+                "stage": "IXSCAN",
+                "ns": "hint_explain.c",
+                "indexName": "a_1",
+                "direction": "Forward",
+                "indexUsage": {
+                  "indexKeyString": "{\"a\": 1}",
+                  "isMultiKey": false,
+                  "bounds": [
+                    "[\"a\": [90, Infinity]]"
+                  ]
+                },
+                "startupCost": 0,
+                "totalCost": 0,
+                "indexFilterSet": [
+                  {
+                    "a": {
+                      "$gte": 90
+                    }
+                  }
+                ],
+                "estimatedTotalKeysExamined": 4
+              }
+            }
+          }
+        },
+        "indexCosts": [
+          {
+            "namespace": "hint_explain.c",
+            "costs": [
+              {
+                "indexName": "_id_",
+                "indexKeyString": "{\"_id\": 1}",
+                "startupCost": 0.282,
+                "totalCost": 4.47,
+                "selectivity": 0.005,
+                "estimatedPercentIndexPagesLoaded": 3.7,
+                "estimatedTotalIndexEntries": 5000,
+                "boundarySelectivity": 0.005
+              }
+            ]
+          }
+        ]
+      },
+      "ok": 1
+    }
+  },
+  {
+    "id": "R01",
+    "about": "results, no hint",
+    "command": {
+      "find": "c",
+      "filter": {
+        "a": 5,
+        "b": 3
+      },
+      "sort": {
+        "_id": 1
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": 0,
+        "ns": "hint_explain.c",
+        "firstBatch": [
+          {
+            "_id": 605,
+            "a": 5,
+            "b": 3,
+            "tags": [
+              2,
+              0
+            ]
+          },
+          {
+            "_id": 1305,
+            "a": 5,
+            "b": 3,
+            "tags": [
+              0,
+              0
+            ]
+          },
+          {
+            "_id": 2005,
+            "a": 5,
+            "b": 3,
+            "tags": [
+              1,
+              0
+            ]
+          },
+          {
+            "_id": 2705,
+            "a": 5,
+            "b": 3,
+            "tags": [
+              2,
+              0
+            ]
+          },
+          {
+            "_id": 3405,
+            "a": 5,
+            "b": 3,
+            "tags": [
+              0,
+              0
+            ]
+          },
+          {
+            "_id": 4105,
+            "a": 5,
+            "b": 3,
+            "tags": [
+              1,
+              0
+            ]
+          },
+          {
+            "_id": 4805,
+            "a": 5,
+            "b": 3,
+            "tags": [
+              2,
+              0
+            ]
+          }
+        ]
+      },
+      "ok": 1
+    }
+  },
+  {
+    "id": "R02",
+    "about": "results, hint a_1",
+    "command": {
+      "find": "c",
+      "filter": {
+        "a": 5,
+        "b": 3
+      },
+      "sort": {
+        "_id": 1
+      },
+      "hint": "a_1"
+    },
+    "reply": {
+      "cursor": {
+        "id": 0,
+        "ns": "hint_explain.c",
+        "firstBatch": [
+          {
+            "_id": 605,
+            "a": 5,
+            "b": 3,
+            "tags": [
+              2,
+              0
+            ]
+          },
+          {
+            "_id": 1305,
+            "a": 5,
+            "b": 3,
+            "tags": [
+              0,
+              0
+            ]
+          },
+          {
+            "_id": 2005,
+            "a": 5,
+            "b": 3,
+            "tags": [
+              1,
+              0
+            ]
+          },
+          {
+            "_id": 2705,
+            "a": 5,
+            "b": 3,
+            "tags": [
+              2,
+              0
+            ]
+          },
+          {
+            "_id": 3405,
+            "a": 5,
+            "b": 3,
+            "tags": [
+              0,
+              0
+            ]
+          },
+          {
+            "_id": 4105,
+            "a": 5,
+            "b": 3,
+            "tags": [
+              1,
+              0
+            ]
+          },
+          {
+            "_id": 4805,
+            "a": 5,
+            "b": 3,
+            "tags": [
+              2,
+              0
+            ]
+          }
+        ]
+      },
+      "ok": 1
+    }
+  },
+  {
+    "id": "R03",
+    "about": "results, hint unconstrained tags_1",
+    "command": {
+      "find": "c",
+      "filter": {
+        "a": 5,
+        "b": 3
+      },
+      "sort": {
+        "_id": 1
+      },
+      "hint": "tags_1"
+    },
+    "reply": {
+      "cursor": {
+        "id": 0,
+        "ns": "hint_explain.c",
+        "firstBatch": [
+          {
+            "_id": 605,
+            "a": 5,
+            "b": 3,
+            "tags": [
+              2,
+              0
+            ]
+          },
+          {
+            "_id": 1305,
+            "a": 5,
+            "b": 3,
+            "tags": [
+              0,
+              0
+            ]
+          },
+          {
+            "_id": 2005,
+            "a": 5,
+            "b": 3,
+            "tags": [
+              1,
+              0
+            ]
+          },
+          {
+            "_id": 2705,
+            "a": 5,
+            "b": 3,
+            "tags": [
+              2,
+              0
+            ]
+          },
+          {
+            "_id": 3405,
+            "a": 5,
+            "b": 3,
+            "tags": [
+              0,
+              0
+            ]
+          },
+          {
+            "_id": 4105,
+            "a": 5,
+            "b": 3,
+            "tags": [
+              1,
+              0
+            ]
+          },
+          {
+            "_id": 4805,
+            "a": 5,
+            "b": 3,
+            "tags": [
+              2,
+              0
+            ]
+          }
+        ]
+      },
+      "ok": 1
+    }
+  },
+  {
+    "id": "R04",
+    "about": "results, hint $natural",
+    "command": {
+      "find": "c",
+      "filter": {
+        "a": 5,
+        "b": 3
+      },
+      "sort": {
+        "_id": 1
+      },
+      "hint": {
+        "$natural": 1
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": 0,
+        "ns": "hint_explain.c",
+        "firstBatch": [
+          {
+            "_id": 605,
+            "a": 5,
+            "b": 3,
+            "tags": [
+              2,
+              0
+            ]
+          },
+          {
+            "_id": 1305,
+            "a": 5,
+            "b": 3,
+            "tags": [
+              0,
+              0
+            ]
+          },
+          {
+            "_id": 2005,
+            "a": 5,
+            "b": 3,
+            "tags": [
+              1,
+              0
+            ]
+          },
+          {
+            "_id": 2705,
+            "a": 5,
+            "b": 3,
+            "tags": [
+              2,
+              0
+            ]
+          },
+          {
+            "_id": 3405,
+            "a": 5,
+            "b": 3,
+            "tags": [
+              0,
+              0
+            ]
+          },
+          {
+            "_id": 4105,
+            "a": 5,
+            "b": 3,
+            "tags": [
+              1,
+              0
+            ]
+          },
+          {
+            "_id": 4805,
+            "a": 5,
+            "b": 3,
+            "tags": [
+              2,
+              0
+            ]
+          }
+        ]
+      },
+      "ok": 1
+    }
+  },
+  {
+    "id": "X01",
+    "about": "unknown index name",
+    "command": {
+      "find": "c",
+      "filter": {
+        "a": 5,
+        "b": 3
+      },
+      "hint": "nope"
+    },
+    "reply": {
+      "error": {
+        "code": 2,
+        "codeName": "BadValue",
+        "errmsg": "index specified by index hint is not found: hint provided does not correspond to an existing index"
+      }
+    }
+  },
+  {
+    "id": "X02",
+    "about": "unknown index key",
+    "command": {
+      "find": "c",
+      "filter": {
+        "a": 5,
+        "b": 3
+      },
+      "hint": {
+        "z": 1
+      }
+    },
+    "reply": {
+      "error": {
+        "code": 2,
+        "codeName": "BadValue",
+        "errmsg": "index specified by index hint is not found: hint provided does not correspond to an existing index"
+      }
+    }
+  },
+  {
+    "id": "X03",
+    "about": "known key, other direction",
+    "command": {
+      "find": "c",
+      "filter": {
+        "a": 5,
+        "b": 3
+      },
+      "hint": {
+        "a": -1
+      }
+    },
+    "reply": {
+      "error": {
+        "code": 2,
+        "codeName": "BadValue",
+        "errmsg": "index specified by index hint is not found: hint provided does not correspond to an existing index"
+      }
+    }
+  },
+  {
+    "id": "X04",
+    "about": "hint of type int",
+    "command": {
+      "find": "c",
+      "filter": {
+        "a": 5,
+        "b": 3
+      },
+      "hint": 5
+    },
+    "reply": {
+      "error": {
+        "code": 14,
+        "codeName": "TypeMismatch",
+        "errmsg": "The BSON field 'hint' has an incorrect type 'int'; it should be of type 'string'."
+      }
+    }
+  },
+  {
+    "id": "X05",
+    "about": "hint of type bool",
+    "command": {
+      "find": "c",
+      "filter": {
+        "a": 5,
+        "b": 3
+      },
+      "hint": true
+    },
+    "reply": {
+      "error": {
+        "code": 14,
+        "codeName": "TypeMismatch",
+        "errmsg": "The BSON field 'hint' has an incorrect type 'bool'; it should be of type 'string'."
+      }
+    }
+  },
+  {
+    "id": "X06",
+    "about": "hint of type array",
+    "command": {
+      "find": "c",
+      "filter": {
+        "a": 5,
+        "b": 3
+      },
+      "hint": [
+        "a_1"
+      ]
+    },
+    "reply": {
+      "error": {
+        "code": 14,
+        "codeName": "TypeMismatch",
+        "errmsg": "The BSON field 'hint' has an incorrect type 'array'; it should be of type 'string'."
+      }
+    }
+  },
+  {
+    "id": "X07",
+    "about": "hint empty document",
+    "command": {
+      "find": "c",
+      "filter": {
+        "a": 5,
+        "b": 3
+      },
+      "hint": {}
+    },
+    "reply": {
+      "error": {
+        "code": 2,
+        "codeName": "BadValue",
+        "errmsg": "index specified by index hint is not found: hint provided does not correspond to an existing index"
+      }
+    }
+  },
+  {
+    "id": "X08",
+    "about": "hint empty string",
+    "command": {
+      "find": "c",
+      "filter": {
+        "a": 5,
+        "b": 3
+      },
+      "hint": ""
+    },
+    "reply": {
+      "error": {
+        "code": 2,
+        "codeName": "BadValue",
+        "errmsg": "index specified by index hint is not found: hint provided does not correspond to an existing index"
+      }
+    }
+  },
+  {
+    "id": "X09",
+    "about": "hint null",
+    "command": {
+      "find": "c",
+      "filter": {
+        "a": 5,
+        "b": 3
+      },
+      "hint": null
+    },
+    "reply": {
+      "error": {
+        "code": 14,
+        "codeName": "TypeMismatch",
+        "errmsg": "The BSON field 'hint' has an incorrect type 'null'; it should be of type 'string'."
+      }
+    }
+  },
+  {
+    "id": "X10",
+    "about": "non-natural hint with a $natural sort",
+    "command": {
+      "find": "c",
+      "filter": {},
+      "sort": {
+        "$natural": 1
+      },
+      "hint": "a_1"
+    },
+    "reply": {
+      "error": {
+        "code": 2,
+        "codeName": "BadValue",
+        "errmsg": "Cannot provide natural sort with a non-natural index hint"
+      }
+    }
+  },
+  {
+    "id": "X11",
+    "about": "unknown index name on a missing collection",
+    "command": {
+      "find": "missing",
+      "filter": {},
+      "hint": "nope"
+    },
+    "reply": {
+      "cursor": {
+        "id": 0,
+        "ns": "hint_explain.missing",
+        "firstBatch": []
+      },
+      "ok": 1
+    }
+  },
+  {
+    "id": "X12",
+    "about": "$natural with a value other than 1 or -1",
+    "command": {
+      "find": "c",
+      "filter": {
+        "a": 5,
+        "b": 3
+      },
+      "hint": {
+        "$natural": 2
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": 0,
+        "ns": "hint_explain.c",
+        "firstBatch": [
+          {
+            "_id": 605,
+            "a": 5,
+            "b": 3,
+            "tags": [
+              2,
+              0
+            ]
+          },
+          {
+            "_id": 1305,
+            "a": 5,
+            "b": 3,
+            "tags": [
+              0,
+              0
+            ]
+          },
+          {
+            "_id": 2005,
+            "a": 5,
+            "b": 3,
+            "tags": [
+              1,
+              0
+            ]
+          },
+          {
+            "_id": 2705,
+            "a": 5,
+            "b": 3,
+            "tags": [
+              2,
+              0
+            ]
+          },
+          {
+            "_id": 3405,
+            "a": 5,
+            "b": 3,
+            "tags": [
+              0,
+              0
+            ]
+          },
+          {
+            "_id": 4105,
+            "a": 5,
+            "b": 3,
+            "tags": [
+              1,
+              0
+            ]
+          },
+          {
+            "_id": 4805,
+            "a": 5,
+            "b": 3,
+            "tags": [
+              2,
+              0
+            ]
+          }
+        ]
+      },
+      "ok": 1
+    }
+  },
+  {
+    "id": "X13",
+    "about": "hint of type int on a missing collection",
+    "command": {
+      "find": "missing",
+      "filter": {},
+      "hint": 5
+    },
+    "reply": {
+      "error": {
+        "code": 14,
+        "codeName": "TypeMismatch",
+        "errmsg": "The BSON field 'hint' has an incorrect type 'int'; it should be of type 'string'."
+      }
+    }
+  },
+  {
+    "id": "X14",
+    "about": "hint mixing $natural and a field",
+    "command": {
+      "find": "c",
+      "filter": {
+        "a": 5,
+        "b": 3
+      },
+      "hint": {
+        "$natural": 1,
+        "a": 1
+      }
+    },
+    "reply": {
+      "error": {
+        "code": 2,
+        "codeName": "BadValue",
+        "errmsg": "index specified by index hint is not found: hint provided does not correspond to an existing index"
+      }
+    }
+  },
+  {
+    "id": "W01",
+    "about": "update, known hint",
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "a": 5,
+            "b": 3
+          },
+          "u": {
+            "$set": {
+              "touched": 1
+            }
+          },
+          "multi": true,
+          "hint": "a_1"
+        }
+      ]
+    },
+    "reply": {
+      "ok": 1,
+      "nModified": 7,
+      "n": 7
+    }
+  },
+  {
+    "id": "W02",
+    "about": "update, unknown hint",
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "a": 5
+          },
+          "u": {
+            "$set": {
+              "touched": 2
+            }
+          },
+          "hint": "nope"
+        }
+      ]
+    },
+    "reply": {
+      "ok": 1,
+      "nModified": 1,
+      "n": 1
+    }
+  },
+  {
+    "id": "W03",
+    "about": "delete, unknown hint",
+    "command": {
+      "delete": "c",
+      "deletes": [
+        {
+          "q": {
+            "a": -1
+          },
+          "limit": 0,
+          "hint": "nope"
+        }
+      ]
+    },
+    "reply": {
+      "n": 0,
+      "ok": 1
+    }
+  },
+  {
+    "id": "W04",
+    "about": "findAndModify, unknown hint",
+    "command": {
+      "findAndModify": "c",
+      "query": {
+        "a": 5
+      },
+      "update": {
+        "$set": {
+          "touched": 3
+        }
+      },
+      "hint": "nope"
+    },
+    "reply": {
+      "lastErrorObject": {
+        "n": 1,
+        "updatedExisting": true
+      },
+      "value": {
+        "_id": 105,
+        "a": 5,
+        "b": 0,
+        "tags": [
+          0,
+          0
+        ]
+      },
+      "ok": 1
+    }
+  },
+  {
+    "id": "W05",
+    "about": "count, unknown hint",
+    "command": {
+      "count": "c",
+      "query": {
+        "a": 5
+      },
+      "hint": "nope"
+    },
+    "reply": {
+      "error": {
+        "code": 2,
+        "codeName": "BadValue",
+        "errmsg": "index specified by index hint is not found: hint provided does not correspond to an existing index"
+      }
+    }
+  },
+  {
+    "id": "W06",
+    "about": "aggregate, unknown hint",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$match": {
+            "a": 5
+          }
+        }
+      ],
+      "cursor": {},
+      "hint": "nope"
+    },
+    "reply": {
+      "error": {
+        "code": 2,
+        "codeName": "BadValue",
+        "errmsg": "index specified by index hint is not found: hint provided does not correspond to an existing index"
+      }
+    }
+  },
+  {
+    "id": "W09",
+    "about": "update, hint of type int",
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "a": -1
+          },
+          "u": {
+            "$set": {
+              "touched": 6
+            }
+          },
+          "hint": 5
+        }
+      ]
+    },
+    "reply": {
+      "ok": 1,
+      "nModified": 0,
+      "n": 0
+    }
+  },
+  {
+    "id": "W10",
+    "about": "delete, hint of type int",
+    "command": {
+      "delete": "c",
+      "deletes": [
+        {
+          "q": {
+            "a": -1
+          },
+          "limit": 0,
+          "hint": 5
+        }
+      ]
+    },
+    "reply": {
+      "n": 0,
+      "ok": 1
+    }
+  },
+  {
+    "id": "W11",
+    "about": "findAndModify, hint of type int",
+    "command": {
+      "findAndModify": "c",
+      "query": {
+        "a": -1
+      },
+      "update": {
+        "$set": {
+          "touched": 7
+        }
+      },
+      "hint": 5
+    },
+    "reply": {
+      "error": {
+        "code": 9,
+        "codeName": "FailedToParse",
+        "errmsg": "The BSON field 'findAndModify.hint' has an incorrect type 'int'; it should be one of the following valid types: [object, string]"
+      }
+    }
+  },
+  {
+    "id": "W07",
+    "about": "explain update with a hint",
+    "command": {
+      "explain": {
+        "update": "c",
+        "updates": [
+          {
+            "q": {
+              "a": 5,
+              "b": 3
+            },
+            "u": {
+              "$set": {
+                "touched": 4
+              }
+            },
+            "hint": "a_1"
+          }
+        ]
+      },
+      "verbosity": "queryPlanner"
+    },
+    "reply": {
+      "error": {
+        "code": 2,
+        "codeName": "BadValue",
+        "errmsg": "Unrecognized explain command."
+      }
+    }
+  },
+  {
+    "id": "W08",
+    "about": "explain delete with a hint",
+    "command": {
+      "explain": {
+        "delete": "c",
+        "deletes": [
+          {
+            "q": {
+              "a": 5,
+              "b": 3
+            },
+            "limit": 1,
+            "hint": "a_1"
+          }
+        ]
+      },
+      "verbosity": "queryPlanner"
+    },
+    "reply": {
+      "error": {
+        "code": 2,
+        "codeName": "BadValue",
+        "errmsg": "Unrecognized explain command."
+      }
+    }
+  },
+  {
+    "id": "E01",
+    "about": "explain, _id point read",
+    "command": {
+      "explain": {
+        "find": "c",
+        "filter": {
+          "_id": 7
+        }
+      },
+      "verbosity": "queryPlanner"
+    },
+    "reply": {
+      "explainVersion": 2,
+      "currentDateTime": "2026-12-04T19:34:36.094Z",
+      "command": "db.runCommand({explain: { 'find': 'c', 'filter': { '_id': 7 } }})",
+      "queryPlanner": {
+        "namespace": "hint_explain.c",
+        "winningPlan": {
+          "stage": "FETCH",
+          "startupCost": 123123,
+          "totalCost": 1231230,
+          "estimatedTotalKeysExamined": 1,
+          "inputStage": {
+            "stage": "IXSCAN",
+            "indexName": "_id_",
+            "direction": "Forward",
+            "startupCost": 123123,
+            "totalCost": 1231230,
+            "indexFilterSet": [
+              {
+                "_id": {
+                  "$unknown": 7
+                }
+              }
+            ],
+            "estimatedTotalKeysExamined": 1
+          }
+        }
+      },
+      "ok": 1
+    }
+  },
+  {
+    "id": "E02",
+    "about": "explain, no usable index",
+    "command": {
+      "explain": {
+        "find": "c",
+        "filter": {
+          "b": 3
+        }
+      },
+      "verbosity": "queryPlanner"
+    },
+    "reply": {
+      "explainVersion": 2,
+      "currentDateTime": "2026-12-04T19:34:36.095Z",
+      "command": "db.runCommand({explain: { 'find': 'c', 'filter': { 'b': 3 } }})",
+      "queryPlanner": {
+        "namespace": "hint_explain.c",
+        "winningPlan": {
+          "stage": "FETCH",
+          "ns": "hint_explain.c",
+          "startupCost": 4.47,
+          "totalCost": 55.03,
+          "runtimeFilterSet": [
+            {
+              "b": {
+                "$eq": 3
+              }
+            }
+          ],
+          "estimatedTotalKeysExamined": 12,
+          "inputStage": {
+            "stage": "IXSCAN",
+            "indexName": "_id_",
+            "isBitmap": true,
+            "indexUsage": {},
+            "startupCost": 0,
+            "totalCost": 4.47,
+            "estimatedTotalKeysExamined": 25
+          }
+        },
+        "indexCosts": [
+          {
+            "namespace": "hint_explain.c",
+            "costs": [
+              {
+                "indexName": "_id_",
+                "indexKeyString": "{\"_id\": 1}",
+                "startupCost": 0.282,
+                "totalCost": 4.47,
+                "selectivity": 0.005,
+                "estimatedPercentIndexPagesLoaded": 3.7,
+                "estimatedTotalIndexEntries": 5000,
+                "boundarySelectivity": 0.005
+              }
+            ]
+          }
+        ]
+      },
+      "ok": 1
+    }
+  },
+  {
+    "id": "E03",
+    "about": "explain, in-memory sort",
+    "command": {
+      "explain": {
+        "find": "c",
+        "filter": {},
+        "sort": {
+          "b": 1
+        },
+        "limit": 2
+      },
+      "verbosity": "queryPlanner"
+    },
+    "reply": {
+      "explainVersion": 2,
+      "currentDateTime": "2026-12-04T19:34:36.097Z",
+      "command": "db.runCommand({explain: { 'find': 'c', 'filter': {}, 'sort': { 'b': 1 }, 'limit': 2 }})",
+      "queryPlanner": {
+        "namespace": "hint_explain.c",
+        "winningPlan": {
+          "stage": "LIMIT",
+          "startupCost": 55.28,
+          "totalCost": 55.29,
+          "estimatedTotalKeysExamined": 2,
+          "inputStage": {
+            "stage": "SORT",
+            "startupCost": 55.28,
+            "totalCost": 55.34,
+            "sortKeysCount": 1,
+            "sortKey": [
+              {
+                "b": 1
+              }
+            ],
+            "estimatedTotalKeysExamined": 25,
+            "inputStage": {
+              "stage": "FETCH",
+              "ns": "hint_explain.c",
+              "startupCost": 4.48,
+              "totalCost": 54.97,
+              "estimatedTotalKeysExamined": 25,
+              "inputStage": {
+                "stage": "IXSCAN",
+                "indexName": "_id_",
+                "isBitmap": true,
+                "indexUsage": {},
+                "startupCost": 0,
+                "totalCost": 4.47,
+                "estimatedTotalKeysExamined": 25
+              }
+            }
+          }
+        },
+        "indexCosts": [
+          {
+            "namespace": "hint_explain.c",
+            "costs": [
+              {
+                "indexName": "_id_",
+                "indexKeyString": "{\"_id\": 1}",
+                "startupCost": 0.282,
+                "totalCost": 4.47,
+                "selectivity": 0.005,
+                "estimatedPercentIndexPagesLoaded": 3.7,
+                "estimatedTotalIndexEntries": 5000,
+                "boundarySelectivity": 0.005
+              }
+            ]
+          }
+        ]
+      },
+      "ok": 1
+    }
+  },
+  {
+    "id": "E04",
+    "about": "explain, skip and limit",
+    "command": {
+      "explain": {
+        "find": "c",
+        "filter": {
+          "a": 5
+        },
+        "skip": 2,
+        "limit": 3
+      },
+      "verbosity": "queryPlanner"
+    },
+    "reply": {
+      "explainVersion": 2,
+      "currentDateTime": "2026-12-04T19:34:36.105Z",
+      "command": "db.runCommand({explain: { 'find': 'c', 'filter': { 'a': 5 }, 'skip': 2, 'limit': 3 }})",
+      "queryPlanner": {
+        "namespace": "hint_explain.c",
+        "winningPlan": {
+          "stage": "LIMIT",
+          "startupCost": 5.4,
+          "totalCost": 6.4,
+          "estimatedTotalKeysExamined": 3,
+          "inputStage": {
+            "stage": "FETCH",
+            "ns": "hint_explain.c",
+            "startupCost": 4.73,
+            "totalCost": 8.74,
+            "estimatedTotalKeysExamined": 12,
+            "inputStage": {
+              "stage": "IXSCAN",
+              "indexName": "a_1",
+              "isBitmap": true,
+              "indexUsage": {
+                "indexKeyString": "{\"a\": 1}",
+                "isMultiKey": false,
+                "bounds": [
+                  "[\"a\": [5, 5]]"
+                ]
+              },
+              "startupCost": 0,
+              "totalCost": 0,
+              "indexFilterSet": [
+                {
+                  "a": {
+                    "$eq": 5
+                  }
+                }
+              ],
+              "estimatedTotalKeysExamined": 50
+            }
+          }
+        },
+        "indexCosts": [
+          {
+            "namespace": "hint_explain.c",
+            "costs": [
+              {
+                "indexName": "_id_",
+                "indexKeyString": "{\"_id\": 1}",
+                "startupCost": 0.282,
+                "totalCost": 4.47,
+                "selectivity": 0.005,
+                "estimatedPercentIndexPagesLoaded": 3.7,
+                "estimatedTotalIndexEntries": 5000,
+                "boundarySelectivity": 0.005
+              }
+            ]
+          }
+        ]
+      },
+      "ok": 1
+    }
+  },
+  {
+    "id": "E05",
+    "about": "explain, multikey index",
+    "command": {
+      "explain": {
+        "find": "c",
+        "filter": {
+          "tags": 2
+        }
+      },
+      "verbosity": "queryPlanner"
+    },
+    "reply": {
+      "explainVersion": 2,
+      "currentDateTime": "2026-12-04T19:34:36.111Z",
+      "command": "db.runCommand({explain: { 'find': 'c', 'filter': { 'tags': 2 } }})",
+      "queryPlanner": {
+        "namespace": "hint_explain.c",
+        "winningPlan": {
+          "stage": "FETCH",
+          "ns": "hint_explain.c",
+          "startupCost": 4.73,
+          "totalCost": 8.74,
+          "estimatedTotalKeysExamined": 12,
+          "inputStage": {
+            "stage": "IXSCAN",
+            "indexName": "tags_1",
+            "isBitmap": true,
+            "indexUsage": {
+              "indexKeyString": "{\"tags\": 1}",
+              "isMultiKey": true,
+              "bounds": [
+                "[\"tags\": [2, 2]]"
+              ]
+            },
+            "startupCost": 0,
+            "totalCost": 0,
+            "indexFilterSet": [
+              {
+                "tags": {
+                  "$eq": 2
+                }
+              }
+            ],
+            "estimatedTotalKeysExamined": 50
+          }
+        },
+        "indexCosts": [
+          {
+            "namespace": "hint_explain.c",
+            "costs": [
+              {
+                "indexName": "_id_",
+                "indexKeyString": "{\"_id\": 1}",
+                "startupCost": 0.282,
+                "totalCost": 4.47,
+                "selectivity": 0.005,
+                "estimatedPercentIndexPagesLoaded": 3.7,
+                "estimatedTotalIndexEntries": 5000,
+                "boundarySelectivity": 0.005
+              }
+            ]
+          }
+        ]
+      },
+      "ok": 1
+    }
+  },
+  {
+    "id": "E06",
+    "about": "explain, $or",
+    "command": {
+      "explain": {
+        "find": "c",
+        "filter": {
+          "$or": [
+            {
+              "a": 5
+            },
+            {
+              "tags": 4
+            }
+          ]
+        }
+      },
+      "verbosity": "queryPlanner"
+    },
+    "reply": {
+      "explainVersion": 2,
+      "currentDateTime": "2026-12-04T19:34:36.124Z",
+      "command": "db.runCommand({explain: { 'find': 'c', 'filter': { '$or': [{ 'a': 5 }, { 'tags': 4 }] } }})",
+      "queryPlanner": {
+        "namespace": "hint_explain.c",
+        "winningPlan": {
+          "stage": "FETCH",
+          "ns": "hint_explain.c",
+          "startupCost": 4.73,
+          "totalCost": 8.75,
+          "estimatedTotalKeysExamined": 19,
+          "inputStage": {
+            "stage": "OR",
+            "isBitmap": true,
+            "startupCost": 0.01,
+            "totalCost": 0.01,
+            "estimatedTotalKeysExamined": 100,
+            "inputStages": [
+              {
+                "stage": "IXSCAN",
+                "indexName": "a_1",
+                "isBitmap": true,
+                "indexUsage": {
+                  "indexKeyString": "{\"a\": 1}",
+                  "isMultiKey": false,
+                  "bounds": [
+                    "[\"a\": [5, 5]]"
+                  ]
+                },
+                "startupCost": 0,
+                "totalCost": 0,
+                "indexFilterSet": [
+                  {
+                    "a": {
+                      "$eq": 5
+                    }
+                  }
+                ],
+                "estimatedTotalKeysExamined": 50
+              },
+              {
+                "stage": "IXSCAN",
+                "indexName": "tags_1",
+                "isBitmap": true,
+                "indexUsage": {
+                  "indexKeyString": "{\"tags\": 1}",
+                  "isMultiKey": true,
+                  "bounds": [
+                    "[\"tags\": [4, 4]]"
+                  ]
+                },
+                "startupCost": 0,
+                "totalCost": 0,
+                "indexFilterSet": [
+                  {
+                    "tags": {
+                      "$eq": 4
+                    }
+                  }
+                ],
+                "estimatedTotalKeysExamined": 50
+              }
+            ]
+          }
+        },
+        "indexCosts": [
+          {
+            "namespace": "hint_explain.c",
+            "costs": [
+              {
+                "indexName": "_id_",
+                "indexKeyString": "{\"_id\": 1}",
+                "startupCost": 0.282,
+                "totalCost": 4.47,
+                "selectivity": 0.005,
+                "estimatedPercentIndexPagesLoaded": 3.7,
+                "estimatedTotalIndexEntries": 5000,
+                "boundarySelectivity": 0.005
+              }
+            ]
+          }
+        ]
+      },
+      "ok": 1
+    }
+  },
+  {
+    "id": "E07",
+    "about": "explain, executionStats",
+    "command": {
+      "explain": {
+        "find": "c",
+        "filter": {
+          "a": 5,
+          "b": 3
+        }
+      },
+      "verbosity": "executionStats"
+    },
+    "reply": {
+      "explainVersion": 2,
+      "currentDateTime": "2026-12-04T19:34:36.130Z",
+      "command": "db.runCommand({explain: { 'find': 'c', 'filter': { 'a': 5, 'b': 3 } }})",
+      "explainCommandPlanningTimeMillis": 0.105,
+      "explainCommandExecTimeMillis": 0.058,
+      "queryPlanner": {
+        "namespace": "hint_explain.c",
+        "winningPlan": {
+          "stage": "FETCH",
+          "ns": "hint_explain.c",
+          "startupCost": 0,
+          "totalCost": 4.01,
+          "estimatedTotalKeysExamined": 6,
+          "inputStage": {
+            "stage": "IXSCAN",
+            "ns": "hint_explain.c",
+            "indexName": "a_1_b_-1",
+            "direction": "Forward",
+            "indexUsage": {
+              "indexKeyString": "{\"a\": 1,\"b\": -1}",
+              "isMultiKey": false,
+              "bounds": [
+                "[\"a\": [5, 5], \"b\": DESC[3, 3]]"
+              ]
+            },
+            "startupCost": 0,
+            "totalCost": 4.01,
+            "indexFilterSet": [
+              {
+                "a": {
+                  "$eq": 5
+                }
+              },
+              {
+                "b": {
+                  "$eq": 3
+                }
+              }
+            ],
+            "estimatedTotalKeysExamined": 6
+          }
+        },
+        "indexCosts": [
+          {
+            "namespace": "hint_explain.c",
+            "costs": [
+              {
+                "indexName": "_id_",
+                "indexKeyString": "{\"_id\": 1}",
+                "startupCost": 0.282,
+                "totalCost": 4.47,
+                "selectivity": 0.005,
+                "estimatedPercentIndexPagesLoaded": 3.7,
+                "estimatedTotalIndexEntries": 5000,
+                "boundarySelectivity": 0.005
+              }
+            ]
+          }
+        ]
+      },
+      "executionStats": {
+        "nReturned": 7,
+        "executionTimeMillis": 0.045,
+        "executionStartAtTimeMillis": 0.043,
+        "totalDocsExamined": 7,
+        "totalKeysExamined": 7,
+        "executionStages": {
+          "stage": "FETCH",
+          "nReturned": 7,
+          "executionTimeMillis": 0.045,
+          "executionStartAtTimeMillis": 0.043,
+          "totalKeysExamined": 7,
+          "numBlocksFromCache": 12,
+          "inputStage": {
+            "stage": "IXSCAN",
+            "nReturned": 7,
+            "executionTimeMillis": 0.045,
+            "executionStartAtTimeMillis": 0.043,
+            "indexName": "a_1_b_-1",
+            "indexUsage": {
+              "scanLoops": 14,
+              "scanType": "regular",
+              "eligibleDeadItems": 7,
+              "scanKeys": [
+                "key 1: [(isInequality: false, estimatedEntryCount: 14)]"
+              ]
+            },
+            "totalKeysExamined": 7,
+            "numBlocksFromCache": 12
+          }
+        }
+      },
+      "ok": 1
+    }
+  },
+  {
+    "id": "E08",
+    "about": "explain, allPlansExecution",
+    "command": {
+      "explain": {
+        "find": "c",
+        "filter": {
+          "a": 5,
+          "b": 3
+        }
+      },
+      "verbosity": "allPlansExecution"
+    },
+    "reply": {
+      "explainVersion": 2,
+      "currentDateTime": "2026-12-04T19:34:36.140Z",
+      "command": "db.runCommand({explain: { 'find': 'c', 'filter': { 'a': 5, 'b': 3 } }})",
+      "explainCommandPlanningTimeMillis": 0.102,
+      "explainCommandExecTimeMillis": 0.032,
+      "queryPlanner": {
+        "namespace": "hint_explain.c",
+        "winningPlan": {
+          "stage": "FETCH",
+          "ns": "hint_explain.c",
+          "startupCost": 0,
+          "totalCost": 4.01,
+          "estimatedTotalKeysExamined": 6,
+          "inputStage": {
+            "stage": "IXSCAN",
+            "ns": "hint_explain.c",
+            "indexName": "a_1_b_-1",
+            "direction": "Forward",
+            "indexUsage": {
+              "indexKeyString": "{\"a\": 1,\"b\": -1}",
+              "isMultiKey": false,
+              "bounds": [
+                "[\"a\": [5, 5], \"b\": DESC[3, 3]]"
+              ]
+            },
+            "startupCost": 0,
+            "totalCost": 4.01,
+            "indexFilterSet": [
+              {
+                "a": {
+                  "$eq": 5
+                }
+              },
+              {
+                "b": {
+                  "$eq": 3
+                }
+              }
+            ],
+            "estimatedTotalKeysExamined": 6
+          }
+        },
+        "indexCosts": [
+          {
+            "namespace": "hint_explain.c",
+            "costs": [
+              {
+                "indexName": "_id_",
+                "indexKeyString": "{\"_id\": 1}",
+                "startupCost": 0.282,
+                "totalCost": 4.47,
+                "selectivity": 0.005,
+                "estimatedPercentIndexPagesLoaded": 3.7,
+                "estimatedTotalIndexEntries": 5000,
+                "boundarySelectivity": 0.005
+              }
+            ]
+          }
+        ]
+      },
+      "executionStats": {
+        "nReturned": 7,
+        "executionTimeMillis": 0.019,
+        "executionStartAtTimeMillis": 0.017,
+        "totalDocsExamined": 7,
+        "totalKeysExamined": 7,
+        "executionStages": {
+          "stage": "FETCH",
+          "nReturned": 7,
+          "executionTimeMillis": 0.019,
+          "executionStartAtTimeMillis": 0.017,
+          "totalKeysExamined": 7,
+          "numBlocksFromCache": 12,
+          "inputStage": {
+            "stage": "IXSCAN",
+            "nReturned": 7,
+            "executionTimeMillis": 0.019,
+            "executionStartAtTimeMillis": 0.017,
+            "indexName": "a_1_b_-1",
+            "indexUsage": {
+              "scanLoops": 14,
+              "scanType": "regular",
+              "eligibleDeadItems": 7,
+              "scanKeys": [
+                "key 1: [(isInequality: false, estimatedEntryCount: 14)]"
+              ]
+            },
+            "totalKeysExamined": 7,
+            "numBlocksFromCache": 12
+          }
+        }
+      },
+      "ok": 1
+    }
+  },
+  {
+    "id": "E09",
+    "about": "explain, unknown verbosity",
+    "command": {
+      "explain": {
+        "find": "c",
+        "filter": {
+          "a": 5,
+          "b": 3
+        }
+      },
+      "verbosity": "loud"
+    },
+    "reply": {
+      "explainVersion": 2,
+      "currentDateTime": "2026-12-04T19:34:36.148Z",
+      "command": "db.runCommand({explain: { 'find': 'c', 'filter': { 'a': 5, 'b': 3 } }})",
+      "explainCommandPlanningTimeMillis": 0.101,
+      "explainCommandExecTimeMillis": 0.031,
+      "queryPlanner": {
+        "namespace": "hint_explain.c",
+        "winningPlan": {
+          "stage": "FETCH",
+          "ns": "hint_explain.c",
+          "startupCost": 0,
+          "totalCost": 4.01,
+          "estimatedTotalKeysExamined": 6,
+          "inputStage": {
+            "stage": "IXSCAN",
+            "ns": "hint_explain.c",
+            "indexName": "a_1_b_-1",
+            "direction": "Forward",
+            "indexUsage": {
+              "indexKeyString": "{\"a\": 1,\"b\": -1}",
+              "isMultiKey": false,
+              "bounds": [
+                "[\"a\": [5, 5], \"b\": DESC[3, 3]]"
+              ]
+            },
+            "startupCost": 0,
+            "totalCost": 4.01,
+            "indexFilterSet": [
+              {
+                "a": {
+                  "$eq": 5
+                }
+              },
+              {
+                "b": {
+                  "$eq": 3
+                }
+              }
+            ],
+            "estimatedTotalKeysExamined": 6
+          }
+        },
+        "indexCosts": [
+          {
+            "namespace": "hint_explain.c",
+            "costs": [
+              {
+                "indexName": "_id_",
+                "indexKeyString": "{\"_id\": 1}",
+                "startupCost": 0.282,
+                "totalCost": 4.47,
+                "selectivity": 0.005,
+                "estimatedPercentIndexPagesLoaded": 3.7,
+                "estimatedTotalIndexEntries": 5000,
+                "boundarySelectivity": 0.005
+              }
+            ]
+          }
+        ]
+      },
+      "ok": 1
+    }
+  },
+  {
+    "id": "E13",
+    "about": "explain, verbosity omitted",
+    "command": {
+      "explain": {
+        "find": "c",
+        "filter": {
+          "a": 5,
+          "b": 3
+        }
+      }
+    },
+    "reply": {
+      "explainVersion": 2,
+      "currentDateTime": "2026-12-04T19:34:36.156Z",
+      "command": "db.runCommand({explain: { 'find': 'c', 'filter': { 'a': 5, 'b': 3 } }})",
+      "queryPlanner": {
+        "namespace": "hint_explain.c",
+        "winningPlan": {
+          "stage": "FETCH",
+          "ns": "hint_explain.c",
+          "startupCost": 0,
+          "totalCost": 4.01,
+          "estimatedTotalKeysExamined": 6,
+          "inputStage": {
+            "stage": "IXSCAN",
+            "ns": "hint_explain.c",
+            "indexName": "a_1_b_-1",
+            "direction": "Forward",
+            "indexUsage": {
+              "indexKeyString": "{\"a\": 1,\"b\": -1}",
+              "isMultiKey": false,
+              "bounds": [
+                "[\"a\": [5, 5], \"b\": DESC[3, 3]]"
+              ]
+            },
+            "startupCost": 0,
+            "totalCost": 4.01,
+            "indexFilterSet": [
+              {
+                "a": {
+                  "$eq": 5
+                }
+              },
+              {
+                "b": {
+                  "$eq": 3
+                }
+              }
+            ],
+            "estimatedTotalKeysExamined": 6
+          }
+        },
+        "indexCosts": [
+          {
+            "namespace": "hint_explain.c",
+            "costs": [
+              {
+                "indexName": "_id_",
+                "indexKeyString": "{\"_id\": 1}",
+                "startupCost": 0.282,
+                "totalCost": 4.47,
+                "selectivity": 0.005,
+                "estimatedPercentIndexPagesLoaded": 3.7,
+                "estimatedTotalIndexEntries": 5000,
+                "boundarySelectivity": 0.005
+              }
+            ]
+          }
+        ]
+      },
+      "ok": 1
+    }
+  },
+  {
+    "id": "E10",
+    "about": "explain findAndModify",
+    "command": {
+      "explain": {
+        "findAndModify": "c",
+        "query": {
+          "a": 5
+        },
+        "update": {
+          "$set": {
+            "touched": 5
+          }
+        }
+      },
+      "verbosity": "queryPlanner"
+    },
+    "reply": {
+      "error": {
+        "code": 2,
+        "codeName": "BadValue",
+        "errmsg": "Unrecognized explain command."
+      }
+    }
+  },
+  {
+    "id": "E11",
+    "about": "explain, two documents, no index on the field",
+    "command": {
+      "explain": {
+        "find": "small",
+        "filter": {
+          "a": 1
+        }
+      },
+      "verbosity": "queryPlanner"
+    },
+    "reply": {
+      "explainVersion": 2,
+      "currentDateTime": "2026-12-04T19:34:36.169Z",
+      "command": "db.runCommand({explain: { 'find': 'small', 'filter': { 'a': 1 } }})",
+      "queryPlanner": {
+        "namespace": "hint_explain.small",
+        "winningPlan": {
+          "stage": "FETCH",
+          "ns": "hint_explain.small",
+          "startupCost": 4.18,
+          "totalCost": 12.65,
+          "runtimeFilterSet": [
+            {
+              "a": {
+                "$eq": 1
+              }
+            }
+          ],
+          "estimatedTotalKeysExamined": 2,
+          "inputStage": {
+            "stage": "IXSCAN",
+            "indexName": "_id_",
+            "isBitmap": true,
+            "indexUsage": {},
+            "startupCost": 0,
+            "totalCost": 4.18,
+            "estimatedTotalKeysExamined": 4
+          }
+        },
+        "indexCosts": [
+          {
+            "namespace": "hint_explain.small",
+            "costs": [
+              {
+                "indexName": "_id_",
+                "indexKeyString": "{\"_id\": 1}",
+                "startupCost": 0.15,
+                "totalCost": 4.18,
+                "selectivity": 0.005,
+                "estimatedPercentIndexPagesLoaded": 50,
+                "estimatedTotalIndexEntries": 810,
+                "boundarySelectivity": 0.005
+              }
+            ]
+          }
+        ]
+      },
+      "ok": 1
+    }
+  },
+  {
+    "id": "E12",
+    "about": "explain, two documents, hint $natural",
+    "command": {
+      "explain": {
+        "find": "small",
+        "filter": {
+          "a": 1
+        },
+        "hint": {
+          "$natural": 1
+        }
+      },
+      "verbosity": "queryPlanner"
+    },
+    "reply": {
+      "explainVersion": 2,
+      "currentDateTime": "2026-12-04T19:34:36.170Z",
+      "command": "db.runCommand({explain: { 'find': 'small', 'filter': { 'a': 1 }, 'hint': { '$natural': 1 } }})",
+      "queryPlanner": {
+        "namespace": "hint_explain.small",
+        "winningPlan": {
+          "stage": "FETCH",
+          "ns": "hint_explain.small",
+          "startupCost": 4.18,
+          "totalCost": 12.66,
+          "runtimeFilterSet": [
+            {
+              "a": {
+                "$eq": 1
+              }
+            }
+          ],
+          "estimatedTotalKeysExamined": 1,
+          "inputStage": {
+            "stage": "IXSCAN",
+            "indexName": "_id_",
+            "isBitmap": true,
+            "indexUsage": {},
+            "startupCost": 0,
+            "totalCost": 0,
+            "estimatedTotalKeysExamined": 4
+          }
+        },
+        "indexCosts": [
+          {
+            "namespace": "hint_explain.small",
+            "costs": [
+              {
+                "indexName": "_id_",
+                "indexKeyString": "{\"_id\": 1}",
+                "startupCost": 0.15,
+                "totalCost": 4.18,
+                "selectivity": 0.005,
+                "estimatedPercentIndexPagesLoaded": 50,
+                "estimatedTotalIndexEntries": 810,
+                "boundarySelectivity": 0.005
+              }
+            ]
+          }
+        ]
+      },
+      "ok": 1
+    }
+  }
+]
