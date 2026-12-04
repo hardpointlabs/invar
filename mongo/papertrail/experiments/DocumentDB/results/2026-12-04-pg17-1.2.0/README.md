@@ -51,6 +51,9 @@ change the results.
 | X10 | `"a_1"` with sort `{$natural: 1}` | code 2 `BadValue`, C |
 | X11 | `"nope"` on a collection that doesn't exist | No error: an empty first batch |
 | X13 | `5` on a collection that doesn't exist | code 14 `TypeMismatch`, B with `int` |
+| X15–X25 | a long, a double, an ObjectId, a date, a timestamp, binary data, a regex, a decimal, `MinKey`, `MaxKey`, JavaScript code | code 14 `TypeMismatch`, B with `<type>` = `long`, `double`, `objectId`, `date`, `timestamp`, `binData`, `regex`, `decimal`, `minKey`, `maxKey`, `javascript` |
+| X26 | `{a: "hashed"}` (only `{a: 1}` exists) | code 2 `BadValue`, A |
+| X27 | `{a: 1.0}`, the direction a double | Accepted: the same 7 documents |
 
 Messages:
 
@@ -58,7 +61,8 @@ Messages:
 * B: `The BSON field 'hint' has an incorrect type '<type>'; it should be of type 'string'.`
 * C: `Cannot provide natural sort with a non-natural index hint`
 
-A hint's key must match an index's key exactly, directions included (X03). The type is checked before
+A hint's key must match an index's key exactly, directions included (X03, X26), though a direction
+given as a double matches an integer one (X27). The type is checked before
 the collection is looked up (X13); whether the index exists is not checked when the collection doesn't
 (X11).
 

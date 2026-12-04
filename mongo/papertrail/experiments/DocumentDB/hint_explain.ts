@@ -7,7 +7,9 @@
 //   deno run --allow-net --allow-env --allow-write --allow-read --config ../../../../test/deno.json \
 //     hint_explain.ts results/<run>/hint_explain.json
 
-import { MongoClient, MongoServerError } from "mongodb";
+import {
+  Binary, BSONRegExp, Code, Decimal128, Double, Long, MaxKey, MinKey, MongoClient, MongoServerError, ObjectId, Timestamp,
+} from "mongodb";
 
 const uri = Deno.env.get("DOCUMENTDB_URI") ??
   "mongodb://tester:tester-pw@127.0.0.1:10260/?directConnection=true&authMechanism=SCRAM-SHA-256&tls=false";
@@ -99,6 +101,19 @@ await run("X11", "unknown index name on a missing collection", { find: "missing"
 await run("X12", "$natural with a value other than 1 or -1", find({ hint: { $natural: 2 } }));
 await run("X13", "hint of type int on a missing collection", { find: "missing", filter: {}, hint: 5 });
 await run("X14", "hint mixing $natural and a field", find({ hint: { $natural: 1, a: 1 } }));
+await run("X15", "hint of type long", find({ hint: Long.fromNumber(5) }));
+await run("X16", "hint of type double", find({ hint: 5.5 }));
+await run("X17", "hint of type objectId", find({ hint: new ObjectId("000000000000000000000000") }));
+await run("X18", "hint of type date", find({ hint: new Date(0) }));
+await run("X19", "hint of type timestamp", find({ hint: new Timestamp({ t: 1, i: 1 }) }));
+await run("X20", "hint of type binData", find({ hint: new Binary(new Uint8Array([1])) }));
+await run("X21", "hint of type regex", find({ hint: new BSONRegExp("a", "") }));
+await run("X22", "hint of type decimal", find({ hint: Decimal128.fromString("1") }));
+await run("X23", "hint of type minKey", find({ hint: new MinKey() }));
+await run("X24", "hint of type maxKey", find({ hint: new MaxKey() }));
+await run("X25", "hint of type javascript", find({ hint: new Code("1") }));
+await run("X26", "hint key with a non-numeric direction", find({ hint: { a: "hashed" } }));
+await run("X27", "hint key with direction 1.0 as a double", find({ hint: { a: new Double(1) } }));
 
 // ---- hint on other commands ----
 await run("W01", "update, known hint", { update: "c", updates: [{ q: { a: 5, b: 3 }, u: { $set: { touched: 1 } }, multi: true, hint: "a_1" }] });
