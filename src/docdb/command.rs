@@ -5,7 +5,7 @@
 //! Supported so far: the handshake (`hello`, and its legacy names `isMaster`
 //! and `ismaster`), `ping`, and `find`, `getMore`, `killCursors`, `insert`,
 //! `update`, `delete` and `findAndModify` (see [`crate::crud`]), `listDatabases`, `listCollections`,
-//! `drop` and `dropDatabase` (see [`crate::admin`]), and `createIndexes` and `listIndexes` (see
+//! `drop` and `dropDatabase` (see [`crate::admin`]), and `createIndexes`, `listIndexes` and `dropIndexes` (see
 //! [`crate::indexes`]). Anything else is `CommandNotFound`.
 
 use std::sync::Arc;
@@ -114,6 +114,7 @@ async fn execute(
         "dropDatabase" => admin::drop_database(ctx, cmd).await,
         "createIndexes" => indexes::create_indexes(ctx, cmd).await,
         "listIndexes" => indexes::list_indexes(ctx, cmd).await,
+        "dropIndexes" => indexes::drop_indexes(ctx, cmd).await,
         _ => Err(CommandError::new(
             ErrorCode::CommandNotFound,
             format!("no such command: '{name}'"),

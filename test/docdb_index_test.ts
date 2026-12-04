@@ -125,3 +125,25 @@ test("listIndexes on a missing collection fails; drop counts indexes", async (db
   await c.createIndex({ b: -1 });
   assertEquals((await db.command({ drop: "c" })).nIndexesWas, 3);
 });
+
+test("dropIndex by name, by key, and dropIndexes", async (db) => {
+  const c = db.collection<Doc>("c");
+  await c.createIndex({ a: 1 }, { unique: true, name: "a_1" });
+  await c.createIndex({ b: -1 }, { name: "b_-1" });
+  await c.createIndex({ c: 1 }, { name: "c_1" });
+  await c.insertOne({ _id: 1, a: 1 });
+
+  await c.dropIndex("a_1");
+  await c.insertOne({ _id: 2, a: 1 }); // no longer unique
+  await c.dropIndex({ b: -1 } as Doc);
+  assertEquals((await c.indexes()).map((i) => i.name), ["_id_", "c_1"]);
+
+  for (const index of ["_id_", "missing"]) {
+    const err = await assertRejects(() => c.dropIndex(index), MongoServerError);
+    assertEquals(err.code, 2, index);
+  }
+  await c.dropIndexes();
+  assertEquals((await c.indexes()).map((i) => i.name), ["_id_"]);
+  // Recreating builds afresh over what's there now.
+  await duplicate(() => c.createIndex({ a: 1 }, { unique: true }), "rebuild");
+});

@@ -1017,4 +1017,36 @@ mod tests {
             assert_eq!(owners(store, 2).await, vec![id("a")], "{name}");
         }
     }
+
+    #[tokio::test]
+    async fn drop_index_removes_entries_and_definition() {
+        for (name, store, _dir) in stores().await {
+            let store = &*store;
+            let c = collection();
+            let kept = created(&c, store, spec("kept", &["j"], true)).await;
+            let idx = created(&c, store, spec("u", &["k"], true)).await;
+            insert(store, "a", doc! {"k": 1, "j": 1}).await.unwrap();
+            let gates = CatalogGates::new();
+            let gate = gates.write(c.keyspace()).await;
+            let tx = store.begin(true, TxIsolation::Snapshot).await.unwrap();
+            assert!(c.drop_index(&*tx, &gate, idx).await.unwrap(), "{name}");
+            assert!(!c.drop_index(&*tx, &gate, idx).await.unwrap(), "{name}");
+            tx.commit().await.unwrap();
+            drop(gate);
+            assert!(entries(store, idx).await.is_empty(), "{name}");
+            assert_eq!(entries(store, kept).await.len(), 1, "{name}");
+            let defs = definitions(store).await;
+            assert_eq!(
+                defs.iter().map(|d| d.id).collect::<Vec<_>>(),
+                vec![kept],
+                "{name}"
+            );
+            // No longer enforced, and the other index still is.
+            insert(store, "b", doc! {"k": 1, "j": 2}).await.unwrap();
+            assert!(
+                is_dup(insert(store, "c", doc! {"j": 1}).await, "a"),
+                "{name}"
+            );
+        }
+    }
 }

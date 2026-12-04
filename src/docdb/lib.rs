@@ -10,7 +10,7 @@
 //! * [`crud`]: `find`, `getMore`, `killCursors`, `insert`, `update`,
 //!   `delete` and `findAndModify`.
 //! * [`admin`]: listing and dropping databases and collections.
-//! * [`indexes`]: creating and listing indexes.
+//! * [`indexes`]: creating, listing and dropping indexes.
 //! * [`filter`]: query filters.
 //! * [`projection`]: which fields a read returns.
 //! * [`update`]: how an update changes a document.

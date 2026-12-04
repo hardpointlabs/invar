@@ -1,4 +1,4 @@
-//! `createIndexes` and `listIndexes`
+//! `createIndexes`, `listIndexes` and `dropIndexes`
 //! (`mongo/papertrail/research/05-core-command-specifications.md`).
 //!
 //! Indexes are the document crate's ([`document::index`]): ordered, on one
@@ -167,7 +167,7 @@ fn clash(
 
 fn parse_spec(spec: &Document) -> Result<Requested, CommandError> {
     let key = match spec.get("key") {
-        Some(Bson::Document(key)) if !key.is_empty() => key,
+        Some(Bson::Document(key)) => key,
         _ => return Err(bad_value("index 'key' must be a non-empty document")),
     };
     let name = match spec.get("name") {
@@ -188,31 +188,8 @@ fn parse_spec(spec: &Document) -> Result<Requested, CommandError> {
         }
     }
 
-    let mut fields = vec![];
-    for (path, direction) in key {
-        let direction = match direction {
-            Bson::Int32(1) | Bson::Int64(1) => Direction::Asc,
-            Bson::Int32(-1) | Bson::Int64(-1) => Direction::Desc,
-            Bson::Double(d) if *d == 1.0 => Direction::Asc,
-            Bson::Double(d) if *d == -1.0 => Direction::Desc,
-            other => {
-                return Err(bad_value(format!(
-                    "index key '{path}': only 1 and -1 are supported, not {other}"
-                )))
-            }
-        };
-        if path.split('.').any(|s| s.is_empty() || s.starts_with('$')) {
-            return Err(bad_value(format!("index key '{path}' is not a field path")));
-        }
-        fields.push(IndexField::new(
-            DocumentPath::fields(path.split('.')),
-            direction,
-        ));
-    }
-
-    let id_key = fields.len() == 1
-        && fields[0].direction == Direction::Asc
-        && fields[0].path == DocumentPath::fields(["_id"]);
+    let fields = parse_key(key)?;
+    let id_key = is_id_key(&fields);
     match (id_key, name == ID_INDEX) {
         (true, true) => return Ok(Requested::Id),
         (true, false) => {
@@ -236,6 +213,124 @@ fn parse_spec(spec: &Document) -> Result<Requested, CommandError> {
             missing_as_null: true,
         },
     }))
+}
+
+/// An index key document's fields: `{<path>: 1 | -1, ...}`.
+fn parse_key(key: &Document) -> Result<Vec<IndexField>, CommandError> {
+    if key.is_empty() {
+        return Err(bad_value("index 'key' must be a non-empty document"));
+    }
+    let mut fields = vec![];
+    for (path, direction) in key {
+        let direction = match direction {
+            Bson::Int32(1) | Bson::Int64(1) => Direction::Asc,
+            Bson::Int32(-1) | Bson::Int64(-1) => Direction::Desc,
+            Bson::Double(d) if *d == 1.0 => Direction::Asc,
+            Bson::Double(d) if *d == -1.0 => Direction::Desc,
+            other => {
+                return Err(bad_value(format!(
+                    "index key '{path}': only 1 and -1 are supported, not {other}"
+                )))
+            }
+        };
+        if path.split('.').any(|s| s.is_empty() || s.starts_with('$')) {
+            return Err(bad_value(format!("index key '{path}' is not a field path")));
+        }
+        fields.push(IndexField::new(
+            DocumentPath::fields(path.split('.')),
+            direction,
+        ));
+    }
+    Ok(fields)
+}
+
+/// Whether `fields` is the `_id` index's key, `{_id: 1}`.
+fn is_id_key(fields: &[IndexField]) -> bool {
+    fields.len() == 1
+        && fields[0].direction == Direction::Asc
+        && fields[0].path == DocumentPath::fields(["_id"])
+}
+
+/// What `dropIndexes` removes.
+enum DropTarget {
+    /// `"*"`: every index but `_id_`.
+    All,
+    Name(String),
+    Key(Vec<IndexField>),
+}
+
+/// `dropIndexes`: removes one index, by name or by key document, or with
+/// `"*"` every index but `_id_`. Replies with how many indexes the
+/// collection had before, `_id_` included. `NamespaceNotFound` if there is
+/// no such collection; the `_id_` index, or an index that doesn't exist, is
+/// `BadValue`. The indexes are removed in one transaction, holding the
+/// collection's write gate, so writes to the collection wait for it.
+/// `writeConcern` is ignored: there is one node.
+pub async fn drop_indexes(ctx: &Context, cmd: Command<'_>) -> Result<Document, CommandError> {
+    let body = cmd.body;
+    let ns = Namespace::new(cmd.db, string_field(body, "dropIndexes")?)?;
+    let target = match body.get("index") {
+        Some(Bson::String(name)) if name == "*" => DropTarget::All,
+        Some(Bson::String(name)) if !name.is_empty() => DropTarget::Name(name.clone()),
+        Some(Bson::Document(key)) => DropTarget::Key(parse_key(key)?),
+        _ => {
+            return Err(bad_value(
+                "'index' must be an index name, \"*\" or an index key document",
+            ))
+        }
+    };
+    match &target {
+        DropTarget::Name(name) if name == ID_INDEX => {
+            return Err(bad_value(format!(
+                "the '{ID_INDEX}' index can't be dropped"
+            )))
+        }
+        DropTarget::Key(fields) if is_id_key(fields) => {
+            return Err(bad_value(format!(
+                "the '{ID_INDEX}' index can't be dropped"
+            )))
+        }
+        _ => {}
+    }
+
+    let collection = Collection::open(ns.keyspace());
+    let gate = ctx.gates.write(collection.keyspace()).await;
+    let tx = ctx.store.begin(true, TxIsolation::Snapshot).await?;
+    let dropped = async {
+        if !collection.exists(&*tx).await? {
+            return Err(CommandError::new(
+                ErrorCode::NamespaceNotFound,
+                "ns not found",
+            ));
+        }
+        let indexes = collection.indexes(&*tx).await?;
+        let doomed: Vec<&IndexDefinition> = match &target {
+            DropTarget::All => indexes.iter().collect(),
+            DropTarget::Name(name) => match indexes.iter().find(|i| &i.name == name) {
+                Some(index) => vec![index],
+                None => return Err(bad_value(format!("index not found with name [{name}]"))),
+            },
+            DropTarget::Key(fields) => match indexes.iter().find(|i| &i.fields == fields) {
+                Some(index) => vec![index],
+                None => return Err(bad_value("no index with that key")),
+            },
+        };
+        for index in doomed {
+            collection.drop_index(&*tx, &gate, index.id).await?;
+        }
+        // Plus the `_id` index.
+        Ok(indexes.len() + 1)
+    }
+    .await;
+    let was = match dropped {
+        Ok(was) => was,
+        Err(e) => {
+            tx.discard();
+            return Err(e);
+        }
+    };
+    tx.commit().await?;
+    Ok(doc! { "nIndexesWas": was as i32, "ok": 1 })
 }
 
 /// `listIndexes`: the `_id` index, then the collection's other indexes in
@@ -606,5 +701,83 @@ mod tests {
         )
         .await;
         assert_eq!(write_codes(&reply), vec![2], "{reply}");
+    }
+
+    #[tokio::test]
+    async fn drops_by_name_key_or_all() {
+        let ctx = ctx().await;
+        run(
+            &ctx,
+            doc! { "createIndexes": "c", "indexes": [
+                unique("a_1", doc! { "a": 1 }),
+                { "key": { "b": -1 }, "name": "b_-1" },
+                { "key": { "c": 1, "d": 1 }, "name": "cd" },
+            ] },
+        )
+        .await;
+        run(
+            &ctx,
+            doc! { "insert": "c", "documents": [{ "_id": 1, "a": 1 }] },
+        )
+        .await;
+
+        let reply = run(&ctx, doc! { "dropIndexes": "c", "index": "a_1" }).await;
+        assert_eq!(reply, doc! { "nIndexesWas": 4, "ok": 1 });
+        // No longer enforced.
+        let reply = run(
+            &ctx,
+            doc! { "insert": "c", "documents": [{ "_id": 2, "a": 1 }] },
+        )
+        .await;
+        assert_eq!(reply.get_i32("n").ok(), Some(1), "{reply}");
+
+        let reply = run(&ctx, doc! { "dropIndexes": "c", "index": { "b": -1 } }).await;
+        assert_eq!(reply.get_i32("nIndexesWas").ok(), Some(3), "{reply}");
+        let reply = run(&ctx, doc! { "listIndexes": "c", "cursor": {} }).await;
+        assert_eq!(names(&reply), ["_id_", "cd"]);
+
+        // Recreating a dropped index builds it afresh: the duplicates are
+        // now there, so it fails.
+        let reply = run(
+            &ctx,
+            doc! { "createIndexes": "c", "indexes": [unique("a_1", doc! { "a": 1 })] },
+        )
+        .await;
+        assert_eq!(code(&reply), Some(11000), "{reply}");
+
+        let reply = run(&ctx, doc! { "dropIndexes": "c", "index": "*" }).await;
+        assert_eq!(reply.get_i32("nIndexesWas").ok(), Some(2), "{reply}");
+        let reply = run(&ctx, doc! { "dropIndexes": "c", "index": "*" }).await;
+        assert_eq!(reply.get_i32("nIndexesWas").ok(), Some(1), "{reply}");
+        let reply = run(&ctx, doc! { "listIndexes": "c", "cursor": {} }).await;
+        assert_eq!(names(&reply), ["_id_"]);
+    }
+
+    #[tokio::test]
+    async fn drop_refusals() {
+        let ctx = ctx().await;
+        let reply = run(&ctx, doc! { "dropIndexes": "none", "index": "*" }).await;
+        assert_eq!(code(&reply), Some(26), "{reply}");
+        run(
+            &ctx,
+            doc! { "createIndexes": "c", "indexes": [unique("a_1", doc! { "a": 1 })] },
+        )
+        .await;
+        for index in [
+            Bson::String("_id_".into()),
+            Bson::Document(doc! { "_id": 1 }),
+            Bson::String("nope".into()),
+            Bson::Document(doc! { "a": -1 }),
+            Bson::Document(doc! {}),
+            Bson::Int32(1),
+            Bson::String("".into()),
+        ] {
+            let reply = run(&ctx, doc! { "dropIndexes": "c", "index": index.clone() }).await;
+            assert_eq!(code(&reply), Some(2), "{index}: {reply}");
+        }
+        let reply = run(&ctx, doc! { "dropIndexes": "c" }).await;
+        assert_eq!(code(&reply), Some(2), "{reply}");
+        let reply = run(&ctx, doc! { "listIndexes": "c", "cursor": {} }).await;
+        assert_eq!(names(&reply), ["_id_", "a_1"]);
     }
 }
