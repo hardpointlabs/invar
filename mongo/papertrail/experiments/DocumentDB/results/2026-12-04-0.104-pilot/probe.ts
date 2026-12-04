@@ -1,0 +1,11 @@
+import { MongoClient } from "mongodb";
+const client = new MongoClient("mongodb://tester:tester-pw@127.0.0.1:10260/?directConnection=true&authMechanism=SCRAM-SHA-256&tls=false&serverSelectionTimeoutMS=5000");
+await client.connect();
+const db = client.db("probe");
+console.log(JSON.stringify(await db.command({ buildInfo: 1 })));
+const c = db.collection("c");
+await c.drop().catch(() => {});
+await c.insertMany([{ _id: 1, a: 1, b: "x" }, { _id: 2, a: 2, b: "y" }]);
+await c.createIndex({ a: 1 }, { name: "a_1" });
+console.log(JSON.stringify(await c.find({ a: 1 }).explain(), null, 1));
+await client.close();
