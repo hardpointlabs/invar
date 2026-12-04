@@ -358,36 +358,77 @@ different documents than before. Tests that rely on `_id` order without a `sort`
 
 ### `hint`
 
-**Decision:** `hint` forces the access path. The planner does not second-guess it.
+**Decision:** `hint` forces the access path. The planner does not second-guess it. Its forms and errors
+on `find` are DocumentDB's, adopted openly: the cases cited below (H.., X..) are observations of
+DocumentDB 1.2.0 in `mongo/papertrail/experiments/DocumentDB/results/2026-12-04-pg17-1.2.0`.
 
-* `hint` names an index the way `dropIndexes` already does (#185): a string is the index's name, a
-  document is its key. The hinted index is used with whatever bounds the filter gives its fields, and
-  `all()` for the rest, so a hint that the filter doesn't constrain scans the whole index. Results are the
-  same as without the hint (the residual is the whole filter); only the work done differs.
-* A hinted index provides the sort only by the usual rule. Otherwise the matches are sorted in memory.
-* The papertrail research gives `hint`'s shape on `find`, `update`, `delete` and `findAndModify` (a string
-  or a document), with wire-version requirements, but not its meaning or its errors. `find` gets it first;
-  the write commands follow with the write-path phase.
-* What happens for a hint naming no `Ready` index, a hint of the wrong type, and whether a hint can force a
-  collection scan, are open questions. DocumentDB can't settle them: the build tested accepts and ignores
-  all three (observation O3).
+* **Forms.** A string is an index's name. A document is an index's key, matched exactly, directions
+  included (X03). This is how `dropIndexes` already names indexes (#185).
+* **The hinted index** is used with whatever bounds the filter gives its fields, and `all()` for the rest,
+  so a hint the filter doesn't constrain scans the whole index (H05). Results are the same as without the
+  hint (R01–R04): the residual is the whole filter, so only the work done differs. A hinted index provides
+  the sort only by the usual rule; otherwise the matches are sorted in memory (H10, H11).
+* **`_id_`**, by name or as `{_id: 1}` (H06, H07), is the record store: Invar keeps records in `_id`
+  order, so it is the `_id` index `listIndexes` reports. Bounds on `_id` narrow it.
+* **`{$natural: <value>}`** forces a scan of the record store with no index. Any value is accepted
+  (X12). `-1` doesn't need a reverse scan: without a sort, no order is promised (see Order without a
+  sort).
+* **Errors**, as DocumentDB returns them:
+
+  | Hint | Reply | Cases |
+  |---|---|---|
+  | Neither a string nor a document | code 14 `TypeMismatch`, `The BSON field 'hint' has an incorrect type '<type>'; it should be of type 'string'.` | X04–X06, X09 |
+  | Names no `Ready` index; the empty string; the empty document; `$natural` with other fields | code 2 `BadValue`, `index specified by index hint is not found: hint provided does not correspond to an existing index` | X01–X03, X07, X08, X14 |
+  | Any valid form, on a collection that doesn't exist | not an error: no documents | X11 |
+
+  The type is checked when the command is parsed, so a wrong type is an error even on a collection that
+  doesn't exist (X13). An index that is still being built counts as not existing; DocumentDB can't show
+  this, so it's Invar's own rule, following "only `Ready` definitions are considered".
+* **`$natural` sort.** DocumentDB rejects a `$natural` sort with a non-`$natural` hint (X10). Invar rejects
+  every `$natural` sort already (`sort.rs`), and keeps doing so. If it supports one later, it adopts X10's
+  error.
+* **Other commands.** `find` gets `hint` first. Until then, and for the write commands until the
+  write-path phase, a `hint` stays rejected as unsupported, as it is today. On DocumentDB, `update` and
+  `delete` don't check their hint at all, and `findAndModify` checks only its type (W01–W04, W09–W11). See
+  Unresolved Questions. Invar has no `count`, `aggregate` or `distinct`; when it does, they take `find`'s
+  errors (W05, W06).
 
 ### `explain`
 
-**Decision:** `explain` reports what kind of scan ran and which index it used, using the shape observed
-from DocumentDB (observations O1 and O2):
+**Decision:** `explain` reports what kind of scan ran and which index it used, in the shape observed on
+DocumentDB 1.2.0 (cases E.., in the same results):
 
-* `queryPlanner.winningPlan`: a tree of stages, each `{stage, inputStage?}`. The stages Invar produces are
-  `COLLSCAN`, `IXSCAN` (with `indexName`), `FETCH` (above an index scan), `SORT` (an in-memory sort) and
-  `LIMIT`/`SKIP`, plus the `_id` point read (stage name to be confirmed by experiment). Index bounds are
-  reported on the `IXSCAN` stage.
-* `executionStats` (at that verbosity): `nReturned`, `totalKeysExamined`, `totalDocsExamined` and
-  `executionTimeMillis`, overall and per stage, from `ScanCounters`.
-* `explainVersion` and `command` as observed.
+* **What can be explained:** `find`. Explaining `update`, `delete` or `findAndModify` fails with code 2
+  `BadValue`, `Unrecognized explain command.`, as on DocumentDB (W07, W08, E10). Explaining any other
+  command fails the same way; that part is Invar's own rule.
+* **Verbosity:** `queryPlanner` when omitted (E13), `executionStats`, and `allPlansExecution`, which gives
+  the same as `executionStats` (E08) because only one plan is considered. An unknown verbosity is accepted
+  and treated as `queryPlanner` (E09).
+* **Reply:** `explainVersion: 2`, `queryPlanner` with `namespace` and `winningPlan`, `executionStats` at
+  those verbosities, and `ok`.
+* **`winningPlan`** is a tree of stages: `{stage, inputStage}`, or `inputStages` for `OR`. From leaf up:
 
-Fields DocumentDB reports that describe its own storage (block-cache counts, cost estimates) are not
-reproduced. Which verbosities to support beyond `queryPlanner` and `executionStats`, and `explain` around
-`update`, `delete` and `findAndModify`, are to be settled by further experiments.
+  | Access path | Stages | Cases |
+  |---|---|---|
+  | `_id` point read, or the record store narrowed by `_id` bounds or a hint of `_id_` | `FETCH <- IXSCAN(_id_)` | E01, H06 |
+  | Index scan | `FETCH <- IXSCAN(<name>)` | H01, E05 |
+  | Record store, not narrowed (no usable index, or a `$natural` hint) | `COLLSCAN` | see below |
+  | In-memory sort above the access path | `SORT` with `sortKey` | E03, H11 |
+  | A `limit` (with or without `skip`) | `LIMIT` on top; no stage for `skip` | E04, H10 |
+  | `$or` as a union (phase 3) | `OR` above one `IXSCAN` per branch | E06 |
+
+  `IXSCAN` reports `indexName`, `direction: "Forward"`, and `indexUsage` with `isMultiKey` and `bounds`
+  (one human-readable string, not meant to be parsed; its notation is settled in implementation).
+
+  **A departure from DocumentDB 1.2.0:** it never reports `COLLSCAN`. A scan with no usable index, or with
+  a `$natural` hint, shows as `IXSCAN(_id_)` (E02, E11, H08, H09). Invar reports `COLLSCAN`, as
+  DocumentDB 0.104 did (pilot), because it tells the user no index helped. See Unresolved Questions.
+* **`executionStats`:** `nReturned`, `executionTimeMillis`, `totalKeysExamined`, `totalDocsExamined`, and
+  `executionStages`, the same tree with `nReturned` per stage and `totalKeysExamined` on `IXSCAN` (E07),
+  from `ScanCounters`.
+
+DocumentDB also reports `command` (as a string in its own format), `currentDateTime`, cost estimates,
+filter conditions per stage and storage counters. Invar does not reproduce them.
 
 ### Observability
 
@@ -502,8 +543,10 @@ Until then such queries narrow with the index and sort in memory (as in the exam
 * **Integration (Deno).** Each case runs its queries with and without a `hint`, and against an unindexed
   copy of the collection, and compares results. `explain` asserts the plan and the keys and documents
   examined, not wall time.
-* **Behaviour against DocumentDB.** Where semantics are unclear, the same query runs against DocumentDB
-  and Invar and the replies are compared. Each conclusion is recorded with its source (see Sources).
+* **Behaviour against DocumentDB.** Where semantics are unclear, an experiment in
+  `mongo/papertrail/experiments/DocumentDB` runs the commands against DocumentDB and records the replies.
+  The integration tests then assert the behaviour Invar adopts. Each conclusion is recorded with its
+  source (see Sources).
 * **Workloads.** The Axon sample app (capture its command log first and turn the shapes into integration
   cases). Other candidate workloads need checking against the clean-room rule: run as unmodified clients,
   without reading code that isn't Apache-licensed.
@@ -517,8 +560,8 @@ Until then such queries narrow with the index and sort in memory (as in the exam
      re-planning after a drop.
 
    This is what Axon's reads need.
-2. **Write paths** through the planner, removing `find_matches`' workaround; `hint` and `explain` on the
-   write commands.
+2. **Write paths** through the planner, removing `find_matches`' workaround; `hint` on the write
+   commands (see Unresolved Questions). `explain` of them stays an error, as on DocumentDB.
 3. **Later:** `$or` as a union of index scans, reverse scans once `kv` has them, `IndexStats` and a cost
    function over the whole execution (see Pathological queries), complement bounds for negations, dotted
    paths through arrays (as a shared abstraction).
@@ -568,30 +611,28 @@ observations are kept apart.
 * **Decisions** by the maintainer, recorded in this addendum: order without a sort; documents that change
   between `getMore` batches; re-planning after an index drop; dotted paths through arrays deferred;
   `hint` forces the access path; `explain` reports the scan and index; no truncating range cap, with a cost
-  function later.
+  function later; `hint`'s errors and `explain`'s shape taken from DocumentDB, openly.
 * **DocumentDB documentation**, documented: the repository (`microsoft/documentdb`, commit `39b6e84`)
-  has no user documentation of `hint` or of `explain`'s output. The project's documentation site was not
-  reachable from the environment used.
-* **DocumentDB experiments**, observed: the `documentdb-local` container image (digest
-  `sha256:0fcf634531c1917ad0855ff9f4354aca0a5c5d8e435f08250568deb37eeb0ad5`, `buildInfo` version 7.0.0),
-  run on 2026-12-04 with the MongoDB Node driver, on a 5,000-document collection with indexes `{a: 1}`,
-  `{a: 1, b: -1}` and a multikey `{tags: 1}`:
-  * **O1.** `explain` with `queryPlanner` verbosity returns `queryPlanner.winningPlan` as a tree of stages
-    (`stage`, `inputStage`). Observed stages: `COLLSCAN`, `IXSCAN` (with `indexName` and the filter
-    conditions applied to the index), `FETCH` above `IXSCAN`, `SORT`, `LIMIT`.
-  * **O2.** With `executionStats` verbosity it adds `executionStats` with `nReturned`,
-    `executionTimeMillis`, `totalDocsExamined`, `totalKeysExamined` and a per-stage `executionStages` tree.
-    The reply also carries `explainVersion: 2` and the explained `command`.
-  * **O3.** `hint` on `find` had no visible effect: hinting `{a: 1}` by name or by key still used
-    `{a: 1, b: -1}`; `{$natural: 1}` still used an index; a hint naming no index, or of type int, returned
-    results without an error.
+  has no user documentation of `hint` or of `explain`'s output. Its `CHANGELOG.md` lists support for index
+  hints on find, aggregate, count and distinct under v0.106-0 (August 29, 2025). The project's
+  documentation site was not reachable from the environment used.
+* **DocumentDB experiments**, observed, in `mongo/papertrail/experiments/DocumentDB` (how they were run,
+  and each case's command and reply, are recorded there):
+  * **`results/2026-12-04-pg17-1.2.0`**: DocumentDB 1.2.0 (image
+    `ghcr.io/documentdb/documentdb/documentdb-local:pg17-1.2.0`, digest
+    `sha256:1d40546ccf53a0229f98a0848b7c3d6d74dc35a9fa535a1d1c8f70e3bed10d23`), on a 5,000-document
+    collection with indexes `{a: 1}`, `{a: 1, b: -1}` and a multikey `{tags: 1}`. The source of every
+    case id (H.., R.., X.., W.., E..) cited in `hint` and `explain`.
+  * **`results/2026-12-04-0.104-pilot`**, superseded: DocumentDB 0.104, which predates `hint` support and
+    ignored every hint. Cited only for the `COLLSCAN` stage it reported on a two-document collection.
 
 # Unresolved Questions
 
-> **Open Question:** `hint` errors and `$natural`. What should a hint naming no `Ready` index, or of the
-> wrong type, return? Can a hint force a collection scan, and how is it spelled? Neither the papertrail
-> research nor DocumentDB (O3) settles this.
+> **Open Question:** `hint` on `update`, `delete` and `findAndModify`. DocumentDB accepts any hint on
+> `update` and `delete`, including one naming no index or of the wrong type, and checks only the type on
+> `findAndModify` (code 9 `FailedToParse`). Whether a valid hint changes their access path can't be
+> observed, since they can't be explained. Should Invar mirror that, or apply `find`'s rules (force the
+> hinted index, and the same errors)?
 
-> **Open Question:** `explain` beyond `find` with `queryPlanner`/`executionStats`: other verbosities,
-> `explain` around write commands, and the stage name for an `_id` point read. To be settled by further
-> DocumentDB experiments.
+> **Open Question:** a record-store scan that nothing narrows. This addendum reports `COLLSCAN`, as
+> DocumentDB 0.104 did; DocumentDB 1.2.0 reports `IXSCAN(_id_)`. Is the departure wanted?
