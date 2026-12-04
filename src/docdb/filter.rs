@@ -709,4 +709,80 @@ mod tests {
             assert!(Filter::parse(&bad).is_err(), "accepted {bad}");
         }
     }
+
+    // ---- filter comparisons agree with the index key encoding ----
+    //
+    // Index bounds will be points for `$eq` and `$in`, and intervals within
+    // the operand's type class for range operators. They select exactly the
+    // values this module matches only if encodings are equal exactly when
+    // `values_equal` says the values are, order as `compare_scalars` orders
+    // them, and each type class `compare_scalars` orders is one unbroken run
+    // of encodings.
+
+    use crate::test_values::{encoded, indexable, Rng};
+
+    #[test]
+    fn equal_values_have_equal_index_keys() {
+        let mut r = Rng(0xE0A1_5EED);
+        let values: Vec<Bson> = (0..500).map(|_| indexable(&mut r, 0)).collect();
+        for a in &values {
+            for b in &values {
+                assert_eq!(
+                    values_equal(a, b),
+                    encoded(a) == encoded(b),
+                    "{a:?} vs {b:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn range_comparisons_follow_index_key_order_within_a_type_class() {
+        let mut r = Rng(0x2A4E_5EED);
+        let mut values: Vec<Bson> = (0..500).map(|_| indexable(&mut r, 0)).collect();
+        for a in &values {
+            for b in &values {
+                if let Some(ord) = compare_scalars(a, b) {
+                    assert_eq!(encoded(a).cmp(&encoded(b)), ord, "{a:?} vs {b:?}");
+                }
+            }
+        }
+
+        // One value of each class `compare_scalars` orders.
+        let classes = [
+            Bson::Null,
+            Bson::Int32(0),
+            Bson::String(String::new()),
+            Bson::ObjectId(ObjectId::from_bytes([0; 12])),
+            Bson::Boolean(false),
+            Bson::DateTime(bson::DateTime::from_millis(0)),
+            Bson::Timestamp(bson::Timestamp {
+                time: 0,
+                increment: 0,
+            }),
+        ];
+        let class_of = |v: &Bson| classes.iter().position(|c| compare_scalars(v, c).is_some());
+        values.sort_by_key(encoded);
+        let mut finished = vec![];
+        let mut current = None;
+        for v in &values {
+            let class = class_of(v);
+            if class != current {
+                if let Some(c) = current {
+                    finished.push(c);
+                }
+                if let Some(c) = class {
+                    assert!(
+                        !finished.contains(&c),
+                        "{:?} values don't form one run of encodings",
+                        classes[c]
+                    );
+                }
+                current = class;
+            }
+        }
+        // Every class turned up, so each was checked.
+        finished.extend(current);
+        assert_eq!(finished.len(), classes.len());
+    }
 }
