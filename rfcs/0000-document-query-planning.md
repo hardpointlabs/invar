@@ -356,6 +356,10 @@ access path → Filter (whole filter) → Sort (if not provided) → Skip → Li
 lands it returns whatever order the access path produces, and `skip`/`limit` without a `sort` may select
 different documents than before. Tests that rely on `_id` order without a `sort` must add one.
 
+**Decision:** the same holds for writes that change one document. An `update` with `multi: false`, a
+`delete` with `limit: 1`, and a `findAndModify` without a `sort` change the first match their access path
+yields, which with an index need not be the match with the lowest `_id`. The read stops at that match.
+
 ### `hint`
 
 **Decision:** `hint` forces the access path. The planner does not second-guess it. Its forms and errors
@@ -460,7 +464,8 @@ limit is the existing sort memory cap.
   planner. Whether a later statement should match a document an earlier one changed is the existing
   behaviour and doesn't change.
 * Today `find_matches` reads all targets before the first write and returns them in id order. Index-driven
-  targets keep that: collected, then written in id order.
+  targets keep that: collected, then written in id order. A statement that changes one document takes the
+  first match the access path yields (see Order without a sort).
 
 `findAndModify` with a sort uses the same "provides sort" rule. This phase can land after reads.
 
@@ -612,7 +617,8 @@ observations are kept apart.
 * **Papertrail research** (`mongo/papertrail/research`), documented: the shape of `hint` on `find`
   (`05-core-command-specifications.md`, `find` command body), on update and delete statements and on
   `findAndModify`, with their wire-version requirements.
-* **Decisions** by the maintainer, recorded in this addendum: order without a sort; documents that change
+* **Decisions** by the maintainer, recorded in this addendum: order without a sort, for `find` and for
+  writes that change one document; documents that change
   between `getMore` batches; re-planning after an index drop; dotted paths through arrays deferred;
   `hint` forces the access path; `explain` reports the scan and index; no truncating range cap, with a cost
   function later; `hint`'s errors and `explain`'s shape taken from DocumentDB, openly, except that `update`,

@@ -603,7 +603,7 @@ test("unsupported updates are rejected, not ignored", async (db) => {
   // Upserting with update operators isn't supported yet, even when something matches.
   const upsert = await db.command({ update: "c", updates: [{ q: { _id: 1 }, u: { $set: { n: 2 } }, upsert: true }] });
   assertEquals(upsert.writeErrors?.[0]?.code, 2);
-  for (const option of [{ collation: { locale: "en" } }, { arrayFilters: [{ x: 1 }] }, { hint: "x" }]) {
+  for (const option of [{ collation: { locale: "en" } }, { arrayFilters: [{ x: 1 }] }]) {
     const reply = await db.command({ update: "c", updates: [{ q: {}, u: { $set: { n: 2 } }, ...option }] });
     assertEquals(reply.writeErrors?.[0]?.code, 2, JSON.stringify(option));
   }

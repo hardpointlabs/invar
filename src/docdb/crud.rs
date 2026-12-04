@@ -24,7 +24,10 @@
 //! [`MAX_SORT_BYTES`]; a `find` that matches more fails rather than use the
 //! memory.
 //!
-//! Write commands don't use the planner yet: they scan the records.
+//! Write commands find their targets through the planner too (with a
+//! `hint`, if a statement has one), reading every target before writing
+//! any. Without a `sort`, a statement that changes one document changes the
+//! first match its access path yields.
 //!
 //! # Writes
 //!
@@ -45,7 +48,7 @@
 //! ([`Context::gates`]) for its whole run, reruns included, so no index is
 //! built or dropped under it.
 
-use std::collections::{BTreeSet, HashSet, VecDeque};
+use std::collections::VecDeque;
 
 use bson::{doc, Bson, Document};
 use document::{Collection, DocumentId, IndexScan, IndexScanSpec, Scan, ScanSpec, Stored};
@@ -55,7 +58,7 @@ use crate::command::{Command, Context, MAX_WRITE_BATCH_SIZE};
 use crate::cursor::{CursorSource, CursorState, Passed, ReadCursor, Resume};
 use crate::error::{index_error, write_error, CommandError, ErrorCode};
 use crate::filter::Filter;
-use crate::namespace::{encode_id, id_lookup_is_exact, prepare_insert, Namespace};
+use crate::namespace::{encode_id, prepare_insert, Namespace};
 use crate::plan::{self, Access, Hint, Plan};
 use crate::projection::{project_all, Projection};
 use crate::sort::SortSpec;
@@ -149,22 +152,37 @@ impl FindCommand {
 }
 
 /// Plans `find`'s read in `tx`'s snapshot. `None` if the read can only be
-/// empty: a hint that names no index, on a collection that doesn't exist,
-/// isn't an error (as on DocumentDB).
+/// empty (see [`plan_read`]).
 pub(crate) async fn plan_find(
     tx: &dyn Tx,
     collection: &Collection,
     find: &FindCommand,
 ) -> Result<Option<Plan>, CommandError> {
-    let indexes = collection.indexes(tx).await?;
-    match plan::plan(
+    plan_read(
+        tx,
+        collection,
         &find.filter,
         find.sort.as_ref(),
-        &indexes,
         find.hint.as_ref(),
-    ) {
+    )
+    .await
+}
+
+/// Plans a read in `tx`'s snapshot, against the collection's `Ready`
+/// indexes. `None` if the read can only be empty: a hint that names no
+/// index, on a collection that doesn't exist, isn't an error (as on
+/// DocumentDB). On a collection that does, it is [`plan::hint_not_found`].
+async fn plan_read(
+    tx: &dyn Tx,
+    collection: &Collection,
+    filter: &Filter,
+    sort: Option<&SortSpec>,
+    hint: Option<&Hint>,
+) -> Result<Option<Plan>, CommandError> {
+    let indexes = collection.indexes(tx).await?;
+    match plan::plan(filter, sort, &indexes, hint) {
         Ok(plan) => Ok(Some(plan)),
-        Err(_) if find.hint.is_some() && !collection.exists(tx).await? => Ok(None),
+        Err(_) if hint.is_some() && !collection.exists(tx).await? => Ok(None),
         Err(e) => Err(e),
     }
 }
@@ -550,7 +568,7 @@ pub async fn delete(ctx: &Context, cmd: Command<'_>) -> Result<Document, Command
     if is_set(body.get("let")) {
         return Err(bad_value("delete option 'let' is not supported"));
     }
-    let statements: Vec<Result<(Filter, bool), Document>> = statements(cmd, "deletes")?
+    let statements: Vec<Result<DeleteStatement, Document>> = statements(cmd, "deletes")?
         .iter()
         .enumerate()
         .map(|(i, s)| parse_delete(s).map_err(|e| write_error(i, e.code, e.message)))
@@ -561,7 +579,7 @@ pub async fn delete(ctx: &Context, cmd: Command<'_>) -> Result<Document, Command
     let mut attempt = 0;
     loop {
         let tx = ctx.store.begin(true, TxIsolation::Snapshot).await?;
-        let deleted = delete_all(&*tx, &collection, &statements, ordered).await;
+        let deleted = delete_all(&*tx, &collection, &ns, &statements, ordered).await;
         let (n, errors) = match deleted {
             Ok(deleted) => deleted,
             Err(e) => {
@@ -580,9 +598,16 @@ pub async fn delete(ctx: &Context, cmd: Command<'_>) -> Result<Document, Command
     }
 }
 
-/// A delete statement: `{q: <filter>, limit: 0 | 1}`. Returns the filter
-/// and whether to delete only the first match.
-fn parse_delete(statement: &Document) -> Result<(Filter, bool), CommandError> {
+/// A delete statement: `{q: <filter>, limit: 0 | 1, hint}`.
+#[derive(Debug)]
+struct DeleteStatement {
+    filter: Filter,
+    /// Delete only the first match.
+    one: bool,
+    hint: Option<Hint>,
+}
+
+fn parse_delete(statement: &Document) -> Result<DeleteStatement, CommandError> {
     let filter = match statement.get("q") {
         Some(Bson::Document(q)) => Filter::parse(q)?,
         _ => return Err(bad_value("delete statement needs a 'q' document")),
@@ -592,90 +617,55 @@ fn parse_delete(statement: &Document) -> Result<(Filter, bool), CommandError> {
         Some(1) => true,
         _ => return Err(bad_value("delete statement 'limit' must be 0 or 1")),
     };
-    for option in ["collation", "hint"] {
-        if is_set(statement.get(option)) {
-            return Err(bad_value(format!(
-                "delete option '{option}' is not supported"
-            )));
-        }
+    if is_set(statement.get("collation")) {
+        return Err(bad_value("delete option 'collation' is not supported"));
     }
-    Ok((filter, one))
+    let hint = statement.get("hint").map(Hint::parse).transpose()?;
+    Ok(DeleteStatement { filter, one, hint })
 }
 
 async fn delete_all(
     tx: &dyn Tx,
     collection: &Collection,
-    statements: &[Result<(Filter, bool), Document>],
+    ns: &Namespace,
+    statements: &[Result<DeleteStatement, Document>],
     ordered: bool,
 ) -> Result<(usize, Vec<Document>), CommandError> {
     let mut n = 0;
     let mut errors = vec![];
-    // Documents deleted by earlier statements, which a scan in this
-    // transaction may still return.
-    let mut deleted = HashSet::new();
-    for statement in statements {
-        match statement {
-            Err(write_error) => {
-                errors.push(write_error.clone());
-                if ordered {
-                    break;
-                }
-            }
-            Ok((filter, one)) => {
-                for id in matching_ids(tx, collection, filter, *one, &deleted).await? {
-                    if collection.delete(tx, &id).await? {
-                        n += 1;
-                        deleted.insert(id);
+    for (i, statement) in statements.iter().enumerate() {
+        let failure = match statement {
+            Err(write_error) => write_error.clone(),
+            Ok(s) => {
+                match find_matches(tx, collection, ns, &s.filter, s.hint.as_ref(), s.one).await? {
+                    Ok(matches) => {
+                        for (id, _) in matches {
+                            if collection.delete(tx, &id).await? {
+                                n += 1;
+                            }
+                        }
+                        continue;
                     }
+                    Err(e) => write_error(i, e.code, e.message),
                 }
             }
+        };
+        errors.push(failure);
+        if ordered {
+            break;
         }
     }
     Ok((n, errors))
 }
 
-/// The ids of the documents `filter` matches, leaving out `excluded`: all of
-/// them, or only the first.
-async fn matching_ids(
-    tx: &dyn Tx,
-    collection: &Collection,
-    filter: &Filter,
-    one: bool,
-    excluded: &HashSet<DocumentId>,
-) -> Result<Vec<DocumentId>, CommandError> {
-    if let Some(id) = filter.id_equality().filter(|id| id_lookup_is_exact(id)) {
-        let id = encode_id(id)?;
-        let found = collection.get(tx, &id).await?;
-        return Ok(match found {
-            Some(stored) if !excluded.contains(&id) && filter.matches(&stored.doc) => vec![id],
-            _ => vec![],
-        });
-    }
-    let mut scan = collection.scan(tx, ScanSpec::default()).await?;
-    let mut ids = vec![];
-    let result = async {
-        while let Some(stored) = scan.next().await? {
-            if !excluded.contains(&stored.id) && filter.matches(&stored.doc) {
-                ids.push(stored.id);
-                if one {
-                    break;
-                }
-            }
-        }
-        Ok::<_, CommandError>(())
-    }
-    .await;
-    scan.close().await?;
-    result.map(|()| ids)
-}
-
-/// An update statement: `{q: <filter>, u: <update>, multi, upsert}`.
+/// An update statement: `{q: <filter>, u: <update>, multi, upsert, hint}`.
 #[derive(Debug)]
 struct UpdateStatement {
     filter: Filter,
     update: Update,
     multi: bool,
     upsert: bool,
+    hint: Option<Hint>,
 }
 
 fn parse_update(statement: &Document) -> Result<UpdateStatement, CommandError> {
@@ -689,13 +679,14 @@ fn parse_update(statement: &Document) -> Result<UpdateStatement, CommandError> {
     };
     let multi = bool_field(statement, "multi", false)?;
     let upsert = bool_field(statement, "upsert", false)?;
-    for option in ["collation", "arrayFilters", "hint", "sort"] {
+    for option in ["collation", "arrayFilters", "sort"] {
         if is_set(statement.get(option)) {
             return Err(bad_value(format!(
                 "update option '{option}' is not supported"
             )));
         }
     }
+    let hint = statement.get("hint").map(Hint::parse).transpose()?;
     if multi && matches!(update, Update::Replacement(_)) {
         return Err(bad_value(
             "a multi update must use update operators, not a replacement",
@@ -710,6 +701,7 @@ fn parse_update(statement: &Document) -> Result<UpdateStatement, CommandError> {
         update,
         multi,
         upsert,
+        hint,
     })
 }
 
@@ -794,12 +786,10 @@ async fn update_all(
     ordered: bool,
 ) -> Result<Result<UpdateOutcome, Partial>, CommandError> {
     let mut outcome = UpdateOutcome::default();
-    // Documents written by earlier statements.
-    let mut touched = BTreeSet::new();
     for (i, statement) in statements.iter().enumerate() {
         let failure = match statement {
             Err(write_error) => write_error.clone(),
-            Ok(s) => match update_one(tx, collection, ns, s, &mut touched).await? {
+            Ok(s) => match update_one(tx, collection, ns, s).await? {
                 Ok(UpdateResult::Updated { matched, modified }) => {
                     outcome.matched += matched;
                     outcome.modified += modified;
@@ -860,9 +850,12 @@ async fn update_one(
     collection: &Collection,
     ns: &Namespace,
     s: &UpdateStatement,
-    touched: &mut BTreeSet<DocumentId>,
 ) -> Result<Result<UpdateResult, StatementError>, CommandError> {
-    let matches = find_matches(tx, collection, &s.filter, !s.multi, touched).await?;
+    let matches =
+        match find_matches(tx, collection, ns, &s.filter, s.hint.as_ref(), !s.multi).await? {
+            Ok(matches) => matches,
+            Err(e) => return Ok(Err(e.into())),
+        };
     if matches.is_empty() {
         if !s.upsert {
             return Ok(Ok(UpdateResult::Updated {
@@ -872,12 +865,9 @@ async fn update_one(
         }
         return Ok(
             match upsert(tx, collection, ns, &s.update, &s.filter).await? {
-                Ok((id, doc)) => {
-                    touched.insert(id);
-                    Ok(UpdateResult::Upserted(
-                        doc.get("_id").cloned().unwrap_or(Bson::Null),
-                    ))
-                }
+                Ok((_, doc)) => Ok(UpdateResult::Upserted(
+                    doc.get("_id").cloned().unwrap_or(Bson::Null),
+                )),
                 Err(e) => Err(e.into()),
             },
         );
@@ -901,7 +891,6 @@ async fn update_one(
                 partial: written > 0,
             }));
         }
-        touched.insert(id.clone());
     }
     Ok(Ok(UpdateResult::Updated {
         matched: matches.len(),
@@ -979,61 +968,60 @@ pub(crate) fn statement_error(
     }
 }
 
-/// The documents `filter` matches as `tx` sees them, in id order: all of
-/// them, or only the first. `touched` are the ids this command has already
-/// written in `tx`. A scan isn't relied on to show a transaction's own
-/// writes, so those documents are read with point reads instead.
+/// The documents a write statement's `filter` matches as `tx` sees them,
+/// read through the planner (`hint` forcing the access path): all of them,
+/// in id order, or the first the access path yields. In a write transaction
+/// a scan sees what the transaction wrote before it began, so a statement
+/// sees the writes of the statements before it.
+///
+/// The outer error fails the command; the inner one, a hint that names no
+/// index, is the statement's.
 async fn find_matches(
     tx: &dyn Tx,
     collection: &Collection,
+    ns: &Namespace,
     filter: &Filter,
+    hint: Option<&Hint>,
     one: bool,
-    touched: &BTreeSet<DocumentId>,
-) -> Result<Vec<(DocumentId, Document)>, CommandError> {
-    if let Some(id) = filter.id_equality().filter(|id| id_lookup_is_exact(id)) {
-        let id = encode_id(id)?;
-        return Ok(match collection.get(tx, &id).await? {
-            Some(stored) if filter.matches(&stored.doc) => vec![(id, stored.doc)],
-            _ => vec![],
-        });
-    }
+) -> Result<Result<Vec<(DocumentId, Document)>, CommandError>, CommandError> {
+    let indexes = collection.indexes(tx).await?;
+    // Planning fails only for a hint that names no index.
+    let plan = match plan::plan(filter, None, &indexes, hint) {
+        Ok(plan) => plan,
+        // Not an error on a collection that doesn't exist (see `plan_read`).
+        Err(_) if !collection.exists(tx).await? => return Ok(Ok(vec![])),
+        Err(e) => return Ok(Err(e)),
+    };
     let mut found = vec![];
-    let mut scan = collection.scan(tx, ScanSpec::default()).await?;
-    let scanned = async {
-        while let Some(stored) = scan.next().await? {
-            if !touched.contains(&stored.id) && filter.matches(&stored.doc) {
-                found.push((stored.id, stored.doc));
-                if one {
-                    break;
-                }
-            }
-        }
-        Ok::<_, CommandError>(())
-    }
-    .await;
-    scan.close().await?;
-    scanned?;
-    for id in touched {
-        if let Some(stored) = collection.get(tx, id).await? {
-            if filter.matches(&stored.doc) {
-                found.push((stored.id, stored.doc));
-            }
-        }
-    }
+    let mut stats = ReadStats::default();
+    read_matches(
+        tx,
+        collection,
+        &plan.access,
+        filter,
+        &[],
+        None,
+        &mut stats,
+        |stored, _| {
+            found.push((stored.id, stored.doc));
+            Ok(!one)
+        },
+    )
+    .await?;
+    log_read(ns, &plan.access, &stats, "write");
+    // Written in id order.
     found.sort_by(|a, b| a.0.cmp(&b.0));
-    if one {
-        found.truncate(1);
-    }
-    Ok(found)
+    Ok(Ok(found))
 }
 
 /// `findAndModify` options that aren't implemented. Rejected rather than
 /// ignored.
-const UNSUPPORTED_FIND_AND_MODIFY_OPTIONS: &[&str] = &["arrayFilters", "collation", "hint", "let"];
+const UNSUPPORTED_FIND_AND_MODIFY_OPTIONS: &[&str] = &["arrayFilters", "collation", "let"];
 
 /// `findAndModify`: updates or removes one document and returns it, before
 /// or after the change. With a `sort`, the first match in that order is the
-/// one changed; otherwise the first in id order.
+/// one changed; otherwise the first the access path yields. A `hint`
+/// forces the access path, with `find`'s rules and errors.
 pub async fn find_and_modify(ctx: &Context, cmd: Command<'_>) -> Result<Document, CommandError> {
     let body = cmd.body;
     let ns = Namespace::new(cmd.db, string_field(body, "findAndModify")?)?;
@@ -1047,6 +1035,7 @@ pub async fn find_and_modify(ctx: &Context, cmd: Command<'_>) -> Result<Document
     let return_new = bool_field(body, "new", false)?;
     let upsert_requested = bool_field(body, "upsert", false)?;
     let projection = parse_projection(body.get("fields"), "fields")?;
+    let hint = body.get("hint").map(Hint::parse).transpose()?;
     let update = match body.get("update") {
         None | Some(Bson::Null) => None,
         Some(u) => Some(Update::parse(u)?),
@@ -1086,6 +1075,7 @@ pub async fn find_and_modify(ctx: &Context, cmd: Command<'_>) -> Result<Document
             &ns,
             &filter,
             sort.as_ref(),
+            hint.as_ref(),
             change.as_ref(),
             upsert_requested,
             return_new,
@@ -1127,35 +1117,15 @@ async fn modify_one(
     ns: &Namespace,
     filter: &Filter,
     sort: Option<&SortSpec>,
+    hint: Option<&Hint>,
     update: Option<&Update>,
     upsert_requested: bool,
     return_new: bool,
 ) -> Result<(Option<Document>, Document), CommandError> {
     let target = match sort {
-        Some(sort) => match read_sorted(
-            tx,
-            collection,
-            &Access::CollScan,
-            filter,
-            &[],
-            sort,
-            0,
-            Some(1),
-            &mut ReadStats::default(),
-        )
-        .await?
-        .pop_front()
-        {
-            Some(doc) => {
-                let id = doc.get("_id").ok_or_else(|| {
-                    CommandError::new(ErrorCode::InternalError, "stored document has no _id")
-                })?;
-                Some((encode_id(id)?, doc))
-            }
-            None => None,
-        },
-        None => find_matches(tx, collection, filter, true, &BTreeSet::new())
-            .await?
+        Some(sort) => first_sorted(tx, collection, ns, filter, sort, hint).await?,
+        None => find_matches(tx, collection, ns, filter, hint, true)
+            .await??
             .pop(),
     };
 
@@ -1193,6 +1163,65 @@ async fn modify_one(
             ))
         }
         None => Ok((None, doc! { "n": 0, "updatedExisting": false })),
+    }
+}
+
+/// The first document `filter` matches in `sort` order, read through the
+/// planner. Ties are broken by id, as for a sorted `find`.
+async fn first_sorted(
+    tx: &dyn Tx,
+    collection: &Collection,
+    ns: &Namespace,
+    filter: &Filter,
+    sort: &SortSpec,
+    hint: Option<&Hint>,
+) -> Result<Option<(DocumentId, Document)>, CommandError> {
+    let Some(plan) = plan_read(tx, collection, filter, Some(sort), hint).await? else {
+        return Ok(None);
+    };
+    let mut stats = ReadStats::default();
+    if plan.sort_provided {
+        // The access path's first match is the first in order.
+        let mut first = None;
+        read_matches(
+            tx,
+            collection,
+            &plan.access,
+            filter,
+            &[],
+            None,
+            &mut stats,
+            |stored, _| {
+                first = Some((stored.id, stored.doc));
+                Ok(false)
+            },
+        )
+        .await?;
+        log_read(ns, &plan.access, &stats, "write");
+        return Ok(first);
+    }
+    let first = read_sorted(
+        tx,
+        collection,
+        &plan.access,
+        filter,
+        &[],
+        sort,
+        0,
+        Some(1),
+        &mut stats,
+    )
+    .await?
+    .pop_front();
+    log_read(ns, &plan.access, &stats, "write");
+    match first {
+        Some(doc) => {
+            let id = doc.get("_id").ok_or_else(|| {
+                CommandError::new(ErrorCode::InternalError, "stored document has no _id")
+            })?;
+            Ok(Some((encode_id(id)?, doc)))
+        }
+        None => Ok(None),
     }
 }
 
@@ -1817,7 +1846,7 @@ mod sort_tests {
 /// scan of the records, and cursors that survive index changes.
 #[cfg(test)]
 mod plan_tests {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::sync::Arc;
 
     use super::*;
@@ -2050,6 +2079,174 @@ mod plan_tests {
         for name in ["a_1", "b_-1", "u_1", "_id_"] {
             assert!(by_index.get(name).is_some_and(|n| *n > 5), "{by_index:?}");
         }
+    }
+
+    /// Every document in `collection`, by `_id`.
+    async fn contents(ctx: &Context, collection: &str) -> Vec<Document> {
+        let reply = ok(ctx, doc! { "find": collection, "batchSize": 1000 }).await;
+        let (id, mut docs) = cursor(&reply);
+        assert_eq!(id, 0);
+        docs.sort_by_key(|d| d.get("_id").unwrap().to_string());
+        docs
+    }
+
+    /// Documents as bytes, so that NaN equals itself.
+    fn encoded(docs: &[Document]) -> Vec<Vec<u8>> {
+        docs.iter()
+            .map(|d| {
+                let mut out = vec![];
+                d.to_writer(&mut out).unwrap();
+                out
+            })
+            .collect()
+    }
+
+    /// Writes find their targets through the planner: multi-document writes
+    /// leave the same documents as on an unindexed copy, and single-document
+    /// writes change as many.
+    #[tokio::test]
+    async fn planned_writes_match_an_unindexed_copy() {
+        let ctx = context().await;
+        let mut r = Rng(0x5eed_1234_abcd_0002);
+        let mut docs = vec![];
+        for i in 0..80 {
+            let mut d = doc! { "_id": i };
+            for field in ["a", "b"] {
+                if r.below(5) > 0 {
+                    d.insert(field, random_value(&mut r));
+                }
+            }
+            docs.push(d);
+        }
+        ok(
+            &ctx,
+            doc! { "createIndexes": "c", "indexes": [
+                { "key": { "a": 1 }, "name": "a_1" },
+                { "key": { "b": -1, "a": 1 }, "name": "b_-1_a_1" },
+            ] },
+        )
+        .await;
+        run(
+            &ctx,
+            doc! { "insert": "c", "documents": docs.clone(), "ordered": false },
+        )
+        .await;
+        // The same documents: the compound index refuses none of them, or
+        // the comparison below would fail at once.
+        run(
+            &ctx,
+            doc! { "insert": "p", "documents": docs, "ordered": false },
+        )
+        .await;
+        assert_eq!(
+            encoded(&contents(&ctx, "c").await),
+            encoded(&contents(&ctx, "p").await)
+        );
+
+        let mut planned = 0;
+        for round in 0..300 {
+            let field = r.pick(&["a", "b"]);
+            let filter = doc! { field: random_condition(&mut r) };
+            let multi = r.below(3) > 0;
+            let command = |collection: &str| {
+                if round % 3 == 0 {
+                    doc! {
+                        "delete": collection,
+                        "deletes": [{ "q": filter.clone(), "limit": if multi { 0 } else { 1 } }],
+                    }
+                } else {
+                    doc! {
+                        "update": collection,
+                        "updates": [{
+                            "q": filter.clone(),
+                            "u": { "$set": { field: round } },
+                            "multi": multi,
+                        }],
+                    }
+                }
+            };
+            let (on_c, on_p) = (command("c"), command("p"));
+            // Through an index, unless the filter is refused.
+            let explained = run(
+                &ctx,
+                doc! { "explain": { "find": "c", "filter": filter.clone() } },
+            )
+            .await;
+            if explained
+                .get_document("queryPlanner")
+                .is_ok_and(|q| index_used(q.get_document("winningPlan").unwrap()).is_some())
+            {
+                planned += 1;
+            }
+            let (c, p) = (run(&ctx, on_c.clone()).await, run(&ctx, on_p).await);
+            assert_eq!(c.get("n"), p.get("n"), "{on_c}: {c} vs {p}");
+            assert_eq!(c.get("writeErrors"), p.get("writeErrors"), "{on_c}");
+            if multi {
+                assert_eq!(
+                    encoded(&contents(&ctx, "c").await),
+                    encoded(&contents(&ctx, "p").await),
+                    "{on_c}"
+                );
+            } else {
+                // A different document may have been chosen: start again
+                // from the same contents.
+                let now: Vec<Document> = contents(&ctx, "c").await;
+                ok(
+                    &ctx,
+                    doc! { "delete": "p", "deletes": [{ "q": {}, "limit": 0 }] },
+                )
+                .await;
+                if !now.is_empty() {
+                    ok(&ctx, doc! { "insert": "p", "documents": now }).await;
+                }
+            }
+        }
+        assert!(planned > 50, "{planned} writes used an index");
+    }
+
+    /// A later statement of one command sees what earlier ones wrote, through
+    /// an index too.
+    #[tokio::test]
+    async fn later_statements_see_earlier_ones_through_an_index() {
+        let ctx = context().await;
+        ok(
+            &ctx,
+            doc! { "createIndexes": "c", "indexes": [{ "key": { "a": 1 }, "name": "a_1" }] },
+        )
+        .await;
+        seed_numbers(&ctx, 20).await;
+        for hint in [
+            Bson::String("a_1".into()),
+            Bson::Document(doc! { "$natural": 1 }),
+        ] {
+            let reply = ok(&ctx, doc! { "update": "c", "updates": [
+                { "q": { "a": 3 }, "u": { "$set": { "a": 103 } }, "hint": hint.clone() },
+                { "q": { "a": 103 }, "u": { "$set": { "a": 3, "seen": true } }, "hint": hint.clone() },
+                { "q": { "a": { "$gte": 100 } }, "u": { "$set": { "a": -1 } }, "multi": true, "hint": hint.clone() },
+            ] })
+            .await;
+            assert_eq!(reply.get_i32("n").ok(), Some(2), "{hint}: {reply}");
+            let reply = ok(
+                &ctx,
+                doc! { "delete": "c", "deletes": [
+                    { "q": { "a": 4 }, "limit": 1, "hint": hint.clone() },
+                    { "q": { "a": 4 }, "limit": 1, "hint": hint.clone() },
+                ] },
+            )
+            .await;
+            assert_eq!(reply.get_i32("n").ok(), Some(1), "{hint}: {reply}");
+            ok(
+                &ctx,
+                doc! { "insert": "c", "documents": [{ "_id": 1000, "a": 4 }] },
+            )
+            .await;
+            ok(&ctx, doc! { "update": "c", "updates": [{ "q": { "seen": true }, "u": { "$unset": { "seen": 1 } } }] }).await;
+        }
+        let docs = contents(&ctx, "c").await;
+        assert!(
+            docs.iter().all(|d| d.get_i32("a").unwrap() != -1),
+            "{docs:?}"
+        );
     }
 
     async fn seed_numbers(ctx: &Context, n: i32) {
