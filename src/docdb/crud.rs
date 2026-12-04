@@ -6,17 +6,25 @@
 //! `find` reads its first batch from one snapshot. If more documents may
 //! follow, it opens a cursor (see [`crate::cursor`]) that `getMore` pages
 //! through. A batch ends at `batchSize` documents, at the `find`'s `limit`, or
-//! once it holds [`MAX_BATCH_BYTES`] of documents (always at least one). An
-//! `_id` equality filter on a scalar is answered by reading that one record;
-//! anything else scans the collection in key order and filters each document.
-//! Without a `sort` documents come back in key order.
+//! once it holds [`MAX_BATCH_BYTES`] of documents (always at least one).
 //!
-//! With a `sort` (see [`crate::sort`]) the matching documents are all read,
-//! sorted, and cut down by `skip` and `limit` before the first batch is cut.
-//! They can't be paged by position in the collection, so what's left after
-//! the first batch is kept in the cursor, in memory. The documents read are
-//! capped at [`MAX_SORT_BYTES`]; a `find` that matches more fails rather
-//! than use the memory.
+//! Where the documents come from is planned (see [`crate::plan`]): an `_id`
+//! equality on a scalar reads that one record, a filter an index can narrow
+//! scans that index within bounds, and anything else scans the records in
+//! key order. Whatever the access path, every document it yields is checked
+//! against the whole filter. Without a `sort` the order is the access path's
+//! and nothing more is promised. A `hint` forces the access path.
+//!
+//! With a `sort` the chosen index may provide the order; then the read pages
+//! like an unsorted one, and stops at the `limit`. Otherwise (see
+//! [`crate::sort`]) the matching documents are all read, sorted (ties in id
+//! order), and cut down by `skip` and `limit` before the first batch is cut.
+//! They can't be paged by position, so what's left after the first batch is
+//! kept in the cursor, in memory. The documents read are capped at
+//! [`MAX_SORT_BYTES`]; a `find` that matches more fails rather than use the
+//! memory.
+//!
+//! Write commands don't use the planner yet: they scan the records.
 //!
 //! # Writes
 //!
@@ -40,14 +48,15 @@
 use std::collections::{BTreeSet, HashSet, VecDeque};
 
 use bson::{doc, Bson, Document};
-use document::{Collection, DocumentId, Scan, ScanSpec};
+use document::{Collection, DocumentId, IndexScan, IndexScanSpec, Scan, ScanSpec, Stored};
 use kv::kv::{Tx, TxIsolation};
 
 use crate::command::{Command, Context, MAX_WRITE_BATCH_SIZE};
-use crate::cursor::{CursorSource, CursorState};
+use crate::cursor::{CursorSource, CursorState, Passed, ReadCursor, Resume};
 use crate::error::{index_error, write_error, CommandError, ErrorCode};
 use crate::filter::Filter;
 use crate::namespace::{encode_id, id_lookup_is_exact, prepare_insert, Namespace};
+use crate::plan::{self, Access, Hint, Plan};
 use crate::projection::{project_all, Projection};
 use crate::sort::SortSpec;
 use crate::update::Update;
@@ -63,7 +72,6 @@ pub const MAX_SORT_BYTES: usize = 100 * 1024 * 1024;
 /// `find` options that would change which documents come back, or in what
 /// order, and aren't implemented. Rejected rather than ignored.
 const UNSUPPORTED_FIND_OPTIONS: &[&str] = &[
-    "hint",
     "collation",
     "min",
     "max",
@@ -75,65 +83,168 @@ const UNSUPPORTED_FIND_OPTIONS: &[&str] = &[
     "oplogReplay",
 ];
 
-pub async fn find(ctx: &Context, cmd: Command<'_>) -> Result<Document, CommandError> {
-    let body = cmd.body;
-    let ns = Namespace::new(cmd.db, string_field(body, "find")?)?;
-    let filter = parse_filter(body.get("filter"))?;
-    for option in UNSUPPORTED_FIND_OPTIONS {
-        if is_set(body.get(*option)) {
-            return Err(bad_value(format!(
-                "find option '{option}' is not supported"
-            )));
+/// A parsed `find` (also what `explain` explains).
+#[derive(Debug, Clone)]
+pub(crate) struct FindCommand {
+    pub ns: Namespace,
+    pub filter: Filter,
+    pub skip: u64,
+    pub limit: Option<u64>,
+    /// Return one batch and close the cursor (`singleBatch`, or a negative
+    /// `limit`).
+    pub single_batch: bool,
+    pub batch_size: Option<u64>,
+    pub sort: Option<SortSpec>,
+    pub projection: Option<Projection>,
+    pub hint: Option<Hint>,
+}
+
+impl FindCommand {
+    pub fn parse(cmd: Command<'_>) -> Result<Self, CommandError> {
+        let body = cmd.body;
+        let ns = Namespace::new(cmd.db, string_field(body, "find")?)?;
+        let filter = parse_filter(body.get("filter"))?;
+        for option in UNSUPPORTED_FIND_OPTIONS {
+            if is_set(body.get(*option)) {
+                return Err(bad_value(format!(
+                    "find option '{option}' is not supported"
+                )));
+            }
         }
+        let skip = non_negative(body, "skip")?.unwrap_or(0);
+        // A negative limit means "this many, in one batch".
+        let (limit, negative_limit) = match integer(body, "limit")? {
+            Some(l) if l < 0 => (Some(l.unsigned_abs()), true),
+            Some(0) | None => (None, false),
+            Some(l) => (Some(l as u64), false),
+        };
+        let single_batch = negative_limit || bool_field(body, "singleBatch", false)?;
+        let batch_size = non_negative(body, "batchSize")?.filter(|n| *n > 0);
+
+        let sort = match body.get("sort") {
+            None | Some(Bson::Null) => None,
+            Some(Bson::Document(d)) => SortSpec::parse(d)?,
+            Some(_) => return Err(bad_value("'sort' must be a document")),
+        };
+        let projection = parse_projection(body.get("projection"), "projection")?;
+        let hint = body.get("hint").map(Hint::parse).transpose()?;
+        Ok(Self {
+            ns,
+            filter,
+            skip,
+            limit,
+            single_batch,
+            batch_size,
+            sort,
+            projection,
+            hint,
+        })
     }
-    let skip = non_negative(body, "skip")?.unwrap_or(0);
-    // A negative limit means "this many, in one batch".
-    let (limit, negative_limit) = match integer(body, "limit")? {
-        Some(l) if l < 0 => (Some(l.unsigned_abs()), true),
-        Some(0) | None => (None, false),
-        Some(l) => (Some(l as u64), false),
-    };
-    let single_batch = negative_limit || bool_field(body, "singleBatch", false)?;
-    let batch_size = non_negative(body, "batchSize")?.filter(|n| *n > 0);
 
-    let sort = match body.get("sort") {
-        None | Some(Bson::Null) => None,
-        Some(Bson::Document(d)) => SortSpec::parse(d)?,
-        Some(_) => return Err(bad_value("'sort' must be a document")),
-    };
-    let projection = parse_projection(body.get("projection"), "projection")?;
+    /// Whether the documents are read and sorted in memory, rather than in
+    /// the access path's order.
+    pub fn sorts_in_memory(&self, plan: &Plan) -> bool {
+        self.sort.is_some() && !plan.sort_provided
+    }
+}
 
+/// Plans `find`'s read in `tx`'s snapshot. `None` if the read can only be
+/// empty: a hint that names no index, on a collection that doesn't exist,
+/// isn't an error (as on DocumentDB).
+pub(crate) async fn plan_find(
+    tx: &dyn Tx,
+    collection: &Collection,
+    find: &FindCommand,
+) -> Result<Option<Plan>, CommandError> {
+    let indexes = collection.indexes(tx).await?;
+    match plan::plan(
+        &find.filter,
+        find.sort.as_ref(),
+        &indexes,
+        find.hint.as_ref(),
+    ) {
+        Ok(plan) => Ok(Some(plan)),
+        Err(_) if find.hint.is_some() && !collection.exists(tx).await? => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+pub async fn find(ctx: &Context, cmd: Command<'_>) -> Result<Document, CommandError> {
+    let find = FindCommand::parse(cmd)?;
+    let ns = find.ns.clone();
     let collection = Collection::open(ns.keyspace());
     let tx = ctx.store.begin(false, TxIsolation::Snapshot).await?;
-    if let Some(sort) = sort {
-        let sorted = read_sorted(&*tx, &collection, &filter, &sort, skip, limit).await;
-        tx.discard();
-        let mut buffer = sorted?;
-        let docs = take_batch(&mut buffer, min_some(batch_size, limit));
-        let docs = project_all(projection.as_ref(), docs);
-        let id = if buffer.is_empty() || single_batch {
-            0
-        } else {
-            ctx.cursors.open(CursorState {
-                ns: ns.clone(),
-                source: CursorSource::Sorted(buffer),
-                remaining: None,
-                projection,
-            })
+    let read = async {
+        let Some(plan) = plan_find(&*tx, &collection, &find).await? else {
+            return Ok(None);
         };
-        return Ok(cursor_reply(id, &ns, "firstBatch", docs));
-    }
-    let batch = read_batch(
-        &*tx,
-        &collection,
-        &filter,
-        None,
-        skip,
-        min_some(batch_size, limit),
-    )
-    .await;
+        let mut stats = ReadStats::default();
+        let read = if find.sorts_in_memory(&plan) {
+            let sort = find.sort.as_ref().expect("sorts in memory");
+            let sorted = read_sorted(
+                &*tx,
+                &collection,
+                &plan.access,
+                &find.filter,
+                &[],
+                sort,
+                find.skip,
+                find.limit,
+                &mut stats,
+            )
+            .await?;
+            FirstRead::Sorted(sorted)
+        } else {
+            let batch = read_batch(
+                &*tx,
+                &collection,
+                &plan.access,
+                &find.filter,
+                &[],
+                None,
+                find.skip,
+                min_some(find.batch_size, find.limit),
+                &mut stats,
+            )
+            .await?;
+            FirstRead::Batch(batch)
+        };
+        log_read(&ns, &plan.access, &stats, "find");
+        Ok::<_, CommandError>(Some((plan, read)))
+    };
+    let read = read.await;
     tx.discard();
-    let batch = batch?;
+    let Some((plan, read)) = read? else {
+        return Ok(cursor_reply(0, &ns, "firstBatch", vec![]));
+    };
+
+    let FindCommand {
+        filter,
+        limit,
+        single_batch,
+        batch_size,
+        sort,
+        projection,
+        ..
+    } = find;
+    let batch = match read {
+        FirstRead::Sorted(mut buffer) => {
+            let docs = take_batch(&mut buffer, min_some(batch_size, limit));
+            let docs = project_all(projection.as_ref(), docs);
+            let id = if buffer.is_empty() || single_batch {
+                0
+            } else {
+                ctx.cursors.open(CursorState {
+                    ns: ns.clone(),
+                    source: CursorSource::Sorted(buffer),
+                    remaining: None,
+                    projection,
+                })
+            };
+            return Ok(cursor_reply(id, &ns, "firstBatch", docs));
+        }
+        FirstRead::Batch(batch) => batch,
+    };
 
     let remaining = limit.map(|l| l - batch.docs.len() as u64);
     let docs = project_all(projection.as_ref(), batch.docs);
@@ -141,10 +252,13 @@ pub async fn find(ctx: &Context, cmd: Command<'_>) -> Result<Document, CommandEr
         Some(resume_after) if !single_batch && remaining != Some(0) => {
             ctx.cursors.open(CursorState {
                 ns: ns.clone(),
-                source: CursorSource::Scan {
+                source: CursorSource::Read(Box::new(ReadCursor {
                     filter,
-                    resume_after,
-                },
+                    sort,
+                    access: plan.access,
+                    resume_after: Some(resume_after),
+                    passed: vec![],
+                })),
                 remaining,
                 projection,
             })
@@ -152,6 +266,12 @@ pub async fn find(ctx: &Context, cmd: Command<'_>) -> Result<Document, CommandEr
         _ => 0,
     };
     Ok(cursor_reply(id, &ns, "firstBatch", docs))
+}
+
+/// A `find`'s first read: a batch, or every match sorted in memory.
+enum FirstRead {
+    Batch(Batch),
+    Sorted(VecDeque<Document>),
 }
 
 pub async fn get_more(ctx: &Context, cmd: Command<'_>) -> Result<Document, CommandError> {
@@ -178,56 +298,135 @@ pub async fn get_more(ctx: &Context, cmd: Command<'_>) -> Result<Document, Comma
         )));
     }
 
-    let max_docs = min_some(batch_size, state.remaining);
-    let (filter, resume_after) = match &mut state.source {
-        CursorSource::Sorted(buffer) => {
-            // Nothing to read: the documents were taken at the `find`.
-            let docs = project_all(state.projection.as_ref(), take_batch(buffer, batch_size));
-            if buffer.is_empty() {
-                // Exhausted: the cursor stays closed.
-                return Ok(cursor_reply(0, &state.ns, "nextBatch", docs));
+    let cursor = match &state.source {
+        CursorSource::Sorted(_) => None,
+        CursorSource::Read(cursor) => Some(cursor.clone()),
+    };
+    if let Some(cursor) = cursor {
+        let collection = Collection::open(state.ns.keyspace());
+        let read = async {
+            let tx = ctx.store.begin(false, TxIsolation::Snapshot).await?;
+            let next = read_next(&*tx, &collection, &state, cursor, batch_size).await;
+            tx.discard();
+            next
+        };
+        match read.await {
+            Ok(Next::Batch(mut cursor, batch)) => {
+                state.remaining = state.remaining.map(|r| r - batch.docs.len() as u64);
+                let docs = project_all(state.projection.as_ref(), batch.docs);
+                return match batch.resume_after {
+                    Some(next) if state.remaining != Some(0) => {
+                        cursor.resume_after = Some(next);
+                        state.source = CursorSource::Read(cursor);
+                        let reply = cursor_reply(id, &state.ns, "nextBatch", docs);
+                        ctx.cursors.restore(id, state);
+                        Ok(reply)
+                    }
+                    // Exhausted: the cursor stays closed.
+                    _ => Ok(cursor_reply(0, &state.ns, "nextBatch", docs)),
+                };
             }
-            let reply = cursor_reply(id, &state.ns, "nextBatch", docs);
-            ctx.cursors.restore(id, state);
-            return Ok(reply);
+            // Re-planned to a sort in memory: served below.
+            Ok(Next::Sorted(buffer)) => state.source = CursorSource::Sorted(buffer),
+            Err(e) => {
+                // Nothing was returned, so the client may try again.
+                ctx.cursors.restore(id, state);
+                return Err(e);
+            }
         }
-        CursorSource::Scan {
-            filter,
-            resume_after,
-        } => (filter.clone(), resume_after.clone()),
-    };
-
-    let collection = Collection::open(state.ns.keyspace());
-    let read = async {
-        let tx = ctx.store.begin(false, TxIsolation::Snapshot).await?;
-        let batch = read_batch(&*tx, &collection, &filter, Some(resume_after), 0, max_docs).await;
-        tx.discard();
-        batch
-    };
-    let batch = match read.await {
-        Ok(batch) => batch,
-        Err(e) => {
-            // Nothing was returned, so the client may try again.
-            ctx.cursors.restore(id, state);
-            return Err(e);
-        }
-    };
-
-    state.remaining = state.remaining.map(|r| r - batch.docs.len() as u64);
-    let docs = project_all(state.projection.as_ref(), batch.docs);
-    match batch.resume_after {
-        Some(next) if state.remaining != Some(0) => {
-            state.source = CursorSource::Scan {
-                filter,
-                resume_after: next,
-            };
-            let reply = cursor_reply(id, &state.ns, "nextBatch", docs);
-            ctx.cursors.restore(id, state);
-            Ok(reply)
-        }
-        // Exhausted: the cursor stays closed.
-        _ => Ok(cursor_reply(0, &state.ns, "nextBatch", docs)),
     }
+
+    let CursorSource::Sorted(buffer) = &mut state.source else {
+        unreachable!("a read cursor was served above");
+    };
+    // Nothing to read: the documents were taken already.
+    let docs = project_all(state.projection.as_ref(), take_batch(buffer, batch_size));
+    if buffer.is_empty() {
+        // Exhausted: the cursor stays closed.
+        return Ok(cursor_reply(0, &state.ns, "nextBatch", docs));
+    }
+    let reply = cursor_reply(id, &state.ns, "nextBatch", docs);
+    ctx.cursors.restore(id, state);
+    Ok(reply)
+}
+
+/// What a `getMore` of a [`ReadCursor`] read.
+enum Next {
+    /// A batch, and the cursor (re-planned, maybe) to resume.
+    Batch(Box<ReadCursor>, Batch),
+    /// The cursor was re-planned to a sort in memory: every remaining match,
+    /// sorted and limited.
+    Sorted(VecDeque<Document>),
+}
+
+/// Reads a [`ReadCursor`]'s next batch in `tx`'s snapshot, re-planning
+/// first if its index has been dropped or has become multikey since it was
+/// planned (query planning RFC, "Index dropped between batches: re-plan").
+async fn read_next(
+    tx: &dyn Tx,
+    collection: &Collection,
+    state: &CursorState,
+    mut cursor: Box<ReadCursor>,
+    batch_size: Option<u64>,
+) -> Result<Next, CommandError> {
+    if let Access::Index(old) = &cursor.access {
+        let indexes = collection.indexes(tx).await?;
+        // Ids are never reused, so the same id is the same index. One that
+        // has become multikey may no longer give the bounds or the order it
+        // was planned for.
+        let current = indexes
+            .iter()
+            .any(|d| d.id == old.def.id && d.multikey == old.def.multikey);
+        if !current {
+            if let Some(Resume::Entry(position)) = &cursor.resume_after {
+                cursor
+                    .passed
+                    .push(Passed::new(old.def.clone(), &old.bounds, position.clone())?);
+            }
+            // A hint named the old index: the new plan isn't hinted.
+            let plan = plan::plan(&cursor.filter, cursor.sort.as_ref(), &indexes, None)?;
+            tracing::debug!(
+                ns = %state.ns.full_name(),
+                dropped = %old.def.name,
+                access = %describe(&plan.access),
+                "index changed under a cursor, re-planned"
+            );
+            cursor.access = plan.access;
+            cursor.resume_after = None;
+            if let (Some(sort), false) = (&cursor.sort, plan.sort_provided) {
+                let mut stats = ReadStats::default();
+                let sorted = read_sorted(
+                    tx,
+                    collection,
+                    &cursor.access,
+                    &cursor.filter,
+                    &cursor.passed,
+                    sort,
+                    0,
+                    state.remaining,
+                    &mut stats,
+                )
+                .await?;
+                log_read(&state.ns, &cursor.access, &stats, "getMore");
+                return Ok(Next::Sorted(sorted));
+            }
+        }
+    }
+    let mut stats = ReadStats::default();
+    let batch = read_batch(
+        tx,
+        collection,
+        &cursor.access,
+        &cursor.filter,
+        &cursor.passed,
+        cursor.resume_after.as_ref(),
+        0,
+        min_some(batch_size, state.remaining),
+        &mut stats,
+    )
+    .await?;
+    log_read(&state.ns, &cursor.access, &stats, "getMore");
+    Ok(Next::Batch(cursor, batch))
 }
 
 pub async fn kill_cursors(ctx: &Context, cmd: Command<'_>) -> Result<Document, CommandError> {
@@ -933,9 +1132,19 @@ async fn modify_one(
     return_new: bool,
 ) -> Result<(Option<Document>, Document), CommandError> {
     let target = match sort {
-        Some(sort) => match read_sorted(tx, collection, filter, sort, 0, Some(1))
-            .await?
-            .pop_front()
+        Some(sort) => match read_sorted(
+            tx,
+            collection,
+            &Access::CollScan,
+            filter,
+            &[],
+            sort,
+            0,
+            Some(1),
+            &mut ReadStats::default(),
+        )
+        .await?
+        .pop_front()
         {
             Some(doc) => {
                 let id = doc.get("_id").ok_or_else(|| {
@@ -991,60 +1200,247 @@ async fn modify_one(
 struct Batch {
     docs: Vec<Document>,
     /// Where the next batch starts; `None` if there are no more documents.
-    resume_after: Option<DocumentId>,
+    resume_after: Option<Resume>,
 }
 
-/// Reads up to `max_docs` (unbounded if `None`) documents matching `filter`,
-/// starting after `start_after`, having first passed over `skip` matches.
+/// What a read did, for `explain` and the debug log.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ReadStats {
+    /// Index entries read (an `_id` lookup, or a record read as the `_id`
+    /// index, counts as one).
+    pub keys_examined: u64,
+    /// Documents fetched.
+    pub docs_examined: u64,
+    /// Documents the access path yielded (an index scan yields a document
+    /// once, however many of its entries it reads).
+    pub yielded: u64,
+    /// Documents that matched the filter and hadn't been returned before a
+    /// re-plan, `skip` included.
+    pub matched: u64,
+}
+
+/// An open access path.
+enum Source<'a> {
+    /// The record an `_id` lookup found, until it is taken.
+    One(Option<Stored>),
+    /// Records in id order. `as_id_index`: each counts as an `_id` key read.
+    Records {
+        scan: Scan,
+        as_id_index: bool,
+    },
+    Index(IndexScan<'a>),
+}
+
+impl<'a> Source<'a> {
+    async fn open(
+        tx: &'a dyn Tx,
+        collection: &'a Collection,
+        access: &Access,
+        resume_after: Option<&Resume>,
+        stats: &mut ReadStats,
+    ) -> Result<Source<'a>, CommandError> {
+        let wrong_resume = || {
+            CommandError::new(
+                ErrorCode::InternalError,
+                "cursor position doesn't fit its plan",
+            )
+        };
+        Ok(match access {
+            Access::IdLookup(id) => {
+                if resume_after.is_some() {
+                    // The one record was read already.
+                    return Ok(Source::One(None));
+                }
+                stats.keys_examined += 1;
+                let stored = collection.get(tx, &encode_id(id)?).await?;
+                stats.docs_examined += u64::from(stored.is_some());
+                Source::One(stored)
+            }
+            Access::CollScan | Access::IdIndexScan => {
+                let start_after = match resume_after {
+                    None => None,
+                    Some(Resume::Record(id)) => Some(id.clone()),
+                    Some(Resume::Entry(_)) => return Err(wrong_resume()),
+                };
+                Source::Records {
+                    scan: collection.scan(tx, ScanSpec { start_after }).await?,
+                    as_id_index: matches!(access, Access::IdIndexScan),
+                }
+            }
+            Access::Index(plan) => {
+                let resume_after = match resume_after {
+                    None => None,
+                    Some(Resume::Entry(position)) => Some(position.clone()),
+                    Some(Resume::Record(_)) => return Err(wrong_resume()),
+                };
+                let spec = IndexScanSpec {
+                    index: plan.def.id,
+                    bounds: plan.bounds.clone(),
+                    resume_after,
+                };
+                Source::Index(collection.index_scan(tx, spec).await?)
+            }
+        })
+    }
+
+    /// The next document and its position.
+    async fn next(
+        &mut self,
+        stats: &mut ReadStats,
+    ) -> Result<Option<(Stored, Resume)>, CommandError> {
+        let next = match self {
+            Source::One(stored) => stored.take().map(|s| {
+                let id = s.id.clone();
+                (s, Resume::Record(id))
+            }),
+            Source::Records { scan, as_id_index } => {
+                let next = scan.next().await?;
+                if next.is_some() {
+                    stats.docs_examined += 1;
+                    stats.keys_examined += u64::from(*as_id_index);
+                }
+                next.map(|s| {
+                    let id = s.id.clone();
+                    (s, Resume::Record(id))
+                })
+            }
+            Source::Index(scan) => {
+                let before = scan.counters();
+                let next = scan.next().await?;
+                let after = scan.counters();
+                stats.keys_examined += after.keys_examined - before.keys_examined;
+                stats.docs_examined += after.docs_examined - before.docs_examined;
+                next.map(|hit| (hit.stored, Resume::Entry(hit.position)))
+            }
+        };
+        stats.yielded += u64::from(next.is_some());
+        Ok(next)
+    }
+
+    async fn close(self) -> Result<(), CommandError> {
+        match self {
+            Source::One(_) => Ok(()),
+            Source::Records { scan, .. } => Ok(scan.close().await?),
+            Source::Index(scan) => Ok(scan.close().await?),
+        }
+    }
+}
+
+/// Reads documents from `access` that match `filter` and that no read in
+/// `passed` returned already, calling `each` with each and its position
+/// until it returns false.
+#[allow(clippy::too_many_arguments)]
+async fn read_matches(
+    tx: &dyn Tx,
+    collection: &Collection,
+    access: &Access,
+    filter: &Filter,
+    passed: &[Passed],
+    resume_after: Option<&Resume>,
+    stats: &mut ReadStats,
+    mut each: impl FnMut(Stored, Resume) -> Result<bool, CommandError>,
+) -> Result<(), CommandError> {
+    let mut source = Source::open(tx, collection, access, resume_after, stats).await?;
+    let read = async {
+        while let Some((stored, position)) = source.next(stats).await? {
+            if !filter.matches(&stored.doc) || passed.iter().any(|p| p.returned(&stored)) {
+                continue;
+            }
+            stats.matched += 1;
+            if !each(stored, position)? {
+                break;
+            }
+        }
+        Ok::<_, CommandError>(())
+    }
+    .await;
+    source.close().await?;
+    read
+}
+
+/// Reads up to `max_docs` (unbounded if `None`) documents matching `filter`
+/// from `access`, starting after `resume_after`, having first passed over
+/// `skip` matches.
+#[allow(clippy::too_many_arguments)]
 async fn read_batch(
     tx: &dyn Tx,
     collection: &Collection,
+    access: &Access,
     filter: &Filter,
-    start_after: Option<DocumentId>,
-    skip: u64,
+    passed: &[Passed],
+    resume_after: Option<&Resume>,
+    mut skip: u64,
     max_docs: Option<u64>,
+    stats: &mut ReadStats,
 ) -> Result<Batch, CommandError> {
-    if let Some(id) = filter.id_equality().filter(|id| id_lookup_is_exact(id)) {
-        // At most one document can match, so it all fits in the first batch.
-        let mut docs = vec![];
-        if start_after.is_none() && skip == 0 {
-            if let Some(stored) = collection.get(tx, &encode_id(id)?).await? {
-                if filter.matches(&stored.doc) {
-                    docs.push(stored.doc);
-                }
+    let mut docs = vec![];
+    let mut bytes = 0;
+    let mut last = None;
+    // Whether the batch ended before the access path did.
+    let mut cut = false;
+    read_matches(
+        tx,
+        collection,
+        access,
+        filter,
+        passed,
+        resume_after,
+        stats,
+        |stored, position| {
+            if skip > 0 {
+                skip -= 1;
+                return Ok(true);
             }
-        }
-        return Ok(Batch {
-            docs,
-            resume_after: None,
-        });
-    }
-
-    let mut scan = collection.scan(tx, ScanSpec { start_after }).await?;
-    let batch = fill_batch(&mut scan, filter, skip, max_docs).await;
-    scan.close().await?;
-    batch
+            let len = encoded_len(&stored.doc);
+            if !docs.is_empty() && bytes + len > MAX_BATCH_BYTES {
+                // Full. The next batch starts after the last document returned,
+                // so it reads this one again.
+                cut = true;
+                return Ok(false);
+            }
+            bytes += len;
+            docs.push(stored.doc);
+            last = Some(position);
+            cut = max_docs.is_some_and(|max| docs.len() as u64 >= max);
+            Ok(!cut)
+        },
+    )
+    .await?;
+    // An `_id` lookup has nothing after its one document.
+    let more = cut && !matches!(access, Access::IdLookup(_));
+    Ok(Batch {
+        docs,
+        resume_after: if more { last } else { None },
+    })
 }
 
-/// Reads every document `filter` matches, sorted, with `skip` and then
-/// `limit` applied. Fails if the matches add up to more than
-/// [`MAX_SORT_BYTES`].
+/// Reads every document `filter` matches from `access`, less those a read
+/// in `passed` returned already, sorted, with `skip` and then `limit`
+/// applied. Documents that tie in the sort stay in id order. Fails if the
+/// matches add up to more than [`MAX_SORT_BYTES`].
+#[allow(clippy::too_many_arguments)]
 async fn read_sorted(
     tx: &dyn Tx,
     collection: &Collection,
+    access: &Access,
     filter: &Filter,
+    passed: &[Passed],
     sort: &SortSpec,
     skip: u64,
     limit: Option<u64>,
+    stats: &mut ReadStats,
 ) -> Result<VecDeque<Document>, CommandError> {
-    let mut scan = collection.scan(tx, ScanSpec::default()).await?;
     let mut keyed = vec![];
     let mut bytes = 0;
-    let read = async {
-        while let Some(stored) = scan.next().await? {
-            if !filter.matches(&stored.doc) {
-                continue;
-            }
+    read_matches(
+        tx,
+        collection,
+        access,
+        filter,
+        passed,
+        None,
+        stats,
+        |stored, _| {
             bytes += encoded_len(&stored.doc);
             if bytes > MAX_SORT_BYTES {
                 return Err(CommandError::new(
@@ -1052,24 +1448,98 @@ async fn read_sorted(
                     format!("sort exceeded the memory limit of {MAX_SORT_BYTES} bytes"),
                 ));
             }
-            keyed.push((sort.key(&stored.doc)?, stored.doc));
-        }
-        Ok::<_, CommandError>(())
-    }
-    .await;
-    scan.close().await?;
-    read?;
+            keyed.push((sort.key(&stored.doc)?, stored.id, stored.doc));
+            Ok(true)
+        },
+    )
+    .await?;
 
-    // Stable, so documents that tie stay in key order.
-    keyed.sort_by(|a, b| sort.compare(&a.0, &b.0));
+    keyed.sort_by(|a, b| sort.compare(&a.0, &b.0).then_with(|| a.1.cmp(&b.1)));
     let skip = usize::try_from(skip).unwrap_or(usize::MAX);
     let limit = limit.map_or(usize::MAX, |l| usize::try_from(l).unwrap_or(usize::MAX));
     Ok(keyed
         .into_iter()
         .skip(skip)
         .take(limit)
-        .map(|(_, doc)| doc)
+        .map(|(_, _, doc)| doc)
         .collect())
+}
+
+/// Runs `find`'s read to the end, as `explain` with `executionStats` does:
+/// what it examined and how many documents it returns.
+pub(crate) async fn execute_find(
+    tx: &dyn Tx,
+    collection: &Collection,
+    find: &FindCommand,
+    plan: &Plan,
+) -> Result<(ReadStats, u64), CommandError> {
+    let mut stats = ReadStats::default();
+    let returned = match find.sort.as_ref().filter(|_| find.sorts_in_memory(plan)) {
+        Some(sort) => {
+            let sorted = read_sorted(
+                tx,
+                collection,
+                &plan.access,
+                &find.filter,
+                &[],
+                sort,
+                find.skip,
+                find.limit,
+                &mut stats,
+            )
+            .await?;
+            sorted.len() as u64
+        }
+        None => {
+            let mut skip = find.skip;
+            let mut returned = 0;
+            read_matches(
+                tx,
+                collection,
+                &plan.access,
+                &find.filter,
+                &[],
+                None,
+                &mut stats,
+                |_, _| {
+                    if skip > 0 {
+                        skip -= 1;
+                    } else {
+                        returned += 1;
+                    }
+                    Ok(find.limit.is_none_or(|l| returned < l))
+                },
+            )
+            .await?;
+            returned
+        }
+    };
+    log_read(&find.ns, &plan.access, &stats, "explain");
+    Ok((stats, returned))
+}
+
+/// A short description of an access path, for logs.
+pub(crate) fn describe(access: &Access) -> String {
+    match access {
+        Access::IdLookup(_) => "_id lookup".into(),
+        Access::CollScan => "collection scan".into(),
+        Access::IdIndexScan => format!("{} (records)", plan::ID_INDEX),
+        Access::Index(plan) => format!("index {}", plan.def.name),
+    }
+}
+
+/// Logs a planned read and what it did (query planning RFC,
+/// "Observability").
+fn log_read(ns: &Namespace, access: &Access, stats: &ReadStats, command: &str) {
+    tracing::debug!(
+        ns = %ns.full_name(),
+        command,
+        access = %describe(access),
+        keys_examined = stats.keys_examined,
+        docs_examined = stats.docs_examined,
+        matched = stats.matched,
+        "read"
+    );
 }
 
 /// Takes up to `max_docs` (unbounded if `None`) documents off the front of
@@ -1090,48 +1560,6 @@ fn take_batch(buffer: &mut VecDeque<Document>, max_docs: Option<u64>) -> Vec<Doc
         docs.push(buffer.pop_front().expect("front exists"));
     }
     docs
-}
-
-async fn fill_batch(
-    scan: &mut Scan,
-    filter: &Filter,
-    mut skip: u64,
-    max_docs: Option<u64>,
-) -> Result<Batch, CommandError> {
-    let mut docs = vec![];
-    let mut bytes = 0;
-    let mut last_id = None;
-    while let Some(stored) = scan.next().await? {
-        if !filter.matches(&stored.doc) {
-            continue;
-        }
-        if skip > 0 {
-            skip -= 1;
-            continue;
-        }
-        let len = encoded_len(&stored.doc);
-        if !docs.is_empty() && bytes + len > MAX_BATCH_BYTES {
-            // Full. The next batch starts after the last document returned,
-            // so it reads this one again.
-            return Ok(Batch {
-                docs,
-                resume_after: last_id,
-            });
-        }
-        bytes += len;
-        docs.push(stored.doc);
-        last_id = Some(stored.id);
-        if max_docs.is_some_and(|max| docs.len() as u64 >= max) {
-            return Ok(Batch {
-                docs,
-                resume_after: last_id,
-            });
-        }
-    }
-    Ok(Batch {
-        docs,
-        resume_after: None,
-    })
 }
 
 pub(crate) fn cursor_reply(
@@ -1381,6 +1809,411 @@ mod sort_tests {
         ] {
             let reply = run(&ctx, doc! { "find": "c", "sort": sort.clone() }).await;
             assert_eq!(reply.get_str("codeName").ok(), Some("BadValue"), "{sort}");
+        }
+    }
+}
+
+/// Planned reads (query planning RFC, "Testing"): the same results as a
+/// scan of the records, and cursors that survive index changes.
+#[cfg(test)]
+mod plan_tests {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::command::{self, Connection};
+    use crate::test_values::{indexable, Rng};
+
+    async fn run(ctx: &Context, body: Document) -> Document {
+        let mut conn = Connection::new(1);
+        let cmd = Command {
+            db: "d",
+            body: &body,
+            sequences: &[],
+        };
+        command::run(ctx, &mut conn, cmd).await
+    }
+
+    async fn ok(ctx: &Context, body: Document) -> Document {
+        let reply = run(ctx, body.clone()).await;
+        assert_eq!(
+            reply
+                .get_f64("ok")
+                .ok()
+                .or(reply.get_i32("ok").ok().map(f64::from)),
+            Some(1.0),
+            "{body} -> {reply}"
+        );
+        reply
+    }
+
+    async fn context() -> Context {
+        Context::new(Arc::new(kv::slate::SlateDb::in_memory().await.unwrap()), 0)
+    }
+
+    fn cursor(reply: &Document) -> (i64, Vec<Document>) {
+        let cursor = reply
+            .get_document("cursor")
+            .unwrap_or_else(|_| panic!("{reply}"));
+        let batch = cursor
+            .get_array("firstBatch")
+            .or_else(|_| cursor.get_array("nextBatch"))
+            .unwrap();
+        let docs = batch
+            .iter()
+            .map(|d| d.as_document().unwrap().clone())
+            .collect();
+        (cursor.get_i64("id").unwrap(), docs)
+    }
+
+    async fn get_more(ctx: &Context, id: i64, batch_size: i64) -> (i64, Vec<Document>) {
+        cursor(
+            &ok(
+                ctx,
+                doc! { "getMore": id, "collection": "c", "batchSize": batch_size },
+            )
+            .await,
+        )
+    }
+
+    /// Every document a `find` returns, paging with `getMore`, or its
+    /// error.
+    async fn try_all(ctx: &Context, find: Document) -> Result<Vec<Document>, String> {
+        let reply = run(ctx, find).await;
+        if reply.get_document("cursor").is_err() {
+            return Err(reply.get_str("errmsg").unwrap_or_default().to_string());
+        }
+        let (mut id, mut docs) = cursor(&reply);
+        while id != 0 {
+            let (next, more) = get_more(ctx, id, 3).await;
+            docs.extend(more);
+            id = next;
+        }
+        Ok(docs)
+    }
+
+    fn ids(docs: &[Document]) -> Vec<Bson> {
+        docs.iter().map(|d| d.get("_id").unwrap().clone()).collect()
+    }
+
+    fn sorted_ids(docs: &[Document]) -> Vec<String> {
+        let mut ids: Vec<String> = docs
+            .iter()
+            .map(|d| d.get("_id").unwrap().to_string())
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    async fn winning_stage(ctx: &Context, find: Document) -> Document {
+        let reply = ok(ctx, doc! { "explain": find }).await;
+        reply
+            .get_document("queryPlanner")
+            .unwrap()
+            .get_document("winningPlan")
+            .unwrap()
+            .clone()
+    }
+
+    /// The `IXSCAN` stage's index, if the plan has one.
+    fn index_used(stage: &Document) -> Option<String> {
+        let mut stage = stage;
+        loop {
+            if stage.get_str("stage").ok() == Some("IXSCAN") {
+                return stage.get_str("indexName").ok().map(str::to_string);
+            }
+            stage = stage.get_document("inputStage").ok()?;
+        }
+    }
+
+    fn random_value(r: &mut Rng) -> Bson {
+        // Mostly small numbers, so that ranges and equalities hit.
+        match r.below(4) {
+            0 | 1 => Bson::Int32(r.below(6) as i32),
+            _ => indexable(r, 0),
+        }
+    }
+
+    fn random_condition(r: &mut Rng) -> Bson {
+        let v = random_value(r);
+        match r.below(9) {
+            0 => v,
+            1 => Bson::Document(doc! { "$gt": v }),
+            2 => Bson::Document(doc! { "$gte": v }),
+            3 => Bson::Document(doc! { "$lt": v }),
+            4 => Bson::Document(doc! { "$lte": v, "$gt": random_value(r) }),
+            5 => Bson::Document(doc! { "$in": [v, random_value(r), random_value(r)] }),
+            6 => Bson::Document(doc! { "$exists": false }),
+            7 => Bson::Document(doc! { "$ne": v }),
+            _ => Bson::Document(doc! { "$eq": v }),
+        }
+    }
+
+    /// Planned reads return what a scan of the records returns: the same
+    /// set without a sort, and the same sequence with one.
+    #[tokio::test]
+    async fn planned_reads_match_a_record_scan() {
+        let ctx = context().await;
+        let mut r = Rng(0x5eed_1234_abcd_0001);
+        let mut docs = vec![];
+        for i in 0..150 {
+            let mut d = doc! { "_id": i, "u": i % 50 * 2 + i / 50 };
+            for field in ["a", "b", "c"] {
+                if r.below(5) > 0 {
+                    d.insert(field, random_value(&mut r));
+                }
+            }
+            docs.push(d);
+        }
+        // Parallel arrays on a compound index are refused: those documents
+        // just aren't inserted.
+        let specs = [
+            doc! { "key": { "a": 1 }, "name": "a_1" },
+            doc! { "key": { "b": -1 }, "name": "b_-1" },
+            doc! { "key": { "a": 1, "b": 1 }, "name": "a_1_b_1" },
+            doc! { "key": { "c": 1, "a": -1 }, "name": "c_1_a_-1" },
+            doc! { "key": { "u": 1 }, "name": "u_1", "unique": true },
+        ];
+        ok(
+            &ctx,
+            doc! { "createIndexes": "c", "indexes": specs.to_vec() },
+        )
+        .await;
+        run(
+            &ctx,
+            doc! { "insert": "c", "documents": docs, "ordered": false },
+        )
+        .await;
+
+        let sorts = [
+            doc! { "a": 1 },
+            doc! { "b": -1 },
+            doc! { "a": 1, "b": 1 },
+            doc! { "c": 1, "a": -1 },
+            doc! { "u": 1 },
+            doc! { "a": -1 },
+            doc! { "b": 1, "_id": -1 },
+        ];
+        let mut by_index: BTreeMap<String, usize> = BTreeMap::new();
+        let mut refused = 0;
+        for _ in 0..400 {
+            let mut filter = Document::new();
+            for _ in 0..=r.below(3) {
+                let field = r.pick(&["a", "b", "c", "u", "_id"]);
+                let condition = random_condition(&mut r);
+                if filter.contains_key(field) {
+                    filter = doc! { "$and": [filter, { field: condition }] };
+                } else {
+                    filter.insert(field, condition);
+                }
+            }
+            let mut find = doc! { "find": "c", "filter": filter.clone(), "batchSize": 2 };
+            let sort = (r.below(2) == 0)
+                .then(|| r.pick(&[0, 1, 2, 3, 4, 5, 6]))
+                .map(|i| sorts[i].clone());
+            if let Some(sort) = &sort {
+                find.insert("sort", sort.clone());
+                if r.below(2) == 0 {
+                    find.insert("limit", r.below(10) as i64 + 1);
+                }
+                if r.below(3) == 0 {
+                    find.insert("skip", r.below(5) as i64);
+                }
+            }
+            let mut natural = find.clone();
+            natural.insert("hint", doc! { "$natural": 1 });
+
+            let planned = try_all(&ctx, find.clone()).await;
+            let scanned = try_all(&ctx, natural).await;
+            let (planned, scanned) = match (planned, scanned) {
+                (Ok(planned), Ok(scanned)) => (planned, scanned),
+                // A filter the matcher refuses fails whatever the plan.
+                (planned, scanned) => {
+                    assert_eq!(planned.err(), scanned.err(), "{find}");
+                    refused += 1;
+                    continue;
+                }
+            };
+            if sort.is_some() {
+                assert_eq!(ids(&planned), ids(&scanned), "{find}");
+            } else {
+                assert_eq!(sorted_ids(&planned), sorted_ids(&scanned), "{find}");
+            }
+            let mut explain = find.clone();
+            explain.remove("batchSize");
+            let used = index_used(&winning_stage(&ctx, explain).await).unwrap_or_default();
+            *by_index.entry(used).or_default() += 1;
+        }
+        eprintln!("plans: {by_index:?}, refused: {refused}");
+        assert!(refused < 100, "{refused} of the filters were refused");
+        // The queries exercised the indexes, not only scans of the records.
+        for name in ["a_1", "b_-1", "u_1", "_id_"] {
+            assert!(by_index.get(name).is_some_and(|n| *n > 5), "{by_index:?}");
+        }
+    }
+
+    async fn seed_numbers(ctx: &Context, n: i32) {
+        let docs: Vec<Document> = (0..n)
+            .map(|i| doc! { "_id": i, "a": (i * 7) % n, "b": i % 3 })
+            .collect();
+        ok(ctx, doc! { "insert": "c", "documents": docs }).await;
+    }
+
+    async fn drop_index(ctx: &Context, name: &str) {
+        ok(ctx, doc! { "dropIndexes": "c", "index": name }).await;
+    }
+
+    /// Dropping the index a cursor reads re-plans it: nothing returned twice
+    /// and nothing missed, with no sort.
+    #[tokio::test]
+    async fn cursor_replans_after_its_index_is_dropped() {
+        let ctx = context().await;
+        ok(&ctx, doc! { "createIndexes": "c", "indexes": [{ "key": { "a": 1 }, "name": "a_1" }, { "key": { "b": 1 }, "name": "b_1" }] }).await;
+        seed_numbers(&ctx, 20).await;
+        let find = doc! { "find": "c", "filter": { "a": { "$gte": 3 }, "b": { "$lte": 1 } }, "batchSize": 4 };
+        assert_eq!(
+            index_used(
+                &winning_stage(
+                    &ctx,
+                    doc! { "find": "c", "filter": { "a": { "$gte": 3 }, "b": { "$lte": 1 } } }
+                )
+                .await
+            )
+            .as_deref(),
+            Some("a_1")
+        );
+        let (id, mut docs) = cursor(&run(&ctx, find).await);
+        assert_eq!(docs.len(), 4);
+        drop_index(&ctx, "a_1").await;
+        let (id, more) = get_more(&ctx, id, 3).await;
+        docs.extend(more);
+        // Now on b_1; drop that too, so the read ends on the records.
+        drop_index(&ctx, "b_1").await;
+        let mut id = id;
+        while id != 0 {
+            let (next, more) = get_more(&ctx, id, 3).await;
+            docs.extend(more);
+            id = next;
+        }
+        let expected: Vec<String> = (0..20)
+            .filter(|i| (i * 7) % 20 >= 3 && i % 3 <= 1)
+            .map(|i| Bson::Int32(i).to_string())
+            .collect();
+        let mut expected = expected;
+        expected.sort();
+        assert_eq!(sorted_ids(&docs), expected);
+    }
+
+    /// A sorted cursor whose index is dropped keeps its order: on another
+    /// index that provides the sort, or sorted in memory.
+    #[tokio::test]
+    async fn sorted_cursor_keeps_its_order_after_a_drop() {
+        for other in [Some(doc! { "a": 1, "b": 1 }), None] {
+            let ctx = context().await;
+            let mut indexes = vec![doc! { "key": { "a": 1 }, "name": "a_1" }];
+            if let Some(key) = &other {
+                indexes.push(doc! { "key": key.clone(), "name": "a_1_b_1" });
+            }
+            ok(&ctx, doc! { "createIndexes": "c", "indexes": indexes }).await;
+            seed_numbers(&ctx, 30).await;
+            let filter = doc! { "a": { "$gte": 2 } };
+            let find = doc! { "find": "c", "filter": filter.clone(), "sort": { "a": 1 }, "limit": 20, "batchSize": 5 };
+            let plan = winning_stage(
+                &ctx,
+                doc! { "find": "c", "filter": filter.clone(), "sort": { "a": 1 } },
+            )
+            .await;
+            assert_eq!(index_used(&plan).as_deref(), Some("a_1"));
+            assert_eq!(
+                plan.get_str("stage").ok(),
+                Some("FETCH"),
+                "no sort stage: {plan}"
+            );
+            let (id, mut docs) = cursor(&run(&ctx, find).await);
+            drop_index(&ctx, "a_1").await;
+            let mut id = id;
+            while id != 0 {
+                let (next, more) = get_more(&ctx, id, 4).await;
+                docs.extend(more);
+                id = next;
+            }
+            let a: Vec<i32> = docs.iter().map(|d| d.get_i32("a").unwrap()).collect();
+            assert_eq!(a, (2..22).collect::<Vec<_>>(), "other index {other:?}");
+        }
+    }
+
+    /// An index that becomes multikey under a cursor re-plans it: the
+    /// documents that didn't change are each returned once.
+    #[tokio::test]
+    async fn cursor_replans_when_its_index_becomes_multikey() {
+        let ctx = context().await;
+        ok(
+            &ctx,
+            doc! { "createIndexes": "c", "indexes": [{ "key": { "a": 1 }, "name": "a_1" }] },
+        )
+        .await;
+        seed_numbers(&ctx, 20).await;
+        let filter = doc! { "a": { "$gt": 4, "$lt": 15 } };
+        let (id, mut docs) =
+            cursor(&run(&ctx, doc! { "find": "c", "filter": filter, "batchSize": 3 }).await);
+        // Matches the filter (1 < 4, 20 > 15... no: 20 is in neither, but
+        // 1 < 15 and 20 > 4) without a key in (4, 15).
+        ok(
+            &ctx,
+            doc! { "insert": "c", "documents": [{ "_id": 100, "a": [1, 20] }] },
+        )
+        .await;
+        let mut id = id;
+        while id != 0 {
+            let (next, more) = get_more(&ctx, id, 3).await;
+            docs.extend(more);
+            id = next;
+        }
+        let mut expected: Vec<String> = (0..20)
+            .filter(|i| (5..15).contains(&((i * 7) % 20)))
+            .map(|i| Bson::Int32(i).to_string())
+            .collect();
+        expected.push(Bson::Int32(100).to_string());
+        expected.sort();
+        assert_eq!(sorted_ids(&docs), expected);
+    }
+
+    /// Documents that move in the index between batches may be missed or
+    /// repeated; the ones that don't move are returned exactly once.
+    #[tokio::test]
+    async fn unmoved_documents_are_returned_once() {
+        let ctx = context().await;
+        ok(
+            &ctx,
+            doc! { "createIndexes": "c", "indexes": [{ "key": { "a": 1 }, "name": "a_1" }] },
+        )
+        .await;
+        seed_numbers(&ctx, 40).await;
+        let filter = doc! { "a": { "$gte": 0 } };
+        let (mut id, mut docs) =
+            cursor(&run(&ctx, doc! { "find": "c", "filter": filter, "batchSize": 5 }).await);
+        let mut moved = BTreeSet::new();
+        let mut round = 0;
+        while id != 0 {
+            // Move one document backward and one forward past the cursor.
+            for (target, a) in [(round * 7 % 40, -1 - round), (round * 11 % 40, 100 + round)] {
+                moved.insert(target);
+                ok(&ctx, doc! { "update": "c", "updates": [{ "q": { "_id": target }, "u": { "$set": { "a": a } } }] }).await;
+            }
+            round += 1;
+            let (next, more) = get_more(&ctx, id, 5).await;
+            docs.extend(more);
+            id = next;
+        }
+        let returned: Vec<i32> = docs.iter().map(|d| d.get_i32("_id").unwrap()).collect();
+        for i in 0..40 {
+            if !moved.contains(&i) {
+                assert_eq!(
+                    returned.iter().filter(|r| **r == i).count(),
+                    1,
+                    "{i} in {returned:?}"
+                );
+            }
         }
     }
 }

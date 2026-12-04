@@ -62,6 +62,11 @@ impl SortSpec {
         Ok((!keys.is_empty()).then_some(Self { keys }))
     }
 
+    /// The sort's paths, each with whether it is ascending.
+    pub fn keys(&self) -> &[(FieldPath, bool)] {
+        &self.keys
+    }
+
     /// The values `doc` is ordered by, for use with [`SortSpec::compare`].
     pub fn key(&self, doc: &Document) -> Result<SortKey, CommandError> {
         let mut values = Vec::with_capacity(self.keys.len());
