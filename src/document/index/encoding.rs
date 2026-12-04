@@ -57,7 +57,7 @@ use bson::Bson;
 /// The entry encoding version recorded in each index definition.
 pub const FORMAT: u16 = 1;
 
-mod tag {
+pub(crate) mod tag {
     /// Ends a document or array. Lower than every tag.
     pub const END: u8 = 0x00;
     pub const EMPTY_ARRAY: u8 = 0x01;
@@ -150,6 +150,93 @@ fn encode_payload(v: &Bson, out: &mut Vec<u8>) -> Result<(), Unsupported> {
         other => return Err(Unsupported(other.element_type())),
     }
     Ok(())
+}
+
+/// The length of the encoding at the start of `bytes` (its bitwise
+/// complement if `complemented`: a descending field), or `None` if `bytes`
+/// doesn't start with a whole encoding. Covers the empty array entry and
+/// missing too.
+pub fn encoded_len(bytes: &[u8], complemented: bool) -> Option<usize> {
+    let mut r = Reader {
+        bytes,
+        pos: 0,
+        flip: if complemented { 0xFF } else { 0 },
+    };
+    let t = r.byte()?;
+    match t {
+        tag::EMPTY_ARRAY | tag::MISSING => Some(1),
+        _ => {
+            r.payload(t)?;
+            Some(r.pos)
+        }
+    }
+}
+
+/// Walks encodings without decoding them.
+struct Reader<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+    flip: u8,
+}
+
+impl Reader<'_> {
+    fn byte(&mut self) -> Option<u8> {
+        let b = *self.bytes.get(self.pos)? ^ self.flip;
+        self.pos += 1;
+        Some(b)
+    }
+
+    fn skip(&mut self, n: usize) -> Option<()> {
+        let end = self.pos.checked_add(n)?;
+        (end <= self.bytes.len()).then(|| self.pos = end)
+    }
+
+    /// An escaped string, through its `00 01` terminator.
+    fn escaped(&mut self) -> Option<()> {
+        loop {
+            if self.byte()? == 0 {
+                match self.byte()? {
+                    0x01 => return Some(()),
+                    0xFF => {}
+                    _ => return None,
+                }
+            }
+        }
+    }
+
+    fn payload(&mut self, t: u8) -> Option<()> {
+        match t {
+            tag::NULL => Some(()),
+            tag::NUMBER => self.skip(16),
+            tag::STRING => self.escaped(),
+            tag::DOCUMENT => loop {
+                let t = self.byte()?;
+                if t == tag::END {
+                    return Some(());
+                }
+                self.escaped()?;
+                self.payload(t)?;
+            },
+            tag::ARRAY => loop {
+                let t = self.byte()?;
+                if t == tag::END {
+                    return Some(());
+                }
+                self.payload(t)?;
+            },
+            tag::BINARY => {
+                let mut len = [0; 4];
+                for b in &mut len {
+                    *b = self.byte()?;
+                }
+                self.skip(1 + u32::from_be_bytes(len) as usize)
+            }
+            tag::OBJECT_ID => self.skip(12),
+            tag::BOOLEAN => self.skip(1),
+            tag::DATE_TIME | tag::TIMESTAMP => self.skip(8),
+            _ => None,
+        }
+    }
 }
 
 /// Complements the bytes from `start` on: a descending field.
@@ -482,6 +569,26 @@ mod tests {
             enc(&Bson::Document(doc! { "a": 1, "b": 2 })),
             enc(&Bson::Document(doc! { "b": 2, "a": 1 }))
         );
+    }
+
+    #[test]
+    fn encoded_len_measures_one_encoding() {
+        let mut r = Rng(11);
+        for _ in 0..400 {
+            let v = value(&mut r, 0);
+            let mut bytes = enc(&v);
+            let len = bytes.len();
+            bytes.extend_from_slice(b"\x00\x01tail");
+            assert_eq!(encoded_len(&bytes, false), Some(len), "{v:?}");
+            complement_from(&mut bytes, 0);
+            assert_eq!(encoded_len(&bytes, true), Some(len), "{v:?}");
+            assert_eq!(encoded_len(&enc(&v)[..len - 1], false), None, "{v:?}");
+        }
+        let mut entry = vec![];
+        encode_empty_array(&mut entry);
+        encode_missing(&mut entry);
+        assert_eq!(encoded_len(&entry, false), Some(1));
+        assert_eq!(encoded_len(&entry[1..], false), Some(1));
     }
 
     #[test]

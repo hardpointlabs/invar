@@ -1,6 +1,6 @@
-//! Secondary indexes: the catalog, the entries every write maintains, and
-//! the offline build (RFC "A document storage crate", phase 2: enforcement
-//! first; no planner reads them yet).
+//! Secondary indexes: the catalog, the entries every write maintains, the
+//! offline build (RFC "A document storage crate", phase 2), and reads
+//! within bounds ([`bounds`], [`scan`]; query planning RFC).
 //!
 //! ```text
 //! I ++ 01 ++ <idx>                          -> definition (see [`definition`])
@@ -34,18 +34,24 @@
 //! Entries may be stale (point at a document that no longer has the key) but
 //! are never missing for a live document.
 
+pub mod bounds;
 pub mod definition;
 pub mod encoding;
 mod extract;
+pub mod scan;
 
 use std::collections::BTreeMap;
 
 use kv::kv::{Entry, Error as KvError, KeyValueStore, Tx, TxIsolation};
 
+pub use bounds::{
+    keys_in_bounds, Endpoint, FieldBounds, IndexBounds, Interval, KeyRanges, TypeClass,
+};
 pub use definition::{
     CreateIndex, Direction, IndexDefinition, IndexField, IndexId, IndexOptions, IndexSpec,
     IndexState,
 };
+pub use scan::{EntryPosition, IndexHit, IndexScan, IndexScanSpec, ScanCounters};
 
 use crate::collection::{Collection, ScanSpec};
 use crate::error::{Error, IndexError};
@@ -542,13 +548,13 @@ pub(crate) async fn delete(tx: &dyn Tx, keyspace: &Keyspace, id: IndexId) -> Res
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::gate::CatalogGates;
     use crate::path::DocumentPath;
     use bson::{doc, Bson};
 
-    async fn stores() -> Vec<(
+    pub(crate) async fn stores() -> Vec<(
         &'static str,
         Box<dyn KeyValueStore>,
         Option<tempfile::TempDir>,
@@ -565,7 +571,7 @@ mod tests {
         ]
     }
 
-    fn collection() -> Collection {
+    pub(crate) fn collection() -> Collection {
         Collection::open(Keyspace {
             records: b"r:".to_vec(),
             internal: b"i:".to_vec(),
@@ -573,11 +579,11 @@ mod tests {
         })
     }
 
-    fn id(s: &str) -> DocumentId {
+    pub(crate) fn id(s: &str) -> DocumentId {
         DocumentId::from(s.as_bytes())
     }
 
-    fn spec(name: &str, fields: &[&str], unique: bool) -> IndexSpec {
+    pub(crate) fn spec(name: &str, fields: &[&str], unique: bool) -> IndexSpec {
         IndexSpec {
             name: name.into(),
             fields: fields
@@ -591,7 +597,7 @@ mod tests {
         }
     }
 
-    async fn create(
+    pub(crate) async fn create(
         c: &Collection,
         store: &dyn KeyValueStore,
         spec: IndexSpec,
@@ -601,7 +607,11 @@ mod tests {
         c.create_index(store, &gate, spec).await
     }
 
-    async fn created(c: &Collection, store: &dyn KeyValueStore, spec: IndexSpec) -> IndexId {
+    pub(crate) async fn created(
+        c: &Collection,
+        store: &dyn KeyValueStore,
+        spec: IndexSpec,
+    ) -> IndexId {
         match create(c, store, spec).await.unwrap() {
             CreateIndex::Created(id) => id,
             other => panic!("not created: {other:?}"),
@@ -609,7 +619,7 @@ mod tests {
     }
 
     /// Runs `f` in a write transaction and commits it if it succeeds.
-    async fn write<F, T>(store: &dyn KeyValueStore, f: F) -> Result<T, Error>
+    pub(crate) async fn write<F, T>(store: &dyn KeyValueStore, f: F) -> Result<T, Error>
     where
         F: for<'a> FnOnce(
             &'a dyn Tx,
@@ -630,7 +640,11 @@ mod tests {
         }
     }
 
-    async fn insert(store: &dyn KeyValueStore, k: &str, d: Document) -> Result<(), Error> {
+    pub(crate) async fn insert(
+        store: &dyn KeyValueStore,
+        k: &str,
+        d: Document,
+    ) -> Result<(), Error> {
         let c = collection();
         let k = id(k);
         write(store, move |tx| {
@@ -639,7 +653,7 @@ mod tests {
         .await
     }
 
-    async fn put(store: &dyn KeyValueStore, k: &str, d: Document) -> Result<(), Error> {
+    pub(crate) async fn put(store: &dyn KeyValueStore, k: &str, d: Document) -> Result<(), Error> {
         let c = collection();
         let k = id(k);
         write(store, move |tx| {
@@ -648,7 +662,7 @@ mod tests {
         .await
     }
 
-    async fn delete(store: &dyn KeyValueStore, k: &str) -> Result<(), Error> {
+    pub(crate) async fn delete(store: &dyn KeyValueStore, k: &str) -> Result<(), Error> {
         let c = collection();
         let k = id(k);
         write(store, move |tx| {
