@@ -7,27 +7,31 @@ Authors:
 * Chris Mowforth
 
 Addendum to: "A document storage crate" (PR #154, `rfcs/0004-document-storage-crate.md` on that branch).
-Depends on: the ordered indexes of PR #185.
+Builds on: the ordered indexes of #185, the index key order fixes of #186, and the `kv` iterator contract
+and filter/encoding agreement tests of #187.
+
+docdb is a clean-room implementation: everything this addendum says about wire-visible behaviour comes from
+`mongo/papertrail/research`, from decisions recorded here, or is left as an open question.
 
 
 # Summary
 
-PR #185 gives docdb unique and non-unique ordered indexes that every write maintains, but nothing reads
-them. Every `find`, `update`, `delete` and `findAndModify` other than an `_id` point lookup scans the
-whole collection, and every `sort` sorts the matches in memory. This addendum says how indexes start
-being used to answer reads, and where that logic lives:
+#185 gives docdb unique and non-unique ordered indexes that every write maintains, but nothing reads them.
+Every `find`, `update`, `delete` and `findAndModify` other than an `_id` point lookup scans the whole
+collection, and every `sort` sorts the matches in memory. This addendum says how indexes start being used
+to answer reads, and where that logic lives:
 
 * the **`document` crate** gains *access paths*: bounds expressed as typed values, an index scan that
-  fetches each document and checks that its index entry is still current, and the facts about the key
-  encoding that a planner needs;
+  fetches each document and checks that its index entry is still current, and the extraction and
+  bounds helpers a planner needs to reason about a document's keys;
 * **docdb** gains a *planner*: it turns a `docdb::Filter` and `SortSpec` into bounds, picks an access
   path, and runs the residual filter, sort, `skip`, `limit` and cursor logic on top.
 
-The rule that decides the split is: **bounds are derived wherever the filter evaluator lives.** Today
-that is docdb.
+The rule that decides the split is: **bounds are derived wherever the filter evaluator lives.** Today that
+is docdb.
 
-This amends the parent RFC's "Access paths: minimal planner and explain" section and its phase 3. The
-rest of the parent RFC is unchanged.
+This amends the parent RFC's "Access paths: minimal planner and explain" section and its phase 3. The rest
+of the parent RFC is unchanged.
 
 # Motivation
 
@@ -52,11 +56,11 @@ up to the 100 MiB sort cap.
 
 The parent RFC put a protocol-neutral `Predicate`, `find` and a minimal planner in the crate, with "richer
 planning above it". What was actually built is different. docdb has its own `Filter` (`src/docdb/filter.rs`)
-and `SortSpec` (`src/docdb/sort.rs`) with MongoDB semantics, and the crate has no predicates at all.
+and `SortSpec` (`src/docdb/sort.rs`), and the crate has no predicates at all.
 
 Index bounds are only correct if they return a **superset** of what the filter evaluator accepts, and an
 index only provides a sort if its order **equals** the sort comparator's. Both depend on details that are
-specific to MongoDB:
+specific to docdb's semantics:
 
 * `null` matches a missing field;
 * range operators match only values in the operand's type class;
@@ -66,27 +70,42 @@ specific to MongoDB:
   `null`.
 
 A crate-level planner would need all of these as settings on a neutral `Predicate`. Getting any one of
-them wrong silently loses results. That is the worst failure available, and with a single consumer there
-is nothing to check a neutral design against. Keeping bounds next to the evaluator means one change and
-one test suite whenever semantics change.
+them wrong silently loses results, and with a single consumer there is nothing to check a neutral design
+against. Keeping bounds next to the evaluator means one change and one test suite whenever semantics
+change.
 
 The crate must still own what only it knows: the key encoding, index state and multikey flags, and the
 "stale entries allowed, readers verify" invariant. If docdb could read raw index entries, it could bypass
 that invariant.
+
+## What is already in place
+
+Three pieces this design depends on landed ahead of the planner:
+
+* **Index order equals sort order** (#186). The encoding orders embedded documents by type, then name,
+  then value; binary data by length, then subtype, then bytes; and a field holding an empty array gets a
+  dedicated entry below every value. docdb tests compare the encoding with `sort.rs` over generated
+  values, and read a multikey index in key order against `SortSpec`.
+* **Filter comparisons equal index comparisons** (#187). Encodings are equal exactly when the filter's
+  `values_equal` says so, order as `compare_scalars` does, and each type class `compare_scalars` orders is
+  one unbroken run of encodings.
+* **`kv` iterators** (#187). An iterator is a view of its transaction as of the iterator's creation: the
+  snapshot plus the transaction's own writes up to then, and none after. This is a stated, tested
+  guarantee of both backends.
 
 # Guide Implementation
 
 ## The layers
 
 ```
-  docdb      filter.rs / sort.rs   — what matches, in what order (MongoDB semantics)
+  docdb      filter.rs / sort.rs   — what matches, in what order
              plan.rs               — filter + sort → candidate access paths → chosen plan
-             exec (crud.rs)        — residual filter, sort, skip, limit, projection, cursors, explain
+             exec (crud.rs)        — residual filter, sort, skip, limit, projection, cursors
         │
         ▼
   document   IndexBounds           — per-field intervals over values (not bytes)
              Collection::index_scan — bounds → byte ranges → entries → fetched, checked documents
-             encoding contract     — documented order, public `encode_sort_key` for contract tests
+             keys_in_bounds        — a document's keys for an index, restricted to bounds
         │
         ▼
   kv         Tx::new_range_iterator, Tx::get
@@ -96,17 +115,16 @@ that invariant.
 
 **Interval / FieldBounds / IndexBounds.** An interval is a range of *values*, such as "numbers ≥ 5", "the
 string `"abc"`" or "every value". `FieldBounds` is a sorted list of disjoint intervals for one index field.
-`IndexBounds` holds one `FieldBounds` per index field. docdb speaks only in values, and the crate turns
-them into byte ranges, including the complement for descending fields.
+`IndexBounds` holds one `FieldBounds` per index field. docdb speaks only in values, and the crate turns them
+into byte ranges, including the complement for descending fields.
 
 **Index scan.** `Collection::index_scan` walks the byte ranges and fetches each entry's document. It checks
-that the entry's key is still among the keys the document produces now, and yields the document with its
-position in the index. Stale entries never reach the caller. A document reached through more than one
-entry (multikey) is yielded more than once; de-duplication belongs to the caller, because it has to span
-`getMore` batches.
+that the entry's key is still among the keys the document produces now, and yields each document **once,
+at its first key within the bounds**. Stale entries never reach the caller, and a multikey document is
+not repeated, without any per-cursor memory (see below).
 
-**Plan.** A docdb value: an access path (`IdLookup`, `CollScan` or `IndexScan { index, bounds }`) plus
-the stages above it (filter, sort, skip, limit, projection). `explain` prints it.
+**Plan.** A docdb value: an access path (`IdLookup`, `CollScan` or `IndexScan { index, bounds }`) plus the
+stages above it (filter, sort, skip, limit, projection).
 
 **Residual.** The whole filter is always re-evaluated against every fetched document, not just the parts
 the bounds left over. That is the parent RFC's "readers verify". It costs a filter evaluation per document
@@ -128,9 +146,9 @@ IndexScan  uniqueAggregateIndex
 Keys examined: ≤ 100 plus stale entries. Documents examined: the same. Today the plan is a scan of every
 event in the collection plus an in-memory sort of one aggregate's events.
 
-The same query with `sort({sequenceNumber: -1}).limit(1)` cannot use index order, because `kv` iterators
-only go forward. It still uses the index to narrow the scan to aggregate `A1`, then sorts that aggregate's
-events in memory:
+The same query with `sort({sequenceNumber: -1}).limit(1)` cannot use index order until `kv` can iterate
+in reverse (see Reverse scans). It still uses the index to narrow the scan to aggregate `A1`, then sorts
+that aggregate's events in memory:
 
 ```
 IndexScan  uniqueAggregateIndex  aggregateIdentifier: ["A1", "A1"], sequenceNumber: all
@@ -150,7 +168,8 @@ pub enum Endpoint {
     Value { value: Value, inclusive: bool },
     StartOf(TypeClass),          // below every value of the class
     EndOf(TypeClass),            // above every value of the class
-    Min,                         // below everything, including missing
+    EmptyArray,                  // the entry of a field holding an empty array
+    Min,                         // below everything
     Max,
 }
 pub struct Interval { pub start: Endpoint, pub end: Endpoint }
@@ -160,10 +179,11 @@ pub struct IndexBounds { pub fields: Vec<FieldBounds> }   // one per index field
 
 * Endpoints are in **ascending value order** whatever the field's direction. For a descending field the
   crate reverses the interval list and complements the encoded endpoints. The scan then returns that field
-  in descending order, and `IndexScan` reports the order it produces (below).
+  in descending order.
 * `TypeClass` endpoints map to the encoding's type tags. They are how docdb says "numbers above 5" without
-  knowing that numbers are tag `10`. With `missing_as_null` (which docdb always sets) no entry has class
-  `Missing`.
+  knowing that numbers are tag `10`. #187's tests guarantee each class docdb's range operators use is one
+  unbroken run. With `missing_as_null` (which docdb always sets) no entry has class `Missing`.
+* `EmptyArray` addresses the dedicated empty-array entry (#186), which is not the encoding of any value.
 * **Shape limit in this version.** Fields `0..k` may hold only point intervals, field `k` may hold any
   intervals, and fields after `k` must be `all()`. The byte ranges are the cross product of the point lists
   with field `k`'s intervals, capped at `MAX_RANGES` (proposed: 1,000). Bounds outside this shape, or over
@@ -173,6 +193,17 @@ pub struct IndexBounds { pub fields: Vec<FieldBounds> }   // one per index field
   index, because #185 refuses writes that would index them. A bound endpoint with such a value is
   `UnsupportedBounds`. The planner does not produce one, because filter operands of those types fall back
   to `CollScan`.
+
+### Keys within bounds
+
+```rust
+/// The document's entry keys for `def` (as extraction produces them), restricted to `bounds`, ascending.
+pub fn keys_in_bounds(def: &IndexDefinition, bounds: &IndexBounds, doc: &Document) -> Result<Vec<EntryKey>, IndexError>;
+```
+
+This is what the scan's entry check and de-duplication use. It is public because cursors need it too:
+it lets a cursor work out a document's position in an index's order from the definition alone, even
+after the index has been dropped (see Cursors).
 
 ### Index scan
 
@@ -185,7 +216,7 @@ pub struct IndexScanSpec {
 
 pub struct IndexHit {
     pub stored: Stored,
-    pub position: EntryPosition,              // this entry's full key; resume point
+    pub position: EntryPosition,              // this entry's full key (key and id); resume point
 }
 
 pub struct ScanCounters { pub keys_examined: u64, pub docs_examined: u64, pub stale_skipped: u64 }
@@ -204,54 +235,51 @@ For each entry in range order, `next`:
 
 1. reads the owning document id: the key's suffix for a non-unique index, the value for a unique one;
 2. `tx.get`s the record, and skips it if it is absent, expired, or of another record type;
-3. re-extracts the document's keys for this index and **skips the entry unless its key is among them**;
+3. computes `keys_in_bounds` for the document and **skips the entry unless its key is the first of
+   them**;
 4. yields the document.
 
-Step 3 is stronger than the parent RFC's "re-evaluate the predicate". A stale entry can point at a
-document that still matches the filter but now sits elsewhere in the index. Re-evaluating the filter would
-accept it, and the document would come back out of order, or twice: once from its stale entry and once
-from its current one. Within one snapshot every live document has exactly its current entries, so after
-step 3 each document is yielded once per current key, in index order.
+Step 3 does two jobs:
+
+* **Stale entries.** If the entry's key isn't among the document's current keys, the entry is stale and
+  is skipped. Re-evaluating the filter would not be enough: a stale entry can point at a document that
+  still matches but now sits elsewhere in the index, so it would come back out of order or twice.
+* **Multikey de-duplication without memory.** A multikey document has one entry per distinct element
+  within the bounds. Only the first is yielded, which is also the entry that gives the sort order #186
+  tests: ascending, the smallest element; descending, the largest. No set of seen ids is needed.
+
+Within one snapshot every live document is therefore yielded exactly once, at its first in-bounds key, in
+index order.
 
 `index_scan` returns `Error::IndexNotReady` unless the index is `Ready` in `tx`'s snapshot.
 
-**Why reads need no catalog gate.** A unique build is offline: it holds the write gate, its backfill
+**Why reads need no catalog gate.** An index build is offline: it holds the write gate, its backfill
 commits, and only then does the state become `Ready`. `drop_index` removes entries and definition in one
-transaction (#185). So any snapshot in which an index is `Ready` holds all of its entries, and a snapshot
-that no longer sees the definition doesn't use it. A non-unique build will need the same argument made
-again if it ever goes online.
+transaction. So any snapshot in which an index is `Ready` holds all of its entries, and a snapshot that no
+longer sees the definition doesn't use it. If builds ever go online, this argument must be made again.
 
-**Own writes.** `kv` promises read-your-writes for `Tx::get` only, not for iterators. An index scan inside
-a write transaction does not see entries that transaction added or removed. Step 2's `tx.get` does see the
-document's new version, so step 3 skips an entry made stale by the transaction itself. Write paths keep
-their existing `touched` handling (below) to find documents the transaction changed.
+**Own writes.** By #187's contract an index scan inside a write transaction sees the entries that
+transaction wrote before the scan was opened, and none that it writes while the scan is open. So a single
+scan that updates what it finds cannot meet its own updates.
 
 ### Encoding contract
 
-The crate publishes its ordering as a documented, versioned contract (`index/encoding.rs`'s table), and
-makes `encode_sort_key(&Value) -> Result<Vec<u8>, Unsupported>` public. It does **not** decide whether
-its order matches any protocol's sort. docdb makes that decision and backs it with a property test (see
-Testing).
-
-One mismatch has to be fixed first. Encoding format 1 orders an embedded document field by field as
-**name, then value** (the value's type tag first). `sort.rs` and MongoDB compare **type, then name, then
-value**. For example, `{a: "x"}` sorts before `{b: 1}` in the index, and after it in `sort.rs`. Because
-#185 is unmerged and format 1 data exists only in tests and local development, the proposal is to change format
-1 in #185 itself: emit each field's type tag before its name. That avoids a format 2 and a rebuild. (Open
-question below.)
+The crate documents its ordering in `index/encoding.rs` and exposes `encode_value` and
+`encode_empty_array`. It does not decide whether its order matches any protocol's sort; docdb does, and
+#186/#187's tests hold it to that.
 
 ### Not in this addendum
 
-`IndexStats`, reverse scans, covered reads (entries holding values) and `_id` range scans over the record
-keys. The parent RFC's `Collection::find` and `explain` are **withdrawn**. The parent's `Predicate` stays
-reserved for in-crate uses (partial filters, `ArrayOp::Pull`) and is not used for planning.
+`IndexStats`, covered reads (entries holding values) and `_id` range scans over the record keys. The parent
+RFC's `Collection::find` and `explain` are **withdrawn**. The parent's `Predicate` stays reserved for
+in-crate uses (partial filters, `ArrayOp::Pull`) and is not used for planning.
 
 ## docdb: the planner
 
 ### Inputs
 
-The `Filter`, the `SortSpec` (if any), `skip`, `limit`, `hint`, and the collection's index definitions as
-read in the command's own transaction. Only `Ready` definitions are considered.
+The `Filter`, the `SortSpec` (if any), `skip`, `limit`, and the collection's index definitions as read in
+the command's own transaction. Only `Ready` definitions are considered.
 
 ### 1. Normalise
 
@@ -268,17 +296,14 @@ has `multikey` set for that field.
 |---|---|
 | `$eq` scalar `v` | point `v`. For `null`, point `null` (missing folds to null) |
 | `$eq` embedded document `d` | point `d` |
-| `$eq` array `A` | point `A` ∪ point `A[0]` if `A` is non-empty. The index stores elements, so a document equal to `A` is found through its first element; point `A` catches an element that is itself `A` |
+| `$eq` empty array `[]` | `EmptyArray` (a field holding `[]`) ∪ point `[]` (an element that is `[]`, as in `[[]]`) |
+| `$eq` non-empty array `A` | point `A[0]` (a field holding `A` has an entry for each element) ∪ point `A` (an element that is `A`) |
 | `$gt`/`$gte`/`$lt`/`$lte` `v` | from `v` to the end (or start) of `v`'s type class, inclusive as the operator says. A `null` operand stays within `Null` |
 | two range conditions on one path | intersect them, **unless multikey**: `{s: {$gt: 5, $lt: 10}}` matches `{s: [1, 20]}`, which has no entry in (5, 10). On a multikey field use the first condition's interval only |
 | `$in [v…]` | union of the `$eq` intervals of each value |
 | `$exists: false` | point `null` (missing is keyed as null) |
 | `$ne`, `$nin`, `$not`, `$exists: true` | no bounds (`all()`). The complements would be correct supersets but rarely selective. Deferred |
 | several conditions, one with bounds | intersect, subject to the multikey rule |
-
-Path semantics are unchanged: in both the filter and the index, `a.b` does not descend into an array at
-`a` (the filter treats `a.b` as missing, the index refuses the document), so they agree. That this differs
-from MongoDB is a separate question.
 
 ### 3. Candidates
 
@@ -288,15 +313,17 @@ For each `Ready` index, build `IndexBounds` from its fields in order:
 * **range field**: the first field after it that has any bound;
 * every later field is `all()` (a residual covers any condition on it);
 * **provides sort** if the sort keys are exactly the index fields after the equality prefix, in order,
-  with the index's directions, and none of those fields is multikey. A sort whose directions are all the
-  reverse of the index's would need a reverse scan, so it doesn't count in this version.
+  with the index's directions, and, for each multikey field among them, the bounds on that field are
+  `all()`. (With a narrower bound, a multikey document's first in-bounds key may not be the element it
+  sorts by: under `{a: {$gte: 5}}` the document `{a: [1, 10]}` is first met at 10 but sorts by 1.) A sort
+  whose directions are all the reverse of the index's needs a reverse scan (see Reverse scans).
 
 If the cross product exceeds `MAX_RANGES`, drop the range field, then the last equality field, until it
 fits.
 
 ### 4. Choose
 
-Discard candidates with no bounded field, unless a hint forces one. Order the rest lexicographically by:
+Discard candidates with no bounded field. Order the rest lexicographically by:
 
 1. equality prefix length, longer first;
 2. has a range field;
@@ -318,38 +345,33 @@ access path → Filter (whole filter) → Sort (if not provided) → Skip → Li
 * With the sort provided, or with no sort, the scan stops after `skip + limit` matches.
 * With a sort not provided, the in-memory sort and its 100 MiB cap are unchanged. The difference is that
   fewer documents reach it.
-* Multikey scans de-duplicate by document id (see Cursors).
 
-### `hint`
+### Order without a sort
 
-`hint` is currently rejected on `find`, `update`, `delete` and `findAndModify`. This addendum accepts it on
-`find` first:
+**Decision:** a `find` without a `sort` guarantees no order. Today it returns `_id` order; once the planner
+lands it returns whatever order the access path produces, and `skip`/`limit` without a `sort` may select
+different documents than before. Tests that rely on `_id` order without a `sort` must add one.
 
-* `{$natural: 1}` forces `CollScan`;
-* an index name or key pattern forces that index, with `all()` bounds where no condition applies;
-* an unknown index is an error whose code and message follow the papertrail research, to be confirmed.
+### Observability
 
-`hint: {$natural: 1}` matters beyond clients: it is how every test gets a known-correct answer to compare
-the planner's against.
-
-### `explain`
-
-`explain` wrapping `find` returns the chosen plan and the `ScanCounters` totals (`keysExamined`,
-`docsExamined`, plus `nReturned`). The exact reply shape is an open question. The same counters are logged
-at debug level for every planned read, and feed metrics.
+The `ScanCounters` totals, the chosen plan and its reason are logged at debug level for every planned read
+and feed metrics. Rust tests assert on them. A wire-level `explain` is out of scope: the papertrail
+research does not specify it (open question).
 
 ## docdb: write paths
 
-`update`, `delete` and `findAndModify` use the same planner to find their targets, with two rules that
-exist today and must survive:
+`update`, `delete` and `findAndModify` use the same planner to find their targets.
 
-* **Collect the ids, then write.** Targets are read completely before the first write. Otherwise an
-  update that moves a document forward in the index it is scanning (`{score: {$gte: 10}}` with
-  `{$inc: {score: 10}}`) meets it again: the Halloween problem. `find_matches` already materialises its
-  targets. Its results come back in id order, and that stays.
-* **`touched` stays.** Index scans don't see the transaction's own writes, so documents written by earlier
-  statements of the command are point-read and re-filtered exactly as `find_matches` does now. The scan
-  skips touched ids.
+* **Within one scan**, #187's iterator contract means updates the command makes are invisible to the scan
+  that found them, so a document moved forward in the index is not met again.
+* **Across scans** the contract makes the transaction's earlier writes visible to later ones. A command
+  that runs several statements (each with its own scan) in one transaction therefore sees its earlier
+  statements' writes. `find_matches`' current workaround (point-reading the ids written so far, because
+  scans weren't trusted to show them) becomes redundant and is removed when this path moves to the
+  planner. Whether a later statement should match a document an earlier one changed is the existing
+  behaviour and doesn't change.
+* Today `find_matches` reads all targets before the first write and returns them in id order. Index-driven
+  targets keep that: collected, then written in id order.
 
 `findAndModify` with a sort uses the same "provides sort" rule. This phase can land after reads.
 
@@ -358,111 +380,142 @@ exist today and must survive:
 `CursorSource` gains
 
 ```rust
-Index { plan: IndexPlan, resume_after: EntryPosition, seen: Option<HashSet<DocumentId>> }
+Index {
+    plan: IndexPlan,                     // index id, its definition (copied), bounds, sort
+    resume_after: EntryPosition,         // last entry returned: key and id
+}
 ```
 
-Each `getMore` still reads from a fresh snapshot, resuming after the last position returned. Two things
-change compared with resuming by `_id`, because index positions, unlike ids, move when a document changes:
+Each `getMore` reads from a fresh snapshot and resumes after `resume_after`. No set of returned ids is kept.
 
-* **Duplicates.** A document whose key moves *forward* between batches would be returned again. A
-  multikey document is reached once per element. `cursor.rs` promises that no document is returned twice,
-  so `seen` holds every id returned, for every index cursor. Its memory grows with the results returned,
-  not with the collection. (Open question: keep this promise, or keep `seen` only for multikey indexes.)
-* **Misses.** A document whose key moves *backward* past the cursor between batches is not returned, even
-  if it matched in both snapshots. The `_id` cursor can't do this. MongoDB without a read snapshot has the
-  same behaviour. (Open question.)
-* **Index gone.** If the index is no longer `Ready` (dropped, and ids are never reused, so this is
-  detectable), the `getMore` fails rather than re-planning. The code and message are an open question.
+**Decision: documents that change between batches.** A document whose key in the index moves *backward*
+past the cursor between batches is not returned. One that moves *forward* past the cursor is returned
+again. Both are accepted; neither needs per-cursor memory. A document that doesn't change is returned
+exactly once (see the index scan's step 3).
 
-Sorted (in-memory) cursors are unchanged.
+### Index dropped between batches: re-plan
+
+**Decision:** if a `getMore` finds that its index is no longer `Ready` (ids are never reused, so this is
+detectable), it re-plans instead of failing. What makes this tractable is that the cursor's position does
+not depend on the index's entries, only on its definition:
+
+* The cursor copied the `IndexDefinition` and bounds when it was created. For any document,
+  `keys_in_bounds(def, bounds, doc)` gives its first in-bounds key, computed from the document alone.
+  Comparing `(that key, id)` with `resume_after` says whether the document is at or before the cursor's
+  position, which is exactly whether it would have been returned already. A document with no key in the
+  bounds, or one the old definition can't extract (written after the drop, say, with parallel arrays),
+  can't have been returned by the old plan and counts as after the position.
+* The `getMore` re-plans the original filter and sort against the current catalog and resumes from the
+  start of the new plan, skipping every document at or before the old position by that comparison.
+
+The new plan's order depends on whether the `find` had a sort:
+
+* **No sort.** Any order is allowed, so the new plan's own order is used. The cursor now holds the new
+  plan, its own resume position, and the old position as an extra skip condition. Each further drop adds
+  one condition; their number is bounded by the number of drops.
+* **A sort the dropped index provided.** The remaining documents must still come in sort order. If another
+  index provides the sort, it is used with the old position as the skip condition. Otherwise the remaining
+  matches are read, filtered by the skip condition, and sorted in memory, as a sorted `find` is today. This
+  can fail with the existing 100 MiB sort cap even though the original `find` did not, because it no
+  longer has an index to sort with.
+
+This costs one extraction per examined document on re-planned cursors, plus a copy of the definition and
+bounds per index cursor. It needs no state that a `getMore` does not already have.
+
+Sorted (in-memory) cursors and `_id`-order scan cursors are unchanged: neither depends on an index.
+
+## Dotted paths through arrays
+
+**Decision: not in this version.** Today, in a path `a.b` where `a` holds an array, the filter treats
+`a.b` as missing, the sort does too, and index extraction refuses the document (`ArrayInPath`). These
+agree, so the planner is correct for the subset it supports.
+
+docdb will need to traverse arrays in dotted paths. When it does, the traversal rule must be **one shared
+abstraction** used everywhere a path is resolved: filtering, sorting, projection, update operators, index
+extraction (unique indexes included, since what counts as a duplicate depends on it), and the planner's
+multikey reasoning. Changing it in some of these places and not others would make index reads disagree
+with the filter, which loses results. The parent RFC's resolver with provenance (`resolve` returning
+`ConcretePath`s) is the intended home.
+
+## Reverse scans
+
+`kv` iterators only go forward, so a sort whose directions are all the reverse of an index's can't be
+provided by that index yet. SlateDB has an RFC for reverse iteration; once both backends offer it, `kv`
+gains a reverse range iterator and the planner treats "all directions reversed" as providing the sort.
+Until then such queries narrow with the index and sort in memory (as in the example above).
 
 ## Testing
 
-* **Differential (Rust).** Generate collections, index sets and filters with property tests. The
-  generator covers arrays (empty, nested, mixed types), null and missing, every numeric type including
-  values near 2^53, embedded documents and every supported BSON type. For each query, the planned result
-  must equal the `CollScan` result: as a set without a sort, and as a sequence with one. Sequence equality
-  holds because the in-memory sort is stable over id order, and ties in an index are ordered by id.
-* **Encoding contract (Rust, docdb).** For generated non-array values, `sort.rs`'s comparison must agree
-  with `encode_sort_key` byte order, in both directions. This is what licenses "provides sort". It fails
-  today on embedded documents (see Encoding contract).
-* **Cursor anomalies (Rust).** Interleave updates that move documents forward and backward in an index
-  with `getMore` batches. Assert no duplicates, and that every document that matched throughout and did
-  not move backward is returned.
-* **Integration (Deno).** A `test/docdb_planner_test.ts` that runs each query with and without
-  `hint: {$natural: 1}`, compares the results, and asserts the `explain` plan and `docsExamined` bounds.
-  Asserting work done, not wall time, keeps performance tests deterministic.
+* **Differential (Rust).** Generate collections, index sets and filters, using the value generator in
+  `src/docdb/test_values.rs` plus arrays (empty, nested, mixed types) and null/missing. For each query,
+  the planned result must equal the result of the same query planned as `CollScan` (an internal planner
+  option, not a wire feature): as a set without a sort, and as a sequence with one. Sequence equality holds
+  because the in-memory sort is stable over id order, and ties in an index are ordered by id.
+* **Cursors (Rust).** Interleave updates that move documents forward and backward in an index with
+  `getMore` batches. Assert that every document that matched throughout and did not move is returned
+  exactly once, and that nothing is returned that never matched. Drop the index between batches, with and
+  without a sort, and assert the same.
+* **Integration (Deno).** Wire tests can't force a plan, so each case loads the same documents into two
+  collections, one indexed and one not, and compares the results of the same queries. Plan choice and
+  work done are asserted in Rust, on `ScanCounters`, not on wall time.
 * **Workloads.** The Axon sample app (capture its command log first and turn the shapes into integration
-  cases), then Agenda (`$or` plus a mixed-direction sort in `findAndModify`), ShedLock (upsert races on
-  `_id`), NodeBB's sorted-set emulation (`$in` plus sort plus `skip`/`limit`) and YCSB workload E.
+  cases). Other candidate workloads need checking against the clean-room rule: run as unmodified clients,
+  without reading code that isn't Apache-licensed.
 
 ## Phasing
 
-1. **Encoding fix** in #185 before it merges (if accepted).
-2. **Reads.**
-   - Crate: bounds, `index_scan` with the entry check, counters, public `encode_sort_key`.
-   - docdb: planner for `find` over top-level `$and` of `$eq`/range/`$in`/`$exists: false`; no index sort
-     (narrow, then sort in memory); `hint` on `find`; `explain`; index cursors.
+1. **Reads.**
+   - Crate: bounds, `keys_in_bounds`, `index_scan` with the entry check and de-duplication, counters.
+   - docdb: planner for `find` over top-level `$and` of `$eq`/range/`$in`/`$exists: false`, with index
+     sort (forward only) and limit pushdown; index cursors, including re-planning after a drop.
 
    This is what Axon's reads need.
-3. **Index-provided sort and limit pushdown** (forward only), once the encoding contract test passes.
-4. **Write paths** through the planner, and `hint` on the write commands.
-5. **Later:** `$or` as a union of index scans with de-duplication, reverse scans in `kv`, `IndexStats` and
-   cost-based choice, and complement bounds for negations.
+2. **Write paths** through the planner, removing `find_matches`' workaround.
+3. **Later:** `$or` as a union of index scans, reverse scans once `kv` has them, `IndexStats` and
+   cost-based choice, complement bounds for negations, dotted paths through arrays (as a shared
+   abstraction).
 
 # Drawbacks
 
 * **Departs from the parent RFC.** The crate no longer offers `find`/`explain`, and a future `FT.*`
   consumer will write its own planner or extract a shared one from docdb's.
-* **The crate's API grows** (bounds, type classes, an encoding contract) and some encoding detail becomes
-  public: the type-class ranges and `encode_sort_key`.
+* **The crate's API grows** (bounds, type classes, `keys_in_bounds`) and some encoding detail becomes
+  public: the type-class ranges and the empty-array entry.
 * **The entry check costs work.** Every index hit re-extracts keys for that index, on top of the record
   read and the filter re-evaluation. A record read per hit is unavoidable until covered reads.
-* **Cursors become weaker** than the `_id` cursor's (misses on backward moves), and costlier (`seen`).
+* **Cursors over indexes are weaker** than today's `_id`-order cursors: documents that change between
+  batches can be missed or repeated.
+* **A re-planned sorted cursor can fail** with the sort memory cap where the original `find` did not.
 * **Rule-based choice** will sometimes pick a worse index than statistics would.
-* **The planner can't use an index for `$or`, negations or descending sorts** in the first version.
+* **The planner can't use an index for `$or`, negations or reversed sorts** in the first version.
 
 # Rationale / Alternatives
 
 * **Planner in the crate, as the parent RFC wrote.** It would need either docdb's `Filter` and sort
-  comparison moved into the crate behind settings (MongoDB semantics in a shared crate, large churn), or a
-  second evaluator that must agree with docdb's exactly, where any disagreement loses results. Worth
-  revisiting if `FT.SEARCH` and docdb are ever meant to share one matching engine.
+  comparison moved into the crate behind settings (large churn), or a second evaluator that must agree with
+  docdb's exactly, where any disagreement loses results. Worth revisiting if `FT.SEARCH` and docdb are ever
+  meant to share one matching engine.
 * **Planner in docdb with raw index scans.** Simpler crate, but docdb would have to implement the
   stale-entry rules and `Ready` checks itself. The invariant belongs to the crate that maintains it.
 * **Re-evaluate the filter instead of checking the entry.** Not enough once index order or de-duplication
   matters: a stale entry for a still-matching document returns it out of order or twice.
-* **Cost-based choice, or racing candidate plans (MongoDB's multi-planner).** Both are possible on top of
-  this. Racing needs no statistics and suits an LSM store. Neither is needed until rules are seen to choose
-  badly, and both make the chosen plan depend on data, which makes tests harder to reason about.
-* **Hold one snapshot across `getMore`s.** It would remove the duplicates and misses, but it pins an LSM
+* **A set of returned ids per cursor.** Removes repeats, but costs memory proportional to the results
+  returned. Not needed given the decisions above.
+* **Fail a cursor whose index was dropped.** Simpler, but rejected in favour of re-planning.
+* **Cost-based choice, or racing candidate plans for a short while and keeping the fastest.** Both are
+  possible on top of this. Racing needs no statistics and suits an LSM store. Neither is needed until rules
+  are seen to choose badly, and both make the chosen plan depend on data, which makes tests harder to
+  reason about.
+* **Hold one snapshot across `getMore`s.** It would remove the misses and repeats, but it pins an LSM
   snapshot for as long as a client keeps a cursor open, up to the 10-minute idle timeout.
 
 # Unresolved Questions
 
-> **Open Question:** Fix the embedded-document ordering in encoding format 1 inside #185 before it
-> merges (type tag before field name), or merge #185 as is and introduce format 2?
+> **Open Question:** `hint`. The papertrail research gives its shape on `find`, `update`, `delete` and
+> `findAndModify` (a string or a document) but not its meaning, nor errors for an unknown or unusable
+> index. It stays rejected, as today, until that is specified.
 
-> **Open Question:** Order without a `sort`. Today it is `_id` order. MongoDB promises no order, but
-> clients using `skip`/`limit` without a `sort` would get different documents once an index is used. Is
-> `_id` order part of the contract? If it is, the planner can use an index without a sort only by sorting
-> the matches by id in memory.
-
-> **Open Question:** Cursor guarantees. Keep "no document is returned twice" for every index cursor (a
-> `seen` set), or only for multikey ones? Is missing a document that moved backward between batches
-> acceptable, given that MongoDB without snapshot reads does the same?
-
-> **Open Question:** An index dropped between a `find` and its `getMore`: which error code and message,
-> or should the cursor re-plan?
-
-> **Open Question:** `explain`'s reply shape: how much of MongoDB's `queryPlanner`/`executionStats`
-> structure clients and tools need.
-
-> **Open Question:** Errors for an unknown or unusable `hint`, and whether `hint` on the write commands
-> lands with phase 2 or phase 4.
+> **Open Question:** `explain`. Not in the papertrail research. Should it be researched and added, or
+> should plan visibility stay internal (logs, metrics, Rust tests)?
 
 > **Open Question:** `MAX_RANGES`. 1,000 is a guess; `$in` lists from real clients should set it.
-
-> **Open Question:** Reverse scans in `kv` (the parent RFC's open question). Axon's "last event of an
-> aggregate" queries are the first concrete need. Does SlateDB offer a reverse iterator that `kv` could
-> expose, or must descending order come only from descending index fields?
