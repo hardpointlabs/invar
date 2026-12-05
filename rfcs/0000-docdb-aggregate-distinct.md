@@ -7,7 +7,8 @@ Authors:
 * Chris Mowforth
 
 Builds on: "Query planning: access paths in `document`, planning in `docdb`"
-(`rfcs/0000-document-query-planning.md`), whose planner, cursors and sort cap this reuses.
+(`rfcs/0000-document-query-planning.md`), whose planner, cursors and sort cap this reuses; and "Insertion
+order: a number on every record" (`rfcs/0000-document-insertion-order.md`), which `$first` uses.
 
 docdb is a clean-room implementation. Everything this RFC says about wire-visible behaviour comes from
 `mongo/papertrail/research`, from decisions recorded here, from experiments against Microsoft's
@@ -225,7 +226,7 @@ ignored. That covers:
 * **Keys.** The `_id` expression is evaluated per document, with *missing* as `null` (G05). Two keys are
   the same group if they are equal by the filter's `$eq`. So numbers compare by value whatever their type
   (int32 1, double 1.0 and int64 1 are one group, G06), and documents and arrays compare field by field in
-  order (G07). A group's `_id` is the key of its first document.
+  order (G07). A group's `_id` is the key of its first document, as `$first` chooses it.
 * **No input, no groups.** `$group` over no documents emits nothing, even with `_id: null` (G04, S11).
   This is what drivers' `countDocuments` relies on to read 0 (N03).
 * **Output order: none promised.** docdb emits groups in the order their first documents arrived.
@@ -234,37 +235,39 @@ ignored. That covers:
 
 ### `$first`
 
-The operand evaluated on the group's first input document, with *missing* as `null` (F04).
+The operand evaluated on the group's first document, with *missing* as `null` (F04).
 
-**Decision: `$first` with no `$sort` before it promises no order.** As with a `find` without a `sort`
-(see the query planning RFC's "Order without a sort"), a group's "first" document is whichever reaches
-`$group` first, and nothing more is promised. Today that is the find prefix's access-path order:
+**Decision: `$first` with no `$sort` before it promises no order.** As with a `find` without a `sort` (see
+the query planning RFC's "Order without a sort"), which document is a group's first is not promised. A
+client that needs a particular document must `$sort` before `$group`.
 
-* the record store reads in `_id` order;
-* an index reads in key order, with ties in ascending `_id` order (forward). Only a `$sort` makes an index
-  read backward, and that `$sort` then orders the input anyway.
+**What docdb does: the first inserted.** MongoDB-style servers give the first document inserted. It isn't a
+documented contract, but clients rely on it, and DocumentDB does the same even when an index narrows the
+read or a document has been updated (F01, F02, F10, F11). docdb matches it using the insertion number
+every record carries (see the insertion order addendum):
 
-A client that needs a particular document must `$sort` before `$group`.
+* **No `$sort` before it.** With no `$sort` anywhere earlier in the pipeline, find prefix included, a
+  group's first document is the one with the **lowest insertion number** among its documents, whatever
+  order they arrive in. `$group` keeps one candidate per group, so this needs no sort and no extra memory,
+  and doesn't depend on the access path. Records that predate insertion numbers (number 0) are ordered
+  among themselves by `_id`.
+* **After a `$sort`.** The first document in sorted order. Ties keep their input order, as `$sort`'s ties
+  always do, not insertion order.
+* **Where the number comes from.** A document keeps the insertion number of the record it was read from
+  through `$match`, `$sort`, `$skip`, `$limit`, `$project` and `$replaceRoot`. A document that `$group`
+  emits has none. A second `$group` over the first one's output takes its documents in the order they
+  arrive, which promises nothing, as the first `$group`'s output order promises nothing.
 
-DocumentDB instead gives the first document **inserted** (F01, F02, F10, F11), and that holds even when an
-index narrows the read. docdb has no insertion order to give: records are keyed by `_id`. Keeping one would
-need an insertion sequence on every record and an index on it, which is a storage format change.
+**Why Axon needs this.** Axon's claim pipeline has no `$sort`, yet `process` treats the `$first` letter as
+the head of its sequence. It processes that letter, then works forward with `index: {$gt: <its index>}`
+sorted by `index` (`MongoSequencedDeadLetterQueue.process` and `processLetterAndFollowing`). If `$first`
+yielded a later letter, that letter and those after it would be processed before the earlier ones: the
+sequence would run out of order.
 
-**Axon relies on that order.** Its claim pipeline has no `$sort`, yet `process` treats the `$first` letter
-as the head of its sequence. It processes that letter, then works forward with `index: {$gt: <its
-index>}` sorted by `index` (`MongoSequencedDeadLetterQueue.process` and `processLetterAndFollowing`). If
-`$first` yields a later letter, that letter and those after it are processed before the earlier ones, so
-the sequence runs out of order. This is reliance on unpromised order on Axon's side.
-
-On docdb the access-path order matches what Axon expects only while a sequence's letters have `_id`s in
-`index` order:
-* **When they agree:** Axon inserts letters without an `_id`, so the Java driver generates an ObjectId.
-  ObjectIds from one process increase in insertion order. Letters of one sequence are enqueued in `index`
-  order, so ObjectId order is `index` order when one process enqueues them, or several do more than a
-  second apart.
-* **When they don't:** ObjectIds from different processes made within the same second order by a random
-  per-process field. A sequence enqueued from two nodes within a second can have its letters' `_id`s out
-  of `index` order, and that sequence's dead letters would then be retried out of order.
+Letters of a sequence are enqueued in `index` order, so the first inserted is the head, whichever node
+enqueued them. Id order would not do: ObjectIds made by different processes within the same second order
+by a random per-process field, and clients that choose their own ids (UUIDs, strings) get no useful order
+from them at all.
 
 ### `$sum`
 
@@ -382,15 +385,21 @@ don't branch on them.
 * **Axon.**
   * `test/docdb_axon_test.ts` gains the dead-letter cases: the count, the `distinct`, and the claim
     pipeline over letters with `processingStarted` missing, `null`, locked and expired.
-  * The claim case asserts the first letter of each sequence by `index`, with ObjectIds in `index` order.
+  * The claim case asserts the head of each sequence, the letter with the lowest `index`. Its letters'
+    ObjectIds are deliberately out of `index` order, as in the experiment's `letters` (F11, X01).
   * The harness, run against docdb with `-DdeadLetters=true`, must empty the queue: all 56 letters
     handled, as against DocumentDB.
 * **Rust units.** `$sum`'s typing and overflow, group key equality across numeric types, expression
-  evaluation through *missing*, `null` and arrays, and the prefix split.
+  evaluation through *missing*, `null` and arrays, the prefix split, and `$first` choosing by insertion
+  number whatever the arrival order, with number-0 records falling back to `_id`.
+* **`$first` against DocumentDB.** F01, F02, F10 and F11 give the first inserted on docdb as they do on
+  DocumentDB.
 
 ## Phasing
 
-1. `distinct`, and `aggregate` with the subset above. This is what Axon and `countDocuments` need.
+1. The insertion order addendum, then `distinct` and `aggregate` with the subset above. This is what Axon
+   and `countDocuments` need. `countDocuments` and `distinct` don't depend on the addendum, and can land
+   first if it is held up.
 2. **Later, each on demand:**
    * counting from index keys alone, for a `countDocuments` whose filter an index covers;
    * `explain` of `aggregate` and `distinct`;
@@ -401,9 +410,12 @@ don't branch on them.
 
 # Drawbacks
 
-* **`$first` without a `$sort` promises no order**, and docdb's order (`_id`) differs from DocumentDB's
-  (insertion). Axon's dead-letter queue relies on the order: it retries a sequence in order only while the
-  sequence's letters have `_id`s in `index` order (see `$first`).
+* **`$first` depends on the insertion order addendum**, which changes the record format and adds a counter
+  (see that addendum's Drawbacks). Without it, `$first` with no `$sort` could only follow the access path,
+  and Axon's dead-letter queue would retry sequences out of order whenever their letters' ids aren't in
+  `index` order.
+* **Insertion order where nothing promises it.** docdb gives the first inserted document as `$first`, but
+  promises no order. Clients will come to rely on that behaviour too, as they do on MongoDB.
 * **The tail runs in memory**, capped at 100 MiB per buffering stage. `countDocuments` over many documents
   reads every matching document to count them, until counting from index keys lands.
 * **Two cursor behaviours.** A pipeline that is a `find` reads a fresh snapshot per batch. One with a tail
@@ -448,7 +460,8 @@ observations are kept apart.
   1.2.0 on 2026-12-05. The harness in `mongo/papertrail/workloads/axon` was extended to retry dead
   letters. axon-mongo's source (`MongoSequencedDeadLetterQueue`, `DeadLetterEntry`) was read to see which
   method sends each command and what its pipeline means; the driver's source was not.
-* **Decisions** by the maintainer, recorded here: `$first` without a `$sort` promises no order; errors use
+* **Decisions** by the maintainer, recorded here: `$first` without a `$sort` promises no order, but gives
+  the first inserted document, as clients expect; errors use
   `TypeMismatch` and `BadValue`, not DocumentDB's codes; a `distinct` reply over 16 MiB fails.
 * **Proposed departures from DocumentDB**, for review with this RFC: paths don't descend into arrays,
   `$sum` of a double literal is arithmetic, decimals are rejected, `$project` has no computed fields, and
