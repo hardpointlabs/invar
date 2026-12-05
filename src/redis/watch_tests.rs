@@ -475,6 +475,13 @@ impl Tx for PauseTx {
     ) -> Result<Box<dyn KeyValueIterator>, KvError> {
         self.inner.new_range_iterator(start, end).await
     }
+    async fn new_reverse_range_iterator(
+        &self,
+        start: std::ops::Bound<&[u8]>,
+        end: std::ops::Bound<&[u8]>,
+    ) -> Result<Box<dyn KeyValueIterator>, KvError> {
+        self.inner.new_reverse_range_iterator(start, end).await
+    }
     async fn new_prefix_iterator(
         &self,
         prefix: &[u8],
