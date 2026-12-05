@@ -236,34 +236,35 @@ ignored. That covers:
 
 The operand evaluated on the group's first input document, with *missing* as `null` (F04).
 
-**Decision needed: `$first` with no `$sort` before it.** A group's "first" document is the first that
-reaches `$group`. Without a `$sort` that is the find prefix's access-path order:
+**Decision: `$first` with no `$sort` before it promises no order.** As with a `find` without a `sort`
+(see the query planning RFC's "Order without a sort"), a group's "first" document is whichever reaches
+`$group` first, and nothing more is promised. Today that is the find prefix's access-path order:
 
 * the record store reads in `_id` order;
 * an index reads in key order, with ties in ascending `_id` order (forward). Only a `$sort` makes an index
   read backward, and that `$sort` then orders the input anyway.
 
-DocumentDB instead gives the first document **inserted** (F01, F02, F10, F11), and that holds even when an
-index narrows the read. docdb has no insertion order to give: records are keyed by `_id`.
+A client that needs a particular document must `$sort` before `$group`.
 
-Axon's claim pipeline has no `$sort`. It expects the first letter of a sequence, the one with the lowest
-`index`, to come first. The two orders give the same answer under one condition: the letter with the
-lower `index` must also have the lower `_id`.
+DocumentDB instead gives the first document **inserted** (F01, F02, F10, F11), and that holds even when an
+index narrows the read. docdb has no insertion order to give: records are keyed by `_id`. Keeping one would
+need an insertion sequence on every record and an index on it, which is a storage format change.
+
+**Axon relies on that order.** Its claim pipeline has no `$sort`, yet `process` treats the `$first` letter
+as the head of its sequence. It processes that letter, then works forward with `index: {$gt: <its
+index>}` sorted by `index` (`MongoSequencedDeadLetterQueue.process` and `processLetterAndFollowing`). If
+`$first` yields a later letter, that letter and those after it are processed before the earlier ones, so
+the sequence runs out of order. This is reliance on unpromised order on Axon's side.
+
+On docdb the access-path order matches what Axon expects only while a sequence's letters have `_id`s in
+`index` order:
 * **When they agree:** Axon inserts letters without an `_id`, so the Java driver generates an ObjectId.
   ObjectIds from one process increase in insertion order. Letters of one sequence are enqueued in `index`
-  order, so ObjectId order is `index` order when one process enqueues them.
+  order, so ObjectId order is `index` order when one process enqueues them, or several do more than a
+  second apart.
 * **When they don't:** ObjectIds from different processes made within the same second order by a random
   per-process field. A sequence enqueued from two nodes within a second can have its letters' `_id`s out
-  of `index` order. docdb would then hand Axon a later letter first, and Axon would process that sequence
-  out of order.
-
-Options:
-
-1. **Access-path order, as above (recommended).** Deterministic and free. Correct for Axon whenever a
-   sequence's letters were enqueued by one process, or more than a second apart.
-2. **Reject `$first` unless a `$sort` precedes it.** Honest, but Axon's pipeline would fail outright.
-3. **Keep an insertion order.** This would mean a per-collection insertion sequence on every record and an
-   index on it. That is a storage format change, and out of proportion.
+  of `index` order, and that sequence's dead letters would then be retried out of order.
 
 ### `$sum`
 
@@ -344,8 +345,9 @@ A count's `$group` holds one small group, however many documents it counts.
   documents field by field in order, so `{p: 1, q: 2}` and `{q: 2, p: 1}` are two values (D04).
 * **Order.** Values are sorted in `find`'s sort order (`SortSpec`'s comparison), as DocumentDB returns
   them (D02 to D04). Decimal values are an error, as in `$sum`.
-* **Size.** The `values` array is capped at 16 MiB, the largest BSON document; past it the command fails.
-  DocumentDB sent a 17.6 MB reply instead (D17).
+* **Decision: size.** The reply must fit in one BSON document (16 MiB). If it doesn't, the command fails
+  with `BadValue`, rather than send an oversized reply as DocumentDB did (D17). The storage layer could
+  hold more, but docdb keeps BSON's hard limit everywhere.
 * A collection that doesn't exist gives `values: []` (D07).
 
 ## Errors
@@ -356,11 +358,9 @@ Every error a stage, accumulator, expression or option raises is a command error
   `cursor` not a document, `key` not a string, `query` not a document;
 * `BadValue` for everything else, including "not supported".
 
-This is what docdb's `find` does today. DocumentDB returns a different, specific code for most of these
-(listed by case in the results). Drivers don't branch on these codes.
-
-**Decision needed:** keep docdb's two codes (recommended), or adopt DocumentDB's codes and messages case by
-case, as was done for `hint`'s errors.
+**Decision:** these two codes, as docdb's `find` uses today. DocumentDB returns a different, specific code
+for most of these (listed by case in the results). They are not adopted, unlike `hint`'s errors: drivers
+don't branch on them.
 
 ## Code layout
 
@@ -401,8 +401,9 @@ case, as was done for `hint`'s errors.
 
 # Drawbacks
 
-* **`$first` without a `$sort` depends on `_id` order**, which differs from DocumentDB's insertion order.
-  It is right for Axon under a condition docdb can't check (see `$first`).
+* **`$first` without a `$sort` promises no order**, and docdb's order (`_id`) differs from DocumentDB's
+  (insertion). Axon's dead-letter queue relies on the order: it retries a sequence in order only while the
+  sequence's letters have `_id`s in `index` order (see `$first`).
 * **The tail runs in memory**, capped at 100 MiB per buffering stage. `countDocuments` over many documents
   reads every matching document to count them, until counting from index keys lands.
 * **Two cursor behaviours.** A pipeline that is a `find` reads a fresh snapshot per batch. One with a tail
@@ -447,18 +448,13 @@ observations are kept apart.
   1.2.0 on 2026-12-05. The harness in `mongo/papertrail/workloads/axon` was extended to retry dead
   letters. axon-mongo's source (`MongoSequencedDeadLetterQueue`, `DeadLetterEntry`) was read to see which
   method sends each command and what its pipeline means; the driver's source was not.
-* **Decisions** in this RFC, by the maintainer once it is reviewed: `$first`'s order without a `$sort`;
-  the error codes; and the departures from DocumentDB (paths through arrays, `$sum` of a double literal,
-  decimals, computed `$project` fields, unknown fields ignored, the `distinct` size cap).
+* **Decisions** by the maintainer, recorded here: `$first` without a `$sort` promises no order; errors use
+  `TypeMismatch` and `BadValue`, not DocumentDB's codes; a `distinct` reply over 16 MiB fails.
+* **Proposed departures from DocumentDB**, for review with this RFC: paths don't descend into arrays,
+  `$sum` of a double literal is arithmetic, decimals are rejected, `$project` has no computed fields, and
+  unknown fields are ignored.
 
 
 # Unresolved Questions
 
-> **Open Question:** `$first` with no `$sort` before it. Access-path order (recommended), rejection, or an
-> insertion order? See `$first`.
-
-> **Open Question:** error codes. docdb's `TypeMismatch`/`BadValue` (recommended), or DocumentDB's codes
-> case by case? See Errors.
-
-> **Open Question:** a `distinct` whose values exceed 16 MiB. Fail (recommended), or send the oversized
-> reply as DocumentDB does (D17)?
+None at present.
