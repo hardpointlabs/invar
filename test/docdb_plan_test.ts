@@ -102,11 +102,20 @@ test("results agree with and without a hint, and without indexes", async (db) =>
   const hints = [undefined, "a_1", "tags_1", "a_1_b_-1", "_id_", { $natural: 1 }, { a: 1 }];
   for (const query of queries) {
     const expected = await ids(db, "plain", query);
+    const whole = { filter: query.filter, sort: query.sort };
+    const expectedWhole = query.sort && tieGroups(await found(db, "plain", whole), query.sort);
     for (const hint of hints) {
       const got = await ids(db, "c", { ...query, hint });
       const what = `${JSON.stringify(query)} hint ${JSON.stringify(hint)}`;
       if (query.sort) {
-        assertEquals(got, expected, what);
+        // An index read backward returns documents that tie on the sort in
+        // descending id order: compare every match by tie group, and check
+        // that skip and limit took that order's slice.
+        const gotWhole = await found(db, "c", { ...whole, hint });
+        assertEquals(tieGroups(gotWhole, query.sort), expectedWhole, what);
+        const skip = query.skip ?? 0;
+        const slice = gotWhole.slice(skip, skip + (query.limit ?? gotWhole.length)).map((d) => d._id);
+        assertEquals(got, slice, what);
       } else {
         assertEquals(got.sort(byNumber), [...expected].sort(byNumber), what);
       }
@@ -210,13 +219,88 @@ test("explain shows sorts and limits", async (db) => {
       indexUsage: { isMultiKey: false, bounds: ["a: (2, end of numbers]"] },
     },
   });
-  const sorted = await plan(db, { filter: { a: 5 }, sort: { b: 1 }, skip: 1, limit: 2 });
+  const sorted = await plan(db, { filter: { a: 5 }, sort: { tags: 1 }, skip: 1, limit: 2 });
   assertEquals(sorted.stage, "LIMIT");
   assertEquals(sorted.inputStage.stage, "SORT");
-  assertEquals(sorted.inputStage.sortKey, [{ b: 1 }]);
+  assertEquals(sorted.inputStage.sortKey, [{ tags: 1 }]);
   assertEquals(sorted.inputStage.inputStage.stage, "FETCH");
-  // A reversed sort isn't provided.
-  assertEquals((await plan(db, { filter: { a: { $gt: 2 } }, sort: { a: -1 } })).stage, "SORT");
+  // A sort the reverse of an index's order: the index is read backward.
+  assertEquals(await plan(db, { filter: { a: { $gt: 2 } }, sort: { a: -1 } }), {
+    stage: "FETCH",
+    inputStage: {
+      stage: "IXSCAN",
+      indexName: "a_1",
+      direction: "Backward",
+      indexUsage: { isMultiKey: false, bounds: ["a: (2, end of numbers]"] },
+    },
+  });
+  const reversed = await plan(db, { filter: { a: 5 }, sort: { b: 1 }, limit: 2 });
+  assertEquals(reversed.stage, "LIMIT");
+  assertEquals(reversed.inputStage.inputStage.indexName, "a_1_b_-1");
+  assertEquals(reversed.inputStage.inputStage.direction, "Backward");
+  // Mixed directions are neither order.
+  assertEquals((await plan(db, { filter: { a: 5 }, sort: { a: 1, b: 1 } })).stage, "SORT");
+});
+
+/** The documents a `find` returns, paging in small batches. */
+async function found(db: Db, collection: string, query: Doc): Promise<Doc[]> {
+  return await db.collection<Doc>(collection).find(query.filter ?? {}, {
+    sort: query.sort,
+    skip: query.skip,
+    limit: query.limit,
+    hint: query.hint,
+    batchSize: 4,
+  }).toArray();
+}
+
+/** The ids of sorted documents in groups that tie on `sort`, each group's
+ * ids ascending. The seed's values are numbers, null, missing or arrays of
+ * numbers: an array sorts by its smallest element ascending and its largest
+ * descending, and missing sorts as null. */
+function tieGroups(docs: Doc[], sort: Doc): unknown[][] {
+  const key = (d: Doc) =>
+    JSON.stringify(
+      Object.entries(sort).map(([path, dir]) => {
+        const v = d[path];
+        if (Array.isArray(v)) return v.length ? (dir === 1 ? Math.min(...v) : Math.max(...v)) : "[]";
+        return v ?? null;
+      }),
+    );
+  const groups: { key: string; ids: number[] }[] = [];
+  for (const d of docs) {
+    const k = key(d);
+    if (groups.length && groups[groups.length - 1].key === k) groups[groups.length - 1].ids.push(d._id);
+    else groups.push({ key: k, ids: [d._id] });
+  }
+  return groups.map((g) => g.ids.sort((x, y) => x - y));
+}
+
+test("a reversed sort read backward returns what a scan of the records returns", async (db) => {
+  await seed(db);
+  const queries: Doc[] = [
+    { filter: { a: { $gt: 2 } }, sort: { a: -1 } },
+    { filter: { a: { $gte: 1, $lte: 7 } }, sort: { a: -1 }, skip: 3, limit: 9 },
+    { filter: { a: 5 }, sort: { b: 1 } },
+    { filter: {}, sort: { a: -1, b: 1 } },
+    { filter: {}, sort: { tags: -1 } },
+  ];
+  for (const query of queries) {
+    const about = JSON.stringify(query);
+    const backward = await plan(db, { filter: query.filter, sort: query.sort });
+    assertEquals(JSON.stringify(backward).includes('"direction":"Backward"'), true, about);
+    const whole = await found(db, "c", { filter: query.filter, sort: query.sort });
+    const scanned = await found(db, "plain", { filter: query.filter, sort: query.sort });
+    // Documents that tie on the sort come in descending id order when the
+    // index is read backward, and ascending from a sort in memory.
+    assertEquals(tieGroups(whole, query.sort), tieGroups(scanned, query.sort), about);
+    const skip = query.skip ?? 0;
+    const page = await found(db, "c", query);
+    assertEquals(
+      page.map((d) => d._id),
+      whole.slice(skip, skip + (query.limit ?? whole.length)).map((d) => d._id),
+      about,
+    );
+  }
 });
 
 test("explain executionStats counts what the read examined", async (db) => {
@@ -286,8 +370,7 @@ test("the driver's explain", async (db) => {
 
 // ---- hint on update, delete and findAndModify ----
 
-const NOT_FOUND =
-  "index specified by index hint is not found: hint provided does not correspond to an existing index";
+const NOT_FOUND = "index specified by index hint is not found: hint provided does not correspond to an existing index";
 
 test("write hints force the access path, not the result", async (db) => {
   await seed(db);
@@ -323,11 +406,13 @@ test("write hints force the access path, not the result", async (db) => {
 test("a bad hint fails the write statement", async (db) => {
   await seed(db);
   const before = await db.collection<Doc>("c").find({}).toArray();
-  for (const [hint, code, message] of [
-    ["nope", 2, NOT_FOUND],
-    [{ a: -1 }, 2, NOT_FOUND],
-    [5, 14, "The BSON field 'hint' has an incorrect type 'int'; it should be of type 'string'."],
-  ] as const) {
+  for (
+    const [hint, code, message] of [
+      ["nope", 2, NOT_FOUND],
+      [{ a: -1 }, 2, NOT_FOUND],
+      [5, 14, "The BSON field 'hint' has an incorrect type 'int'; it should be of type 'string'."],
+    ] as const
+  ) {
     const update = await command(db, {
       update: "c",
       updates: [{ q: { a: 5 }, u: { $set: { x: 1 } }, multi: true, hint }],

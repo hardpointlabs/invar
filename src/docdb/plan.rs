@@ -5,10 +5,13 @@
 //! on each `Ready` index, and picks one access path:
 //!
 //! * an `_id` equality on a scalar is a point read of that record;
-//! * otherwise the best index with a bounded field, by fixed rules (no
-//!   statistics): the longest equality prefix, then having a range field,
-//!   then providing the sort, then being unique with every field pinned,
-//!   then fewer fields, then the lower index id;
+//! * otherwise the best index with a bounded field, or that provides the
+//!   sort, by fixed rules (no statistics): the longest equality prefix, then
+//!   having a range field, then providing the sort, then being unique with
+//!   every field pinned, then being read forward, then fewer fields, then
+//!   the lower index id. An
+//!   index that only provides the sort is scanned whole, which beats reading
+//!   every record into an in-memory sort, and stops at any limit;
 //! * or, for an `$or` in the top-level conjunction, a union of one index (or
 //!   `_id` point read) per branch, if even its weakest branch ranks strictly
 //!   above that best index by equality prefix, then range field, then
@@ -52,8 +55,13 @@
 //! value, its fields in order are the sort's paths with the sort's
 //! directions, and every multikey field among them is unbounded (a
 //! multikey document is met at its first key within the bounds, which with
-//! narrower bounds may not be the element it sorts by). Index order is
-//! forward only, so a reversed sort isn't provided.
+//! narrower bounds may not be the element it sorts by). A sort whose
+//! directions are all the reverse of those fields' is provided by reading
+//! the index backward: a multikey document is then met at its last key in
+//! the index's order, the element the reversed sort orders it by (the
+//! largest for a descending sort of an ascending field). Documents that tie
+//! on the sort come in the reverse of their order in the index, ids
+//! descending.
 //!
 //! # `hint`
 //!
@@ -65,7 +73,8 @@
 use bson::{Bson, Document};
 use document::index::encoding::{encode_value, FORMAT};
 use document::{
-    Direction, Endpoint, FieldBounds, IndexBounds, IndexDefinition, Interval, TypeClass,
+    Direction, Endpoint, FieldBounds, IndexBounds, IndexDefinition, Interval, ScanDirection,
+    TypeClass,
 };
 
 use crate::error::{CommandError, ErrorCode};
@@ -175,6 +184,8 @@ pub struct IndexPlan {
     /// the index is dropped).
     pub def: IndexDefinition,
     pub bounds: IndexBounds,
+    /// Which way the index is read: backward when that provides the sort.
+    pub direction: ScanDirection,
 }
 
 /// A chosen access path.
@@ -254,7 +265,8 @@ pub fn plan(
     })
 }
 
-/// The best index for `conditions` that bounds at least one field.
+/// The best index for `conditions` that bounds at least one field or
+/// provides `sort`.
 fn best_candidate(
     indexes: &[IndexDefinition],
     conditions: &[(&FieldPath, &Condition)],
@@ -264,7 +276,7 @@ fn best_candidate(
         .iter()
         .filter(|d| d.options.missing_as_null && d.format == FORMAT)
         .map(|d| candidate(d, conditions, sort))
-        .filter(|c| c.eq_prefix > 0 || c.has_range)
+        .filter(|c| c.eq_prefix > 0 || c.has_range || c.provides_sort)
         .max_by(|a, b| a.rank().cmp(&b.rank()))
 }
 
@@ -342,6 +354,9 @@ impl Candidate {
             self.has_range,
             self.provides_sort,
             pinned,
+            // Of two that provide the sort, the one read forward: it keeps
+            // documents that tie in id order.
+            self.plan.direction == ScanDirection::Forward,
             std::cmp::Reverse(def.fields.len()),
             std::cmp::Reverse(def.id),
         )
@@ -398,58 +413,68 @@ fn candidate(
     }
     fields.resize(def.fields.len(), FieldBounds::all());
     let bounds = IndexBounds { fields };
-    let provides_sort = sort.is_some_and(|sort| provides(def, &bounds, eq_prefix, sort));
+    let provided = sort.and_then(|sort| provides(def, &bounds, eq_prefix, sort));
     Candidate {
         plan: IndexPlan {
             def: def.clone(),
             bounds,
+            direction: provided.unwrap_or_default(),
         },
         eq_prefix,
         has_range,
-        provides_sort,
+        provides_sort: provided.is_some(),
     }
 }
 
-/// Whether scanning `def` within `bounds` returns documents in `sort`'s
-/// order. `eq_prefix` leading fields are bound to points.
+/// Which way scanning `def` within `bounds` returns documents in `sort`'s
+/// order, if either does. `eq_prefix` leading fields are bound to points.
 fn provides(
     def: &IndexDefinition,
     bounds: &IndexBounds,
     eq_prefix: usize,
     sort: &SortSpec,
-) -> bool {
+) -> Option<ScanDirection> {
     let keys = sort.keys();
     // Leading fields each bound to one value can come before the sort's.
     let single = bounds.fields[..eq_prefix]
         .iter()
         .take_while(|f| f.intervals().len() == 1)
         .count();
-    (0..=single).any(|start| {
-        let Some(fields) = def.fields.get(start..start + keys.len()) else {
-            return false;
-        };
-        fields
-            .iter()
-            .zip(keys)
-            .enumerate()
-            .all(|(i, (field, (path, ascending)))| {
-                let same_path = field
-                    .path
-                    .segments()
-                    .iter()
-                    .map(|document::path::Segment::Field(name)| name.as_str())
-                    .eq(path.segments().iter().map(String::as_str));
-                let direction = if *ascending {
-                    Direction::Asc
-                } else {
-                    Direction::Desc
-                };
-                let multikey = def.multikey.get(start + i).copied().unwrap_or(true);
-                same_path
-                    && field.direction == direction
-                    && (!multikey || bounds.fields[start + i].is_all())
-            })
-    })
+    // Read backward, the index's order is reversed in every field.
+    let in_order = |direction: ScanDirection| {
+        (0..=single).any(|start| {
+            let Some(fields) = def.fields.get(start..start + keys.len()) else {
+                return false;
+            };
+            fields
+                .iter()
+                .zip(keys)
+                .enumerate()
+                .all(|(i, (field, (path, ascending)))| {
+                    let same_path = field
+                        .path
+                        .segments()
+                        .iter()
+                        .map(|document::path::Segment::Field(name)| name.as_str())
+                        .eq(path.segments().iter().map(String::as_str));
+                    let wanted = match (*ascending, direction) {
+                        (true, ScanDirection::Forward) | (false, ScanDirection::Backward) => {
+                            Direction::Asc
+                        }
+                        (false, ScanDirection::Forward) | (true, ScanDirection::Backward) => {
+                            Direction::Desc
+                        }
+                    };
+                    let multikey = def.multikey.get(start + i).copied().unwrap_or(true);
+                    same_path
+                        && field.direction == wanted
+                        && (!multikey || bounds.fields[start + i].is_all())
+                })
+        })
+    };
+    [ScanDirection::Forward, ScanDirection::Backward]
+        .into_iter()
+        .find(|d| in_order(*d))
 }
 
 /// Combines the bounds of a path's conditions. `None` if none bounds it.
@@ -697,9 +722,10 @@ mod tests {
             ("a_1_b_1".into(), true),
             "providing the sort beats fewer fields"
         );
-        assert!(
-            !chosen(doc! {"a": 1}, Some(doc! {"b": -1})).1,
-            "no reverse scans"
+        assert_eq!(
+            chosen(doc! {"a": 1}, Some(doc! {"b": -1})),
+            ("a_1_b_1".into(), true),
+            "read backward"
         );
         assert_eq!(
             chosen(doc! {"u": 1, "a": 2}, None),
@@ -739,9 +765,116 @@ mod tests {
             chosen(doc! {"c": 1}, Some(doc! {"c": -1, "d": 1})),
             ("c_-1_d_1".into(), true)
         );
-        assert!(!chosen(doc! {"c": 1}, Some(doc! {"c": 1})).1);
+        assert_eq!(
+            chosen(doc! {"c": 1}, Some(doc! {"c": 1})),
+            ("c_-1_d_1".into(), true),
+            "read backward"
+        );
         // Multikey: only with the field unbounded.
         assert!(!chosen(doc! {"tags": {"$gt": 1}}, Some(doc! {"tags": 1})).1);
+    }
+
+    /// The direction the chosen index is read in, if one is.
+    fn read(filter: Document, sort: Document, hint: Option<Bson>) -> Option<ScanDirection> {
+        match planned(filter, Some(sort), hint).access {
+            Access::Index(i) => Some(i.direction),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn reversed_sorts_read_the_index_backward() {
+        use ScanDirection::{Backward, Forward};
+        assert_eq!(read(doc! {"a": 1}, doc! {"b": 1}, None), Some(Forward));
+        assert_eq!(read(doc! {"a": 1}, doc! {"b": -1}, None), Some(Backward));
+        assert_eq!(
+            read(doc! {"a": {"$gt": 1}}, doc! {"a": -1, "b": -1}, None),
+            Some(Backward)
+        );
+        // Every direction reversed, or none.
+        assert_eq!(read(doc! {}, doc! {"c": 1, "d": -1}, None), Some(Backward));
+        assert_eq!(read(doc! {}, doc! {"c": -1, "d": 1}, None), Some(Forward));
+        assert!(!chosen(doc! {}, Some(doc! {"c": 1, "d": 1})).1);
+        // A multikey field only unbounded, as forward.
+        assert_eq!(read(doc! {}, doc! {"tags": -1}, None), Some(Backward));
+        assert!(!chosen(doc! {"tags": {"$gt": 1}}, Some(doc! {"tags": -1})).1);
+        // A hinted index is read backward if that provides the sort.
+        assert_eq!(
+            read(
+                doc! {"b": 2},
+                doc! {"a": -1},
+                Some(Bson::String("a_1_b_1".into()))
+            ),
+            Some(Backward)
+        );
+        assert_eq!(
+            read(doc! {}, doc! {"b": 1}, Some(Bson::String("a_1_b_1".into()))),
+            Some(Forward),
+            "not provided: read forward and sorted"
+        );
+        // Of two indexes that provide the sort, the one read forward.
+        let both = [
+            index(1, "a_1", doc! {"a": 1}, false, &[]),
+            index(2, "a_-1", doc! {"a": -1}, false, &[]),
+        ];
+        for (sort, name) in [(doc! {"a": 1}, "a_1"), (doc! {"a": -1}, "a_-1")] {
+            let sort = SortSpec::parse(&sort).unwrap().unwrap();
+            let filter = Filter::parse(&doc! {}).unwrap();
+            match plan(&filter, Some(&sort), &both, None).unwrap().access {
+                Access::Index(i) => {
+                    assert_eq!((i.def.name.as_str(), i.direction), (name, Forward))
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn an_index_that_only_provides_the_sort() {
+        assert_eq!(chosen(doc! {}, Some(doc! {"a": 1})), ("a_1".into(), true));
+        assert_eq!(
+            chosen(doc! {}, Some(doc! {"a": 1, "b": 1})),
+            ("a_1_b_1".into(), true)
+        );
+        assert_eq!(
+            chosen(doc! {"z": 1}, Some(doc! {"b": 1})),
+            ("b_1".into(), true),
+            "the filter is evaluated on what the scan yields"
+        );
+        assert_eq!(
+            chosen(doc! {"a": {"$ne": 1}}, Some(doc! {"a": 1})),
+            ("a_1".into(), true),
+            "a condition with no bounds"
+        );
+        assert_eq!(
+            chosen(doc! {}, Some(doc! {"c": -1})),
+            ("c_-1_d_1".into(), true)
+        );
+        assert_eq!(
+            chosen(doc! {}, Some(doc! {"tags": 1})),
+            ("tags_1".into(), true),
+            "a multikey field, unbounded"
+        );
+        assert_eq!(
+            chosen(doc! {}, Some(doc! {"a": -1})),
+            ("a_1".into(), true),
+            "read backward"
+        );
+        assert_eq!(
+            chosen(doc! {}, Some(doc! {"d": 1})),
+            ("COLLSCAN".into(), false),
+            "not the index's first field"
+        );
+        assert_eq!(
+            chosen(doc! {"b": 1}, Some(doc! {"a": 1})),
+            ("b_1".into(), false),
+            "a bounded field beats providing the sort"
+        );
+        assert_eq!(
+            chosen(doc! {"$or": [{"a": 1}, {"b": 2}]}, Some(doc! {"u": 1})).0,
+            "OR(a_1,b_1)",
+            "a union beats providing the sort"
+        );
     }
 
     #[test]

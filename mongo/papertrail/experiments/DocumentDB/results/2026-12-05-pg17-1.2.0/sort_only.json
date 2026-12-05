@@ -1,0 +1,1552 @@
+[
+  {
+    "id": "S01",
+    "about": "Axon's tail stream: no filter, sort equals orderedEventStreamIndex, batch size",
+    "command": {
+      "explain": {
+        "find": "events",
+        "filter": {},
+        "sort": {
+          "timestamp": 1,
+          "sequenceNumber": 1
+        },
+        "batchSize": 100
+      },
+      "verbosity": "executionStats"
+    },
+    "reply": {
+      "explainVersion": 2,
+      "currentDateTime": "2026-12-05T01:06:03.580Z",
+      "command": "db.runCommand({explain: { 'find': 'events', 'filter': {}, 'sort': { 'timestamp': 1, 'sequenceNumber': 1 }, 'batchSize': 100 }})",
+      "explainCommandPlanningTimeMillis": 3.113,
+      "explainCommandExecTimeMillis": 6.596,
+      "queryPlanner": {
+        "namespace": "sort_only.events",
+        "winningPlan": {
+          "stage": "SORT",
+          "startupCost": 68.69,
+          "totalCost": 68.75,
+          "sortKeysCount": 2,
+          "sortKey": [
+            {
+              "timestamp": 1
+            },
+            {
+              "sequenceNumber": 1
+            }
+          ],
+          "estimatedTotalKeysExamined": 25,
+          "inputStage": {
+            "stage": "FETCH",
+            "ns": "sort_only.events",
+            "startupCost": 4.48,
+            "totalCost": 67.99,
+            "estimatedTotalKeysExamined": 25,
+            "inputStage": {
+              "stage": "IXSCAN",
+              "indexName": "_id_",
+              "isBitmap": true,
+              "indexUsage": {},
+              "startupCost": 0,
+              "totalCost": 4.47,
+              "estimatedTotalKeysExamined": 25
+            }
+          }
+        },
+        "indexCosts": [
+          {
+            "namespace": "sort_only.events",
+            "costs": [
+              {
+                "indexName": "_id_",
+                "indexKeyString": "{\"_id\": 1}",
+                "startupCost": 0.282,
+                "totalCost": 4.47,
+                "selectivity": 0.005,
+                "estimatedPercentIndexPagesLoaded": 3.7,
+                "estimatedTotalIndexEntries": 5000,
+                "boundarySelectivity": 0.005
+              }
+            ]
+          }
+        ]
+      },
+      "executionStats": {
+        "nReturned": 5000,
+        "executionTimeMillis": 6.06,
+        "executionStartAtTimeMillis": 5.811,
+        "totalDocsExamined": 5000,
+        "totalKeysExamined": 5000,
+        "executionStages": {
+          "stage": "SORT",
+          "nReturned": 5000,
+          "executionTimeMillis": 6.06,
+          "executionStartAtTimeMillis": 5.811,
+          "totalDocsExamined": 5000,
+          "totalKeysExamined": 5000,
+          "sortMethod": "quicksort",
+          "totalDataSizeSortedBytesEstimate": 1403,
+          "numBlocksFromCache": 158,
+          "inputStage": {
+            "stage": "FETCH",
+            "nReturned": 5000,
+            "executionTimeMillis": 1.105,
+            "executionStartAtTimeMillis": 0.225,
+            "totalDocsExamined": 5000,
+            "totalKeysExamined": 5000,
+            "exactBlocksRead": 132,
+            "numBlocksFromCache": 158,
+            "inputStage": {
+              "stage": "IXSCAN",
+              "nReturned": 5000,
+              "executionTimeMillis": 0.203,
+              "executionStartAtTimeMillis": 0.203,
+              "indexName": "_id_",
+              "indexUsage": {},
+              "totalKeysExamined": 5000,
+              "numBlocksFromCache": 26
+            }
+          }
+        }
+      },
+      "ok": 1
+    }
+  },
+  {
+    "id": "S02",
+    "about": "Axon's tail token: no filter, sort by the index's first field, limit 1",
+    "command": {
+      "explain": {
+        "find": "events",
+        "filter": {},
+        "sort": {
+          "timestamp": 1
+        },
+        "limit": 1
+      },
+      "verbosity": "executionStats"
+    },
+    "reply": {
+      "explainVersion": 2,
+      "currentDateTime": "2026-12-05T01:06:03.591Z",
+      "command": "db.runCommand({explain: { 'find': 'events', 'filter': {}, 'sort': { 'timestamp': 1 }, 'limit': 1 }})",
+      "explainCommandPlanningTimeMillis": 0.243,
+      "explainCommandExecTimeMillis": 0.113,
+      "queryPlanner": {
+        "namespace": "sort_only.events",
+        "winningPlan": {
+          "stage": "LIMIT",
+          "startupCost": 0,
+          "totalCost": 23.62,
+          "estimatedTotalKeysExamined": 1,
+          "inputStage": {
+            "stage": "FETCH",
+            "ns": "sort_only.events",
+            "startupCost": 0,
+            "totalCost": 590.5,
+            "estimatedTotalKeysExamined": 25,
+            "inputStage": {
+              "stage": "IXSCAN",
+              "ns": "sort_only.events",
+              "indexName": "orderedEventStreamIndex",
+              "direction": "Forward",
+              "indexUsage": {
+                "indexKeyString": "{\"timestamp\": 1,\"sequenceNumber\": 1}",
+                "isMultiKey": false,
+                "bounds": [
+                  "[\"timestamp\": (MinKey, MaxKey), \"sequenceNumber\": (MinKey, MaxKey)]"
+                ]
+              },
+              "startupCost": 0,
+              "totalCost": 590.5,
+              "hasOrderBy": true,
+              "indexFilterSet": [
+                {
+                  "timestamp": {
+                    "$range": {
+                      "orderByScan": 1
+                    }
+                  }
+                }
+              ],
+              "estimatedTotalKeysExamined": 25
+            }
+          }
+        },
+        "indexCosts": [
+          {
+            "namespace": "sort_only.events",
+            "costs": [
+              {
+                "indexName": "_id_",
+                "indexKeyString": "{\"_id\": 1}",
+                "startupCost": 0.282,
+                "totalCost": 4.47,
+                "selectivity": 0.005,
+                "estimatedPercentIndexPagesLoaded": 3.7,
+                "estimatedTotalIndexEntries": 5000,
+                "boundarySelectivity": 0.005
+              }
+            ]
+          }
+        ]
+      },
+      "executionStats": {
+        "nReturned": 1,
+        "executionTimeMillis": 0.044,
+        "executionStartAtTimeMillis": 0.043,
+        "totalDocsExamined": 1,
+        "totalKeysExamined": 1,
+        "executionStages": {
+          "stage": "LIMIT",
+          "nReturned": 1,
+          "executionTimeMillis": 0.044,
+          "executionStartAtTimeMillis": 0.043,
+          "totalDocsExamined": 1,
+          "totalKeysExamined": 1,
+          "numBlocksFromCache": 5,
+          "inputStage": {
+            "stage": "FETCH",
+            "nReturned": 1,
+            "executionTimeMillis": 0.036,
+            "executionStartAtTimeMillis": 0.036,
+            "totalKeysExamined": 1,
+            "numBlocksFromCache": 5,
+            "inputStage": {
+              "stage": "IXSCAN",
+              "nReturned": 1,
+              "executionTimeMillis": 0.036,
+              "executionStartAtTimeMillis": 0.036,
+              "indexName": "orderedEventStreamIndex",
+              "indexUsage": {
+                "scanLoops": 1,
+                "scanType": "ordered",
+                "scanKeys": [
+                  "key 1: [(isInequality: true, estimatedEntryCount: 1)]"
+                ]
+              },
+              "totalKeysExamined": 1,
+              "numBlocksFromCache": 5
+            }
+          }
+        }
+      },
+      "ok": 1
+    }
+  },
+  {
+    "id": "S03",
+    "about": "no filter, sort by the index's first field, no limit",
+    "command": {
+      "explain": {
+        "find": "events",
+        "filter": {},
+        "sort": {
+          "timestamp": 1
+        }
+      },
+      "verbosity": "executionStats"
+    },
+    "reply": {
+      "explainVersion": 2,
+      "currentDateTime": "2026-12-05T01:06:03.598Z",
+      "command": "db.runCommand({explain: { 'find': 'events', 'filter': {}, 'sort': { 'timestamp': 1 } }})",
+      "explainCommandPlanningTimeMillis": 0.171,
+      "explainCommandExecTimeMillis": 3.571,
+      "queryPlanner": {
+        "namespace": "sort_only.events",
+        "winningPlan": {
+          "stage": "SORT",
+          "startupCost": 68.63,
+          "totalCost": 68.69,
+          "sortKeysCount": 1,
+          "sortKey": [
+            {
+              "timestamp": 1
+            }
+          ],
+          "estimatedTotalKeysExamined": 25,
+          "inputStage": {
+            "stage": "FETCH",
+            "ns": "sort_only.events",
+            "startupCost": 4.48,
+            "totalCost": 67.99,
+            "estimatedTotalKeysExamined": 25,
+            "inputStage": {
+              "stage": "IXSCAN",
+              "indexName": "_id_",
+              "isBitmap": true,
+              "indexUsage": {},
+              "startupCost": 0,
+              "totalCost": 4.47,
+              "estimatedTotalKeysExamined": 25
+            }
+          }
+        },
+        "indexCosts": [
+          {
+            "namespace": "sort_only.events",
+            "costs": [
+              {
+                "indexName": "_id_",
+                "indexKeyString": "{\"_id\": 1}",
+                "startupCost": 0.282,
+                "totalCost": 4.47,
+                "selectivity": 0.005,
+                "estimatedPercentIndexPagesLoaded": 3.7,
+                "estimatedTotalIndexEntries": 5000,
+                "boundarySelectivity": 0.005
+              }
+            ]
+          }
+        ]
+      },
+      "executionStats": {
+        "nReturned": 5000,
+        "executionTimeMillis": 3.305,
+        "executionStartAtTimeMillis": 3.127,
+        "totalDocsExamined": 5000,
+        "totalKeysExamined": 5000,
+        "executionStages": {
+          "stage": "SORT",
+          "nReturned": 5000,
+          "executionTimeMillis": 3.305,
+          "executionStartAtTimeMillis": 3.127,
+          "totalDocsExamined": 5000,
+          "totalKeysExamined": 5000,
+          "sortMethod": "quicksort",
+          "totalDataSizeSortedBytesEstimate": 1286,
+          "numBlocksFromCache": 158,
+          "inputStage": {
+            "stage": "FETCH",
+            "nReturned": 5000,
+            "executionTimeMillis": 0.735,
+            "executionStartAtTimeMillis": 0.19,
+            "totalDocsExamined": 5000,
+            "totalKeysExamined": 5000,
+            "exactBlocksRead": 132,
+            "numBlocksFromCache": 158,
+            "inputStage": {
+              "stage": "IXSCAN",
+              "nReturned": 5000,
+              "executionTimeMillis": 0.175,
+              "executionStartAtTimeMillis": 0.174,
+              "indexName": "_id_",
+              "indexUsage": {},
+              "totalKeysExamined": 5000,
+              "numBlocksFromCache": 26
+            }
+          }
+        }
+      },
+      "ok": 1
+    }
+  },
+  {
+    "id": "S04",
+    "about": "filter on an unindexed field, sort equals orderedEventStreamIndex",
+    "command": {
+      "explain": {
+        "find": "events",
+        "filter": {
+          "payloadType": "type-1"
+        },
+        "sort": {
+          "timestamp": 1,
+          "sequenceNumber": 1
+        }
+      },
+      "verbosity": "executionStats"
+    },
+    "reply": {
+      "explainVersion": 2,
+      "currentDateTime": "2026-12-05T01:06:03.605Z",
+      "command": "db.runCommand({explain: { 'find': 'events', 'filter': { 'payloadType': 'type-1' }, 'sort': { 'timestamp': 1, 'sequenceNumber': 1 } }})",
+      "explainCommandPlanningTimeMillis": 0.203,
+      "explainCommandExecTimeMillis": 2.15,
+      "queryPlanner": {
+        "namespace": "sort_only.events",
+        "winningPlan": {
+          "stage": "SORT",
+          "startupCost": 68.32,
+          "totalCost": 68.35,
+          "sortKeysCount": 2,
+          "sortKey": [
+            {
+              "timestamp": 1
+            },
+            {
+              "sequenceNumber": 1
+            }
+          ],
+          "estimatedTotalKeysExamined": 12,
+          "inputStage": {
+            "stage": "FETCH",
+            "ns": "sort_only.events",
+            "startupCost": 4.47,
+            "totalCost": 68.05,
+            "runtimeFilterSet": [
+              {
+                "payloadType": {
+                  "$eq": "type-1"
+                }
+              }
+            ],
+            "estimatedTotalKeysExamined": 12,
+            "inputStage": {
+              "stage": "IXSCAN",
+              "indexName": "_id_",
+              "isBitmap": true,
+              "indexUsage": {},
+              "startupCost": 0,
+              "totalCost": 4.47,
+              "estimatedTotalKeysExamined": 25
+            }
+          }
+        },
+        "indexCosts": [
+          {
+            "namespace": "sort_only.events",
+            "costs": [
+              {
+                "indexName": "_id_",
+                "indexKeyString": "{\"_id\": 1}",
+                "startupCost": 0.282,
+                "totalCost": 4.47,
+                "selectivity": 0.005,
+                "estimatedPercentIndexPagesLoaded": 3.7,
+                "estimatedTotalIndexEntries": 5000,
+                "boundarySelectivity": 0.005
+              }
+            ]
+          }
+        ]
+      },
+      "executionStats": {
+        "nReturned": 1250,
+        "executionTimeMillis": 2.062,
+        "executionStartAtTimeMillis": 2.001,
+        "totalDocsExamined": 1250,
+        "totalKeysExamined": 1250,
+        "executionStages": {
+          "stage": "SORT",
+          "nReturned": 1250,
+          "executionTimeMillis": 2.062,
+          "executionStartAtTimeMillis": 2.001,
+          "totalDocsExamined": 1250,
+          "totalKeysExamined": 1250,
+          "sortMethod": "quicksort",
+          "totalDataSizeSortedBytesEstimate": 351,
+          "numBlocksFromCache": 158,
+          "inputStage": {
+            "stage": "FETCH",
+            "nReturned": 1250,
+            "executionTimeMillis": 1.269,
+            "executionStartAtTimeMillis": 0.155,
+            "totalDocsExamined": 5000,
+            "totalKeysExamined": 1250,
+            "exactBlocksRead": 132,
+            "totalDocsRemovedByRuntimeFilter": 3750,
+            "numBlocksFromCache": 158,
+            "inputStage": {
+              "stage": "IXSCAN",
+              "nReturned": 5000,
+              "executionTimeMillis": 0.137,
+              "executionStartAtTimeMillis": 0.137,
+              "indexName": "_id_",
+              "indexUsage": {},
+              "totalKeysExamined": 5000,
+              "numBlocksFromCache": 26
+            }
+          }
+        }
+      },
+      "ok": 1
+    }
+  },
+  {
+    "id": "S05",
+    "about": "filter on an unindexed field, sort equals orderedEventStreamIndex, limit 1",
+    "command": {
+      "explain": {
+        "find": "events",
+        "filter": {
+          "payloadType": "type-1"
+        },
+        "sort": {
+          "timestamp": 1,
+          "sequenceNumber": 1
+        },
+        "limit": 1
+      },
+      "verbosity": "executionStats"
+    },
+    "reply": {
+      "explainVersion": 2,
+      "currentDateTime": "2026-12-05T01:06:03.613Z",
+      "command": "db.runCommand({explain: { 'find': 'events', 'filter': { 'payloadType': 'type-1' }, 'sort': { 'timestamp': 1, 'sequenceNumber': 1 }, 'limit': 1 }})",
+      "explainCommandPlanningTimeMillis": 0.198,
+      "explainCommandExecTimeMillis": 0.05,
+      "queryPlanner": {
+        "namespace": "sort_only.events",
+        "winningPlan": {
+          "stage": "LIMIT",
+          "startupCost": 0,
+          "totalCost": 50.25,
+          "estimatedTotalKeysExamined": 1,
+          "inputStage": {
+            "stage": "FETCH",
+            "ns": "sort_only.events",
+            "startupCost": 0,
+            "totalCost": 603,
+            "runtimeFilterSet": [
+              {
+                "payloadType": {
+                  "$eq": "type-1"
+                }
+              }
+            ],
+            "estimatedTotalKeysExamined": 12,
+            "inputStage": {
+              "stage": "IXSCAN",
+              "ns": "sort_only.events",
+              "indexName": "orderedEventStreamIndex",
+              "direction": "Forward",
+              "indexUsage": {
+                "indexKeyString": "{\"timestamp\": 1,\"sequenceNumber\": 1}",
+                "isMultiKey": false,
+                "bounds": [
+                  "[\"timestamp\": (MinKey, MaxKey), \"sequenceNumber\": (MinKey, MaxKey)]"
+                ]
+              },
+              "startupCost": 0,
+              "totalCost": 603,
+              "runtimeFilterSet": [
+                {
+                  "payloadType": {
+                    "$eq": "type-1"
+                  }
+                }
+              ],
+              "hasOrderBy": true,
+              "indexFilterSet": [
+                {
+                  "timestamp": {
+                    "$range": {
+                      "orderByScan": 1
+                    }
+                  }
+                },
+                {
+                  "sequenceNumber": {
+                    "$range": {
+                      "orderByScan": 1
+                    }
+                  }
+                }
+              ],
+              "estimatedTotalKeysExamined": 12
+            }
+          }
+        },
+        "indexCosts": [
+          {
+            "namespace": "sort_only.events",
+            "costs": [
+              {
+                "indexName": "_id_",
+                "indexKeyString": "{\"_id\": 1}",
+                "startupCost": 0.282,
+                "totalCost": 4.47,
+                "selectivity": 0.005,
+                "estimatedPercentIndexPagesLoaded": 3.7,
+                "estimatedTotalIndexEntries": 5000,
+                "boundarySelectivity": 0.005
+              }
+            ]
+          }
+        ]
+      },
+      "executionStats": {
+        "nReturned": 1,
+        "executionTimeMillis": 0.03,
+        "executionStartAtTimeMillis": 0.029,
+        "totalDocsExamined": 1,
+        "totalKeysExamined": 1,
+        "executionStages": {
+          "stage": "LIMIT",
+          "nReturned": 1,
+          "executionTimeMillis": 0.03,
+          "executionStartAtTimeMillis": 0.029,
+          "totalDocsExamined": 1,
+          "totalKeysExamined": 1,
+          "numBlocksFromCache": 5,
+          "inputStage": {
+            "stage": "FETCH",
+            "nReturned": 1,
+            "executionTimeMillis": 0.026,
+            "executionStartAtTimeMillis": 0.026,
+            "totalDocsExamined": 2,
+            "totalKeysExamined": 1,
+            "totalDocsRemovedByRuntimeFilter": 1,
+            "numBlocksFromCache": 5,
+            "inputStage": {
+              "stage": "IXSCAN",
+              "nReturned": 1,
+              "executionTimeMillis": 0.026,
+              "executionStartAtTimeMillis": 0.026,
+              "totalDocsExamined": 2,
+              "indexName": "orderedEventStreamIndex",
+              "indexUsage": {
+                "scanLoops": 2,
+                "scanType": "ordered",
+                "scanKeys": [
+                  "key 1: [(isInequality: true, estimatedEntryCount: 2)]"
+                ]
+              },
+              "totalKeysExamined": 1,
+              "totalDocsRemovedByRuntimeFilter": 1,
+              "numBlocksFromCache": 5
+            }
+          }
+        }
+      },
+      "ok": 1
+    }
+  },
+  {
+    "id": "S06",
+    "about": "no filter, sort by a multikey index's field",
+    "command": {
+      "explain": {
+        "find": "events",
+        "filter": {},
+        "sort": {
+          "tags": 1
+        }
+      },
+      "verbosity": "executionStats"
+    },
+    "reply": {
+      "explainVersion": 2,
+      "currentDateTime": "2026-12-05T01:06:03.620Z",
+      "command": "db.runCommand({explain: { 'find': 'events', 'filter': {}, 'sort': { 'tags': 1 } }})",
+      "explainCommandPlanningTimeMillis": 0.125,
+      "explainCommandExecTimeMillis": 3.658,
+      "queryPlanner": {
+        "namespace": "sort_only.events",
+        "winningPlan": {
+          "stage": "SORT",
+          "startupCost": 68.63,
+          "totalCost": 68.69,
+          "sortKeysCount": 1,
+          "sortKey": [
+            {
+              "tags": 1
+            }
+          ],
+          "estimatedTotalKeysExamined": 25,
+          "inputStage": {
+            "stage": "FETCH",
+            "ns": "sort_only.events",
+            "startupCost": 4.48,
+            "totalCost": 67.99,
+            "estimatedTotalKeysExamined": 25,
+            "inputStage": {
+              "stage": "IXSCAN",
+              "indexName": "_id_",
+              "isBitmap": true,
+              "indexUsage": {},
+              "startupCost": 0,
+              "totalCost": 4.47,
+              "estimatedTotalKeysExamined": 25
+            }
+          }
+        },
+        "indexCosts": [
+          {
+            "namespace": "sort_only.events",
+            "costs": [
+              {
+                "indexName": "_id_",
+                "indexKeyString": "{\"_id\": 1}",
+                "startupCost": 0.282,
+                "totalCost": 4.47,
+                "selectivity": 0.005,
+                "estimatedPercentIndexPagesLoaded": 3.7,
+                "estimatedTotalIndexEntries": 5000,
+                "boundarySelectivity": 0.005
+              }
+            ]
+          }
+        ]
+      },
+      "executionStats": {
+        "nReturned": 5000,
+        "executionTimeMillis": 3.415,
+        "executionStartAtTimeMillis": 3.214,
+        "totalDocsExamined": 5000,
+        "totalKeysExamined": 5000,
+        "executionStages": {
+          "stage": "SORT",
+          "nReturned": 5000,
+          "executionTimeMillis": 3.415,
+          "executionStartAtTimeMillis": 3.214,
+          "totalDocsExamined": 5000,
+          "totalKeysExamined": 5000,
+          "sortMethod": "quicksort",
+          "totalDataSizeSortedBytesEstimate": 1130,
+          "numBlocksFromCache": 158,
+          "inputStage": {
+            "stage": "FETCH",
+            "nReturned": 5000,
+            "executionTimeMillis": 0.63,
+            "executionStartAtTimeMillis": 0.11,
+            "totalDocsExamined": 5000,
+            "totalKeysExamined": 5000,
+            "exactBlocksRead": 132,
+            "numBlocksFromCache": 158,
+            "inputStage": {
+              "stage": "IXSCAN",
+              "nReturned": 5000,
+              "executionTimeMillis": 0.096,
+              "executionStartAtTimeMillis": 0.096,
+              "indexName": "_id_",
+              "indexUsage": {},
+              "totalKeysExamined": 5000,
+              "numBlocksFromCache": 26
+            }
+          }
+        }
+      },
+      "ok": 1
+    }
+  },
+  {
+    "id": "S07",
+    "about": "no filter, sort by the index's second field only",
+    "command": {
+      "explain": {
+        "find": "events",
+        "filter": {},
+        "sort": {
+          "sequenceNumber": 1
+        }
+      },
+      "verbosity": "executionStats"
+    },
+    "reply": {
+      "explainVersion": 2,
+      "currentDateTime": "2026-12-05T01:06:03.626Z",
+      "command": "db.runCommand({explain: { 'find': 'events', 'filter': {}, 'sort': { 'sequenceNumber': 1 } }})",
+      "explainCommandPlanningTimeMillis": 0.116,
+      "explainCommandExecTimeMillis": 2.714,
+      "queryPlanner": {
+        "namespace": "sort_only.events",
+        "winningPlan": {
+          "stage": "SORT",
+          "startupCost": 68.63,
+          "totalCost": 68.69,
+          "sortKeysCount": 1,
+          "sortKey": [
+            {
+              "sequenceNumber": 1
+            }
+          ],
+          "estimatedTotalKeysExamined": 25,
+          "inputStage": {
+            "stage": "FETCH",
+            "ns": "sort_only.events",
+            "startupCost": 4.48,
+            "totalCost": 67.99,
+            "estimatedTotalKeysExamined": 25,
+            "inputStage": {
+              "stage": "IXSCAN",
+              "indexName": "_id_",
+              "isBitmap": true,
+              "indexUsage": {},
+              "startupCost": 0,
+              "totalCost": 4.47,
+              "estimatedTotalKeysExamined": 25
+            }
+          }
+        },
+        "indexCosts": [
+          {
+            "namespace": "sort_only.events",
+            "costs": [
+              {
+                "indexName": "_id_",
+                "indexKeyString": "{\"_id\": 1}",
+                "startupCost": 0.282,
+                "totalCost": 4.47,
+                "selectivity": 0.005,
+                "estimatedPercentIndexPagesLoaded": 3.7,
+                "estimatedTotalIndexEntries": 5000,
+                "boundarySelectivity": 0.005
+              }
+            ]
+          }
+        ]
+      },
+      "executionStats": {
+        "nReturned": 5000,
+        "executionTimeMillis": 2.496,
+        "executionStartAtTimeMillis": 2.321,
+        "totalDocsExamined": 5000,
+        "totalKeysExamined": 5000,
+        "executionStages": {
+          "stage": "SORT",
+          "nReturned": 5000,
+          "executionTimeMillis": 2.496,
+          "executionStartAtTimeMillis": 2.321,
+          "totalDocsExamined": 5000,
+          "totalKeysExamined": 5000,
+          "sortMethod": "quicksort",
+          "totalDataSizeSortedBytesEstimate": 1200,
+          "numBlocksFromCache": 158,
+          "inputStage": {
+            "stage": "FETCH",
+            "nReturned": 5000,
+            "executionTimeMillis": 0.62,
+            "executionStartAtTimeMillis": 0.132,
+            "totalDocsExamined": 5000,
+            "totalKeysExamined": 5000,
+            "exactBlocksRead": 132,
+            "numBlocksFromCache": 158,
+            "inputStage": {
+              "stage": "IXSCAN",
+              "nReturned": 5000,
+              "executionTimeMillis": 0.119,
+              "executionStartAtTimeMillis": 0.119,
+              "indexName": "_id_",
+              "indexUsage": {},
+              "totalKeysExamined": 5000,
+              "numBlocksFromCache": 26
+            }
+          }
+        }
+      },
+      "ok": 1
+    }
+  },
+  {
+    "id": "S08",
+    "about": "no filter, sort by _id",
+    "command": {
+      "explain": {
+        "find": "events",
+        "filter": {},
+        "sort": {
+          "_id": 1
+        },
+        "limit": 1
+      },
+      "verbosity": "executionStats"
+    },
+    "reply": {
+      "explainVersion": 2,
+      "currentDateTime": "2026-12-05T01:06:03.627Z",
+      "command": "db.runCommand({explain: { 'find': 'events', 'filter': {}, 'sort': { '_id': 1 }, 'limit': 1 }})",
+      "explainCommandPlanningTimeMillis": 0.092,
+      "explainCommandExecTimeMillis": 0.024,
+      "queryPlanner": {
+        "namespace": "sort_only.events",
+        "winningPlan": {
+          "stage": "LIMIT",
+          "startupCost": 0.28,
+          "totalCost": 4.14,
+          "estimatedTotalKeysExamined": 1,
+          "inputStage": {
+            "stage": "COLLSCAN",
+            "ns": "sort_only.events",
+            "indexName": "_id_",
+            "direction": "Forward",
+            "indexUsage": {},
+            "startupCost": 0.28,
+            "totalCost": 96.72,
+            "estimatedTotalKeysExamined": 25
+          }
+        },
+        "indexCosts": [
+          {
+            "namespace": "sort_only.events",
+            "costs": [
+              {
+                "indexName": "_id_",
+                "indexKeyString": "{\"_id\": 1}",
+                "startupCost": 0.282,
+                "totalCost": 4.47,
+                "selectivity": 0.005,
+                "estimatedPercentIndexPagesLoaded": 3.7,
+                "estimatedTotalIndexEntries": 5000,
+                "boundarySelectivity": 0.005
+              }
+            ]
+          }
+        ]
+      },
+      "executionStats": {
+        "nReturned": 1,
+        "executionTimeMillis": 0.014,
+        "executionStartAtTimeMillis": 0.014,
+        "totalDocsExamined": 1,
+        "totalKeysExamined": 1,
+        "executionStages": {
+          "stage": "LIMIT",
+          "nReturned": 1,
+          "executionTimeMillis": 0.014,
+          "executionStartAtTimeMillis": 0.014,
+          "totalDocsExamined": 1,
+          "totalKeysExamined": 1,
+          "numBlocksFromCache": 3,
+          "inputStage": {
+            "stage": "COLLSCAN",
+            "nReturned": 1,
+            "executionTimeMillis": 0.01,
+            "executionStartAtTimeMillis": 0.01,
+            "indexName": "_id_",
+            "indexUsage": {},
+            "totalKeysExamined": 1,
+            "numBlocksFromCache": 3
+          }
+        }
+      },
+      "ok": 1
+    }
+  },
+  {
+    "id": "R01",
+    "about": "Axon's lastSequenceNumberFor: equality on the prefix, sort the next field descending, limit 1",
+    "command": {
+      "explain": {
+        "find": "events",
+        "filter": {
+          "aggregateIdentifier": "agg-7"
+        },
+        "sort": {
+          "sequenceNumber": -1
+        },
+        "limit": 1
+      },
+      "verbosity": "executionStats"
+    },
+    "reply": {
+      "explainVersion": 2,
+      "currentDateTime": "2026-12-05T01:06:03.636Z",
+      "command": "db.runCommand({explain: { 'find': 'events', 'filter': { 'aggregateIdentifier': 'agg-7' }, 'sort': { 'sequenceNumber': -1 }, 'limit': 1 }})",
+      "explainCommandPlanningTimeMillis": 0.24,
+      "explainCommandExecTimeMillis": 0.254,
+      "queryPlanner": {
+        "namespace": "sort_only.events",
+        "winningPlan": {
+          "stage": "LIMIT",
+          "startupCost": 8.83,
+          "totalCost": 8.83,
+          "estimatedTotalKeysExamined": 1,
+          "inputStage": {
+            "stage": "SORT",
+            "startupCost": 8.83,
+            "totalCost": 8.86,
+            "sortKeysCount": 1,
+            "sortKey": [
+              {
+                "sequenceNumber": -1
+              }
+            ],
+            "estimatedTotalKeysExamined": 12,
+            "inputStage": {
+              "stage": "FETCH",
+              "ns": "sort_only.events",
+              "startupCost": 4.73,
+              "totalCost": 8.74,
+              "estimatedTotalKeysExamined": 12,
+              "inputStage": {
+                "stage": "IXSCAN",
+                "indexName": "uniqueAggregateIndex",
+                "isBitmap": true,
+                "indexUsage": {
+                  "indexKeyString": "{\"aggregateIdentifier\": 1,\"sequenceNumber\": 1}",
+                  "isMultiKey": false,
+                  "bounds": [
+                    "[\"aggregateIdentifier\": [\"agg-7\", \"agg-7\"], \"sequenceNumber\": (MinKey, MaxKey)]"
+                  ]
+                },
+                "startupCost": 0,
+                "totalCost": 0,
+                "indexFilterSet": [
+                  {
+                    "aggregateIdentifier": {
+                      "$eq": "agg-7"
+                    }
+                  }
+                ],
+                "estimatedTotalKeysExamined": 50
+              }
+            }
+          }
+        },
+        "indexCosts": [
+          {
+            "namespace": "sort_only.events",
+            "costs": [
+              {
+                "indexName": "_id_",
+                "indexKeyString": "{\"_id\": 1}",
+                "startupCost": 0.282,
+                "totalCost": 4.47,
+                "selectivity": 0.005,
+                "estimatedPercentIndexPagesLoaded": 3.7,
+                "estimatedTotalIndexEntries": 5000,
+                "boundarySelectivity": 0.005
+              }
+            ]
+          }
+        ]
+      },
+      "executionStats": {
+        "nReturned": 1,
+        "executionTimeMillis": 0.231,
+        "executionStartAtTimeMillis": 0.23,
+        "totalDocsExamined": 1,
+        "totalKeysExamined": 1,
+        "executionStages": {
+          "stage": "LIMIT",
+          "nReturned": 1,
+          "executionTimeMillis": 0.231,
+          "executionStartAtTimeMillis": 0.23,
+          "totalDocsExamined": 1,
+          "totalKeysExamined": 1,
+          "numBlocksFromCache": 108,
+          "inputStage": {
+            "stage": "SORT",
+            "nReturned": 1,
+            "executionTimeMillis": 0.23,
+            "executionStartAtTimeMillis": 0.229,
+            "totalDocsExamined": 1,
+            "totalKeysExamined": 1,
+            "sortMethod": "top-N heapsort",
+            "totalDataSizeSortedBytesEstimate": 25,
+            "numBlocksFromCache": 108,
+            "inputStage": {
+              "stage": "FETCH",
+              "nReturned": 100,
+              "executionTimeMillis": 0.145,
+              "executionStartAtTimeMillis": 0.04,
+              "totalDocsExamined": 100,
+              "totalKeysExamined": 100,
+              "exactBlocksRead": 100,
+              "numBlocksFromCache": 102,
+              "inputStage": {
+                "stage": "IXSCAN",
+                "nReturned": 100,
+                "executionTimeMillis": 0.03,
+                "executionStartAtTimeMillis": 0.03,
+                "indexName": "uniqueAggregateIndex",
+                "indexUsage": {
+                  "scanLoops": 101,
+                  "scanType": "ordered",
+                  "scanKeys": [
+                    "key 1: [(isInequality: true, estimatedEntryCount: 100)]"
+                  ]
+                },
+                "totalKeysExamined": 100,
+                "numBlocksFromCache": 2
+              }
+            }
+          }
+        }
+      },
+      "ok": 1
+    }
+  },
+  {
+    "id": "R02",
+    "about": "Axon's snapshot read: as R01, no limit",
+    "command": {
+      "explain": {
+        "find": "events",
+        "filter": {
+          "aggregateIdentifier": "agg-7"
+        },
+        "sort": {
+          "sequenceNumber": -1
+        }
+      },
+      "verbosity": "executionStats"
+    },
+    "reply": {
+      "explainVersion": 2,
+      "currentDateTime": "2026-12-05T01:06:03.645Z",
+      "command": "db.runCommand({explain: { 'find': 'events', 'filter': { 'aggregateIdentifier': 'agg-7' }, 'sort': { 'sequenceNumber': -1 } }})",
+      "explainCommandPlanningTimeMillis": 0.14,
+      "explainCommandExecTimeMillis": 0.261,
+      "queryPlanner": {
+        "namespace": "sort_only.events",
+        "winningPlan": {
+          "stage": "SORT",
+          "startupCost": 8.99,
+          "totalCost": 9.02,
+          "sortKeysCount": 1,
+          "sortKey": [
+            {
+              "sequenceNumber": -1
+            }
+          ],
+          "estimatedTotalKeysExamined": 12,
+          "inputStage": {
+            "stage": "FETCH",
+            "ns": "sort_only.events",
+            "startupCost": 4.73,
+            "totalCost": 8.74,
+            "estimatedTotalKeysExamined": 12,
+            "inputStage": {
+              "stage": "IXSCAN",
+              "indexName": "uniqueAggregateIndex",
+              "isBitmap": true,
+              "indexUsage": {
+                "indexKeyString": "{\"aggregateIdentifier\": 1,\"sequenceNumber\": 1}",
+                "isMultiKey": false,
+                "bounds": [
+                  "[\"aggregateIdentifier\": [\"agg-7\", \"agg-7\"], \"sequenceNumber\": (MinKey, MaxKey)]"
+                ]
+              },
+              "startupCost": 0,
+              "totalCost": 0,
+              "indexFilterSet": [
+                {
+                  "aggregateIdentifier": {
+                    "$eq": "agg-7"
+                  }
+                }
+              ],
+              "estimatedTotalKeysExamined": 50
+            }
+          }
+        },
+        "indexCosts": [
+          {
+            "namespace": "sort_only.events",
+            "costs": [
+              {
+                "indexName": "_id_",
+                "indexKeyString": "{\"_id\": 1}",
+                "startupCost": 0.282,
+                "totalCost": 4.47,
+                "selectivity": 0.005,
+                "estimatedPercentIndexPagesLoaded": 3.7,
+                "estimatedTotalIndexEntries": 5000,
+                "boundarySelectivity": 0.005
+              }
+            ]
+          }
+        ]
+      },
+      "executionStats": {
+        "nReturned": 100,
+        "executionTimeMillis": 0.233,
+        "executionStartAtTimeMillis": 0.229,
+        "totalDocsExamined": 100,
+        "totalKeysExamined": 100,
+        "executionStages": {
+          "stage": "SORT",
+          "nReturned": 100,
+          "executionTimeMillis": 0.233,
+          "executionStartAtTimeMillis": 0.229,
+          "totalDocsExamined": 100,
+          "totalKeysExamined": 100,
+          "sortMethod": "quicksort",
+          "totalDataSizeSortedBytesEstimate": 44,
+          "numBlocksFromCache": 102,
+          "inputStage": {
+            "stage": "FETCH",
+            "nReturned": 100,
+            "executionTimeMillis": 0.111,
+            "executionStartAtTimeMillis": 0.066,
+            "totalDocsExamined": 100,
+            "totalKeysExamined": 100,
+            "exactBlocksRead": 100,
+            "numBlocksFromCache": 102,
+            "inputStage": {
+              "stage": "IXSCAN",
+              "nReturned": 100,
+              "executionTimeMillis": 0.055,
+              "executionStartAtTimeMillis": 0.055,
+              "indexName": "uniqueAggregateIndex",
+              "indexUsage": {
+                "scanLoops": 101,
+                "scanType": "ordered",
+                "scanKeys": [
+                  "key 1: [(isInequality: true, estimatedEntryCount: 100)]"
+                ]
+              },
+              "totalKeysExamined": 100,
+              "numBlocksFromCache": 2
+            }
+          }
+        }
+      },
+      "ok": 1
+    }
+  },
+  {
+    "id": "R03",
+    "about": "no filter, sort the reverse of orderedEventStreamIndex, limit 1",
+    "command": {
+      "explain": {
+        "find": "events",
+        "filter": {},
+        "sort": {
+          "timestamp": -1,
+          "sequenceNumber": -1
+        },
+        "limit": 1
+      },
+      "verbosity": "executionStats"
+    },
+    "reply": {
+      "explainVersion": 2,
+      "currentDateTime": "2026-12-05T01:06:03.652Z",
+      "command": "db.runCommand({explain: { 'find': 'events', 'filter': {}, 'sort': { 'timestamp': -1, 'sequenceNumber': -1 }, 'limit': 1 }})",
+      "explainCommandPlanningTimeMillis": 0.155,
+      "explainCommandExecTimeMillis": 0.079,
+      "queryPlanner": {
+        "namespace": "sort_only.events",
+        "winningPlan": {
+          "stage": "LIMIT",
+          "startupCost": 0,
+          "totalCost": 23.62,
+          "estimatedTotalKeysExamined": 1,
+          "inputStage": {
+            "stage": "FETCH",
+            "ns": "sort_only.events",
+            "startupCost": 0,
+            "totalCost": 590.5,
+            "estimatedTotalKeysExamined": 25,
+            "inputStage": {
+              "stage": "IXSCAN",
+              "ns": "sort_only.events",
+              "indexName": "orderedEventStreamIndex",
+              "direction": "Forward",
+              "indexUsage": {
+                "indexKeyString": "{\"timestamp\": 1,\"sequenceNumber\": 1}",
+                "isMultiKey": false,
+                "bounds": [
+                  "[\"timestamp\": (MinKey, MaxKey), \"sequenceNumber\": (MinKey, MaxKey)]"
+                ]
+              },
+              "startupCost": 0,
+              "totalCost": 590.5,
+              "hasOrderBy": true,
+              "indexFilterSet": [
+                {
+                  "timestamp": {
+                    "$range": {
+                      "orderByScan": -1
+                    }
+                  }
+                },
+                {
+                  "sequenceNumber": {
+                    "$range": {
+                      "orderByScan": -1
+                    }
+                  }
+                }
+              ],
+              "estimatedTotalKeysExamined": 25
+            }
+          }
+        },
+        "indexCosts": [
+          {
+            "namespace": "sort_only.events",
+            "costs": [
+              {
+                "indexName": "_id_",
+                "indexKeyString": "{\"_id\": 1}",
+                "startupCost": 0.282,
+                "totalCost": 4.47,
+                "selectivity": 0.005,
+                "estimatedPercentIndexPagesLoaded": 3.7,
+                "estimatedTotalIndexEntries": 5000,
+                "boundarySelectivity": 0.005
+              }
+            ]
+          }
+        ]
+      },
+      "executionStats": {
+        "nReturned": 1,
+        "executionTimeMillis": 0.024,
+        "executionStartAtTimeMillis": 0.023,
+        "totalDocsExamined": 1,
+        "totalKeysExamined": 1,
+        "executionStages": {
+          "stage": "LIMIT",
+          "nReturned": 1,
+          "executionTimeMillis": 0.024,
+          "executionStartAtTimeMillis": 0.023,
+          "totalDocsExamined": 1,
+          "totalKeysExamined": 1,
+          "numBlocksFromCache": 5,
+          "inputStage": {
+            "stage": "FETCH",
+            "nReturned": 1,
+            "executionTimeMillis": 0.019,
+            "executionStartAtTimeMillis": 0.019,
+            "totalKeysExamined": 1,
+            "numBlocksFromCache": 5,
+            "inputStage": {
+              "stage": "IXSCAN",
+              "nReturned": 1,
+              "executionTimeMillis": 0.019,
+              "executionStartAtTimeMillis": 0.019,
+              "indexName": "orderedEventStreamIndex",
+              "indexUsage": {
+                "scanLoops": 1,
+                "scanType": "ordered",
+                "isBackwardScan": true,
+                "scanKeys": [
+                  "key 1: [(isInequality: true, estimatedEntryCount: 1)]"
+                ]
+              },
+              "totalKeysExamined": 1,
+              "numBlocksFromCache": 5
+            }
+          }
+        }
+      },
+      "ok": 1
+    }
+  },
+  {
+    "id": "R04",
+    "about": "no filter, sort mixing directions, limit 1",
+    "command": {
+      "explain": {
+        "find": "events",
+        "filter": {},
+        "sort": {
+          "timestamp": 1,
+          "sequenceNumber": -1
+        },
+        "limit": 1
+      },
+      "verbosity": "executionStats"
+    },
+    "reply": {
+      "explainVersion": 2,
+      "currentDateTime": "2026-12-05T01:06:03.663Z",
+      "command": "db.runCommand({explain: { 'find': 'events', 'filter': {}, 'sort': { 'timestamp': 1, 'sequenceNumber': -1 }, 'limit': 1 }})",
+      "explainCommandPlanningTimeMillis": 0.156,
+      "explainCommandExecTimeMillis": 0.086,
+      "queryPlanner": {
+        "namespace": "sort_only.events",
+        "winningPlan": {
+          "stage": "LIMIT",
+          "startupCost": 24.62,
+          "totalCost": 47.3,
+          "estimatedTotalKeysExamined": 1,
+          "inputStage": {
+            "stage": "SORT",
+            "startupCost": 24.62,
+            "totalCost": 591.72,
+            "sortKeysCount": 2,
+            "sortKey": [
+              {
+                "timestamp": 1
+              },
+              {
+                "sequenceNumber": -1
+              }
+            ],
+            "presortedKeysCount": 1,
+            "presortedKey": [
+              {
+                "timestamp": 1
+              },
+              {
+                "sequenceNumber": -1
+              }
+            ],
+            "estimatedTotalKeysExamined": 25,
+            "inputStage": {
+              "stage": "FETCH",
+              "ns": "sort_only.events",
+              "startupCost": 0,
+              "totalCost": 590.5,
+              "estimatedTotalKeysExamined": 25,
+              "inputStage": {
+                "stage": "IXSCAN",
+                "ns": "sort_only.events",
+                "indexName": "orderedEventStreamIndex",
+                "direction": "Forward",
+                "indexUsage": {
+                  "indexKeyString": "{\"timestamp\": 1,\"sequenceNumber\": 1}",
+                  "isMultiKey": false,
+                  "bounds": [
+                    "[\"timestamp\": (MinKey, MaxKey), \"sequenceNumber\": (MinKey, MaxKey)]"
+                  ]
+                },
+                "startupCost": 0,
+                "totalCost": 590.5,
+                "hasOrderBy": true,
+                "indexFilterSet": [
+                  {
+                    "timestamp": {
+                      "$range": {
+                        "orderByScan": 1
+                      }
+                    }
+                  },
+                  {
+                    "sequenceNumber": {
+                      "$range": {
+                        "orderByScan": -1
+                      }
+                    }
+                  }
+                ],
+                "estimatedTotalKeysExamined": 25
+              }
+            }
+          }
+        },
+        "indexCosts": [
+          {
+            "namespace": "sort_only.events",
+            "costs": [
+              {
+                "indexName": "_id_",
+                "indexKeyString": "{\"_id\": 1}",
+                "startupCost": 0.282,
+                "totalCost": 4.47,
+                "selectivity": 0.005,
+                "estimatedPercentIndexPagesLoaded": 3.7,
+                "estimatedTotalIndexEntries": 5000,
+                "boundarySelectivity": 0.005
+              }
+            ]
+          }
+        ]
+      },
+      "executionStats": {
+        "nReturned": 1,
+        "executionTimeMillis": 0.063,
+        "executionStartAtTimeMillis": 0.063,
+        "totalDocsExamined": 1,
+        "totalKeysExamined": 1,
+        "executionStages": {
+          "stage": "LIMIT",
+          "nReturned": 1,
+          "executionTimeMillis": 0.063,
+          "executionStartAtTimeMillis": 0.063,
+          "totalDocsExamined": 1,
+          "totalKeysExamined": 1,
+          "numBlocksFromCache": 13,
+          "inputStage": {
+            "stage": "SORT",
+            "nReturned": 1,
+            "executionTimeMillis": 0.062,
+            "executionStartAtTimeMillis": 0.062,
+            "totalDocsExamined": 1,
+            "totalKeysExamined": 1,
+            "numBlocksFromCache": 13,
+            "inputStage": {
+              "stage": "FETCH",
+              "nReturned": 2,
+              "executionTimeMillis": 0.016,
+              "executionStartAtTimeMillis": 0.015,
+              "totalKeysExamined": 2,
+              "numBlocksFromCache": 5,
+              "inputStage": {
+                "stage": "IXSCAN",
+                "nReturned": 2,
+                "executionTimeMillis": 0.016,
+                "executionStartAtTimeMillis": 0.015,
+                "indexName": "orderedEventStreamIndex",
+                "indexUsage": {
+                  "scanLoops": 2,
+                  "scanType": "ordered",
+                  "scanKeys": [
+                    "key 1: [(isInequality: true, estimatedEntryCount: 2)]"
+                  ]
+                },
+                "totalKeysExamined": 2,
+                "numBlocksFromCache": 5
+              }
+            }
+          }
+        }
+      },
+      "ok": 1
+    }
+  },
+  {
+    "id": "D01",
+    "about": "S02's read",
+    "command": {
+      "find": "events",
+      "filter": {},
+      "sort": {
+        "timestamp": 1
+      },
+      "limit": 1
+    },
+    "reply": {
+      "cursor": {
+        "id": 0,
+        "ns": "sort_only.events",
+        "firstBatch": [
+          {
+            "_id": 0,
+            "aggregateIdentifier": "agg-0",
+            "sequenceNumber": 0,
+            "timestamp": "2026-01-01T00:00:00.000Z",
+            "payloadType": "type-0",
+            "tags": [
+              0,
+              0
+            ]
+          }
+        ]
+      },
+      "ok": 1
+    }
+  },
+  {
+    "id": "D02",
+    "about": "R01's read",
+    "command": {
+      "find": "events",
+      "filter": {
+        "aggregateIdentifier": "agg-7"
+      },
+      "sort": {
+        "sequenceNumber": -1
+      },
+      "limit": 1
+    },
+    "reply": {
+      "cursor": {
+        "id": 0,
+        "ns": "sort_only.events",
+        "firstBatch": [
+          {
+            "_id": 4957,
+            "aggregateIdentifier": "agg-7",
+            "sequenceNumber": 99,
+            "timestamp": "2026-01-01T00:00:04.957Z",
+            "payloadType": "type-1",
+            "tags": [
+              1,
+              2
+            ]
+          }
+        ]
+      },
+      "ok": 1
+    }
+  }
+]

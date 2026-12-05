@@ -14,6 +14,7 @@
 //! |------------------------------|--------------------------------------------------|
 //! | Tx (get/set/delete/commit)   | Snapshot isolation, write-write conflict detection (`Error::Conflict`) |
 //! | Tx::new_range_iterator, Tx::new_prefix_iterator | Same snapshot as the enclosing Tx; lexicographic key order |
+//! | Tx::new_reverse_range_iterator | As Tx::new_range_iterator, in descending key order |
 //! | Tx::get                      | Observes the Tx's own uncommitted sets and deletes (read-your-writes) |
 //! | Tx::new_range_iterator, Tx::new_prefix_iterator | Fixed when created: observe the Tx's own sets and deletes made before then (read-your-writes), merged in key order, and none made after |
 //! | KeyValueStore::merge         | Not yet implemented. |
@@ -293,6 +294,15 @@ pub trait Tx: Send + Sync + 'static {
     /// The iterator sees the Tx's own writes made before this call and none
     /// made after (see the module's guarantee model).
     async fn new_range_iterator(
+        &self,
+        start: std::ops::Bound<&[u8]>,
+        end: std::ops::Bound<&[u8]>,
+    ) -> Result<Box<dyn KeyValueIterator>, Error>;
+
+    /// As [`Tx::new_range_iterator`], with the same keys and the same view of
+    /// the Tx's writes, but in descending key order: from the end of the
+    /// range back to its start.
+    async fn new_reverse_range_iterator(
         &self,
         start: std::ops::Bound<&[u8]>,
         end: std::ops::Bound<&[u8]>,

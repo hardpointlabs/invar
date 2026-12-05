@@ -16,7 +16,7 @@ use foyer::{
     BlockEngineConfig, DeviceBuilder, FsDeviceBuilder, HybridCacheBuilder, HybridCachePolicy,
     PsyncIoEngineConfig,
 };
-use slatedb::config::{PutOptions, Settings, Ttl};
+use slatedb::config::{PutOptions, ScanOptions, Settings, Ttl};
 use slatedb::db_cache::foyer_hybrid::FoyerHybridCache;
 use slatedb::db_cache::{CachedEntry, DbCache};
 use slatedb::object_store::aws;
@@ -24,7 +24,7 @@ use slatedb::object_store::memory::InMemory;
 use slatedb::object_store::ObjectStore;
 use slatedb::{
     CloseReason, Db, DbIterator, DbReader, DbStatus, DbTransaction, Error as SlateError, ErrorKind,
-    IsolationLevel,
+    IsolationLevel, IterationOrder,
 };
 use slatedb_common::metrics::MetricsRecorder;
 use std::collections::{Bound, HashMap};
@@ -580,6 +580,24 @@ impl Tx for SlateTx {
         }))
     }
 
+    async fn new_reverse_range_iterator(
+        &self,
+        start: Bound<&[u8]>,
+        end: Bound<&[u8]>,
+    ) -> Result<Box<dyn KeyValueIterator>, Error> {
+        let options = ScanOptions::default().with_order(IterationOrder::Descending);
+        let iter = self
+            .tx
+            .scan_with_options((start, end), &options)
+            .await
+            .map_err(map_slate_error)?;
+        Ok(Box::new(SlateIterator {
+            iter: Some(iter),
+            err: None,
+            cur: None,
+        }))
+    }
+
     async fn new_prefix_iterator(&self, prefix: &[u8]) -> Result<Box<dyn KeyValueIterator>, Error> {
         let iter = self
             .tx
@@ -792,6 +810,12 @@ mod tests {
             .await
             .expect("prefix iterator");
         assert_eq!(drain(prefix).await, expected, "prefix");
+        let reverse = tx
+            .new_reverse_range_iterator(Bound::Included(b"p:"), Bound::Excluded(b"p;"))
+            .await
+            .expect("reverse range iterator");
+        let backwards: Vec<_> = expected.iter().rev().cloned().collect();
+        assert_eq!(drain(reverse).await, backwards, "reverse range");
 
         // Writes made while an iterator is open aren't seen by it.
         let open = tx
@@ -802,6 +826,26 @@ mod tests {
             .expect("set while open");
         tx.delete(b"p:d").expect("delete while open");
         assert_eq!(drain(open).await, expected, "open while writing");
+
+        // Nor are they seen by an open reverse iterator, which sees those
+        // made before it.
+        let expected: Vec<(String, String)> = [
+            ("p:e", "last"),
+            ("p:c", "again"),
+            ("p:bb", "new"),
+            ("p:b", "B"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        let open = tx
+            .new_reverse_range_iterator(Bound::Included(b"p:"), Bound::Excluded(b"p;"))
+            .await
+            .expect("reverse range iterator");
+        tx.delete(b"p:e").expect("delete while open");
+        tx.set(Entry::new(b"p:a".to_vec(), b"back".to_vec()))
+            .expect("set while open");
+        assert_eq!(drain(open).await, expected, "reverse, open while writing");
         tx.discard();
         store.close().await.expect("close");
     }
@@ -1319,6 +1363,43 @@ mod tests {
             keys,
             vec![b"user:1".to_vec(), b"user:2".to_vec(), b"user:3".to_vec()]
         );
+        tx.discard();
+        store.close().await.expect("close");
+    }
+
+    /// A reverse range iterator yields the same keys as a forward one over
+    /// the same bounds, last first.
+    #[tokio::test]
+    async fn new_reverse_range_iterator_yields_the_range_backwards() {
+        let store = in_memory().await;
+        for (k, v) in [("a", "1"), ("b", "2"), ("c", "3"), ("d", "4")] {
+            write(&store, k.as_bytes(), v.as_bytes()).await;
+        }
+        let tx = store
+            .begin(false, TxIsolation::Snapshot)
+            .await
+            .expect("begin");
+        type Case<'a> = (Bound<&'a [u8]>, Bound<&'a [u8]>, &'a [&'a str]);
+        let cases: [Case; 6] = [
+            (Bound::Included(b"b"), Bound::Excluded(b"d"), &["c", "b"]),
+            (Bound::Excluded(b"a"), Bound::Included(b"c"), &["c", "b"]),
+            (Bound::Unbounded, Bound::Unbounded, &["d", "c", "b", "a"]),
+            (Bound::Unbounded, Bound::Excluded(b"c"), &["b", "a"]),
+            (Bound::Included(b"bb"), Bound::Unbounded, &["d", "c"]),
+            (Bound::Included(b"x"), Bound::Unbounded, &[]),
+        ];
+        for (start, end, expected) in cases {
+            let mut it = tx
+                .new_reverse_range_iterator(start, end)
+                .await
+                .expect("iterator");
+            let mut keys = Vec::new();
+            while it.next().await {
+                keys.push(String::from_utf8(it.item().expect("item").key().to_vec()).unwrap());
+            }
+            assert!(it.err().is_none());
+            assert_eq!(keys, expected, "{start:?}..{end:?}");
+        }
         tx.discard();
         store.close().await.expect("close");
     }

@@ -37,7 +37,7 @@ pub use gate::{CatalogGates, CatalogReadGuard, CatalogWriteGuard};
 pub use index::{
     keys_in_bounds, CreateIndex, Direction, Endpoint, EntryPosition, FieldBounds, IndexBounds,
     IndexDefinition, IndexField, IndexHit, IndexId, IndexOptions, IndexScan, IndexScanSpec,
-    IndexSpec, IndexState, Interval, KeyRanges, ScanCounters, TypeClass,
+    IndexSpec, IndexState, Interval, KeyRanges, ScanCounters, ScanDirection, TypeClass,
 };
 pub use keyspace::Keyspace;
 pub use model::{Document, DocumentId, Value};
