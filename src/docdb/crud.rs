@@ -2252,6 +2252,8 @@ mod plan_tests {
         ];
         let mut by_index: BTreeMap<String, usize> = BTreeMap::new();
         let mut refused = 0;
+        // Reads with no filter whose sort an index provided.
+        let mut sort_only = 0;
         for _ in 0..400 {
             let mut filter = Document::new();
             for _ in 0..r.below(3) {
@@ -2263,8 +2265,9 @@ mod plan_tests {
                     filter.insert(field, condition);
                 }
             }
-            // Often an `$or`, which may be planned as a union.
-            if filter.is_empty() || r.below(2) == 0 {
+            // Often an `$or`, which may be planned as a union. The filters
+            // left empty can only be planned by their sort.
+            if r.below(2) == 0 {
                 let branches: Vec<Document> = (0..2 + r.below(2))
                     .map(|_| {
                         let mut branch = Document::new();
@@ -2312,9 +2315,16 @@ mod plan_tests {
             let mut explain = find.clone();
             explain.remove("batchSize");
             let used = index_used(&winning_stage(&ctx, explain).await).unwrap_or_default();
+            if filter.is_empty() && sort.is_some() && !used.is_empty() {
+                sort_only += 1;
+            }
             *by_index.entry(used).or_default() += 1;
         }
-        eprintln!("plans: {by_index:?}, refused: {refused}");
+        eprintln!("plans: {by_index:?}, refused: {refused}, sort only: {sort_only}");
+        assert!(
+            sort_only > 5,
+            "{sort_only} reads planned by their sort alone"
+        );
         assert!(refused < 150, "{refused} of the filters were refused");
         // The queries exercised the indexes, not only scans of the records.
         for name in ["a_1", "b_-1", "u_1", "_id_", "OR"] {

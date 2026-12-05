@@ -5,10 +5,12 @@
 //! on each `Ready` index, and picks one access path:
 //!
 //! * an `_id` equality on a scalar is a point read of that record;
-//! * otherwise the best index with a bounded field, by fixed rules (no
-//!   statistics): the longest equality prefix, then having a range field,
-//!   then providing the sort, then being unique with every field pinned,
-//!   then fewer fields, then the lower index id;
+//! * otherwise the best index with a bounded field, or that provides the
+//!   sort, by fixed rules (no statistics): the longest equality prefix, then
+//!   having a range field, then providing the sort, then being unique with
+//!   every field pinned, then fewer fields, then the lower index id. An
+//!   index that only provides the sort is scanned whole, which beats reading
+//!   every record into an in-memory sort, and stops at any limit;
 //! * or, for an `$or` in the top-level conjunction, a union of one index (or
 //!   `_id` point read) per branch, if even its weakest branch ranks strictly
 //!   above that best index by equality prefix, then range field, then
@@ -254,7 +256,8 @@ pub fn plan(
     })
 }
 
-/// The best index for `conditions` that bounds at least one field.
+/// The best index for `conditions` that bounds at least one field or
+/// provides `sort`.
 fn best_candidate(
     indexes: &[IndexDefinition],
     conditions: &[(&FieldPath, &Condition)],
@@ -264,7 +267,7 @@ fn best_candidate(
         .iter()
         .filter(|d| d.options.missing_as_null && d.format == FORMAT)
         .map(|d| candidate(d, conditions, sort))
-        .filter(|c| c.eq_prefix > 0 || c.has_range)
+        .filter(|c| c.eq_prefix > 0 || c.has_range || c.provides_sort)
         .max_by(|a, b| a.rank().cmp(&b.rank()))
 }
 
@@ -742,6 +745,54 @@ mod tests {
         assert!(!chosen(doc! {"c": 1}, Some(doc! {"c": 1})).1);
         // Multikey: only with the field unbounded.
         assert!(!chosen(doc! {"tags": {"$gt": 1}}, Some(doc! {"tags": 1})).1);
+    }
+
+    #[test]
+    fn an_index_that_only_provides_the_sort() {
+        assert_eq!(chosen(doc! {}, Some(doc! {"a": 1})), ("a_1".into(), true));
+        assert_eq!(
+            chosen(doc! {}, Some(doc! {"a": 1, "b": 1})),
+            ("a_1_b_1".into(), true)
+        );
+        assert_eq!(
+            chosen(doc! {"z": 1}, Some(doc! {"b": 1})),
+            ("b_1".into(), true),
+            "the filter is evaluated on what the scan yields"
+        );
+        assert_eq!(
+            chosen(doc! {"a": {"$ne": 1}}, Some(doc! {"a": 1})),
+            ("a_1".into(), true),
+            "a condition with no bounds"
+        );
+        assert_eq!(
+            chosen(doc! {}, Some(doc! {"c": -1})),
+            ("c_-1_d_1".into(), true)
+        );
+        assert_eq!(
+            chosen(doc! {}, Some(doc! {"tags": 1})),
+            ("tags_1".into(), true),
+            "a multikey field, unbounded"
+        );
+        assert_eq!(
+            chosen(doc! {}, Some(doc! {"a": -1})),
+            ("COLLSCAN".into(), false),
+            "no reverse scans"
+        );
+        assert_eq!(
+            chosen(doc! {}, Some(doc! {"d": 1})),
+            ("COLLSCAN".into(), false),
+            "not the index's first field"
+        );
+        assert_eq!(
+            chosen(doc! {"b": 1}, Some(doc! {"a": 1})),
+            ("b_1".into(), false),
+            "a bounded field beats providing the sort"
+        );
+        assert_eq!(
+            chosen(doc! {"$or": [{"a": 1}, {"b": 2}]}, Some(doc! {"u": 1})).0,
+            "OR(a_1,b_1)",
+            "a union beats providing the sort"
+        );
     }
 
     #[test]
