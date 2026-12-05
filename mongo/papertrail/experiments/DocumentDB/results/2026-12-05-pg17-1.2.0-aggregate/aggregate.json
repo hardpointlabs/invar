@@ -1,0 +1,6730 @@
+[
+  {
+    "id": "A01",
+    "about": "a $match, cursor {}",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$match": {
+            "k": "x"
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            },
+            "k": "x",
+            "v": {
+              "$numberInt": "4"
+            },
+            "n": {
+              "$numberLong": "10"
+            },
+            "arr": []
+          },
+          {
+            "_id": {
+              "$numberInt": "5"
+            },
+            "k": "x",
+            "v": {
+              "$numberInt": "1"
+            },
+            "n": {
+              "$numberInt": "1"
+            },
+            "sub": {
+              "a": {
+                "$numberInt": "1"
+              },
+              "b": {
+                "$numberInt": "2"
+              }
+            },
+            "arr": [
+              {
+                "$numberInt": "1"
+              },
+              {
+                "$numberInt": "2"
+              }
+            ]
+          },
+          {
+            "_id": {
+              "$numberInt": "9"
+            },
+            "k": "x",
+            "v": {
+              "$numberInt": "3"
+            },
+            "n": {
+              "$numberDouble": "1.5"
+            },
+            "sub": null
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "A02",
+    "about": "batchSize 2 of 7 documents",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [],
+      "cursor": {
+        "batchSize": {
+          "$numberInt": "2"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "2278162798783811"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            },
+            "k": "x",
+            "v": {
+              "$numberInt": "4"
+            },
+            "n": {
+              "$numberLong": "10"
+            },
+            "arr": []
+          },
+          {
+            "_id": {
+              "$numberInt": "2"
+            },
+            "v": {
+              "$numberInt": "6"
+            },
+            "n": {
+              "$numberInt": "2147483647"
+            },
+            "sub": {
+              "a": {
+                "$numberInt": "4"
+              },
+              "c": [
+                {
+                  "$numberInt": "1"
+                },
+                {
+                  "$numberInt": "2"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "A02b",
+    "about": "getMore on A02's cursor, batchSize 3",
+    "command": {
+      "getMore": {
+        "$numberLong": "2278162798783811"
+      },
+      "collection": "c",
+      "batchSize": {
+        "$numberInt": "3"
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "2278162798783811"
+        },
+        "ns": "aggregate_exp.c",
+        "nextBatch": [
+          {
+            "_id": {
+              "$numberInt": "3"
+            },
+            "k": "y",
+            "v": {
+              "$numberInt": "2"
+            },
+            "n": {
+              "$numberInt": "2"
+            },
+            "sub": {
+              "a": {
+                "$numberInt": "3"
+              }
+            },
+            "arr": [
+              {
+                "$numberInt": "2"
+              },
+              {
+                "$numberInt": "3"
+              }
+            ]
+          },
+          {
+            "_id": {
+              "$numberInt": "5"
+            },
+            "k": "x",
+            "v": {
+              "$numberInt": "1"
+            },
+            "n": {
+              "$numberInt": "1"
+            },
+            "sub": {
+              "a": {
+                "$numberInt": "1"
+              },
+              "b": {
+                "$numberInt": "2"
+              }
+            },
+            "arr": [
+              {
+                "$numberInt": "1"
+              },
+              {
+                "$numberInt": "2"
+              }
+            ]
+          },
+          {
+            "_id": {
+              "$numberInt": "7"
+            },
+            "k": null,
+            "v": {
+              "$numberInt": "5"
+            },
+            "n": "text"
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "A03",
+    "about": "no cursor field",
+    "command": {
+      "aggregate": "c",
+      "pipeline": []
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "9"
+        },
+        "codeName": "FailedToParse",
+        "errmsg": "The 'cursor' option is required, except for aggregate with explain"
+      }
+    }
+  },
+  {
+    "id": "A04",
+    "about": "no pipeline field",
+    "command": {
+      "aggregate": "c",
+      "cursor": {}
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "2"
+        },
+        "codeName": "BadValue",
+        "errmsg": "Required variable pipeline must be valid"
+      }
+    }
+  },
+  {
+    "id": "A05",
+    "about": "pipeline is a document",
+    "command": {
+      "aggregate": "c",
+      "pipeline": {
+        "$match": {}
+      },
+      "cursor": {}
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "14"
+        },
+        "codeName": "TypeMismatch",
+        "errmsg": "The BSON field 'pipeline' has an incorrect type 'object'; it should be of type 'array'."
+      }
+    }
+  },
+  {
+    "id": "A06",
+    "about": "a stage that isn't a document",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$numberInt": "1"
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "14"
+        },
+        "codeName": "TypeMismatch",
+        "errmsg": "Every item within the 'pipeline' array is required to be an object."
+      }
+    }
+  },
+  {
+    "id": "A07",
+    "about": "a stage with two fields",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$match": {},
+          "$limit": {
+            "$numberInt": "1"
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "40323"
+        },
+        "codeName": "Location40323",
+        "errmsg": "A pipeline stage specification object is required to have one and only one field."
+      }
+    }
+  },
+  {
+    "id": "A08",
+    "about": "an unknown stage",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$bogus": {}
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "40324"
+        },
+        "codeName": "UnrecognizedCommand",
+        "errmsg": "Pipeline stage name not recognized: $bogus"
+      }
+    }
+  },
+  {
+    "id": "A09",
+    "about": "an empty pipeline",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            },
+            "k": "x",
+            "v": {
+              "$numberInt": "4"
+            },
+            "n": {
+              "$numberLong": "10"
+            },
+            "arr": []
+          },
+          {
+            "_id": {
+              "$numberInt": "2"
+            },
+            "v": {
+              "$numberInt": "6"
+            },
+            "n": {
+              "$numberInt": "2147483647"
+            },
+            "sub": {
+              "a": {
+                "$numberInt": "4"
+              },
+              "c": [
+                {
+                  "$numberInt": "1"
+                },
+                {
+                  "$numberInt": "2"
+                }
+              ]
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "3"
+            },
+            "k": "y",
+            "v": {
+              "$numberInt": "2"
+            },
+            "n": {
+              "$numberInt": "2"
+            },
+            "sub": {
+              "a": {
+                "$numberInt": "3"
+              }
+            },
+            "arr": [
+              {
+                "$numberInt": "2"
+              },
+              {
+                "$numberInt": "3"
+              }
+            ]
+          },
+          {
+            "_id": {
+              "$numberInt": "5"
+            },
+            "k": "x",
+            "v": {
+              "$numberInt": "1"
+            },
+            "n": {
+              "$numberInt": "1"
+            },
+            "sub": {
+              "a": {
+                "$numberInt": "1"
+              },
+              "b": {
+                "$numberInt": "2"
+              }
+            },
+            "arr": [
+              {
+                "$numberInt": "1"
+              },
+              {
+                "$numberInt": "2"
+              }
+            ]
+          },
+          {
+            "_id": {
+              "$numberInt": "7"
+            },
+            "k": null,
+            "v": {
+              "$numberInt": "5"
+            },
+            "n": "text"
+          },
+          {
+            "_id": {
+              "$numberInt": "8"
+            },
+            "k": "y",
+            "v": {
+              "$numberInt": "7"
+            },
+            "n": [
+              {
+                "$numberInt": "1"
+              },
+              {
+                "$numberInt": "2"
+              }
+            ],
+            "sub": {
+              "$numberInt": "5"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "9"
+            },
+            "k": "x",
+            "v": {
+              "$numberInt": "3"
+            },
+            "n": {
+              "$numberDouble": "1.5"
+            },
+            "sub": null
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "A10",
+    "about": "a collection that doesn't exist",
+    "command": {
+      "aggregate": "nothing",
+      "pipeline": [
+        {
+          "$match": {}
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.nothing",
+        "firstBatch": []
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "A11",
+    "about": "database-level aggregate (aggregate: 1) with $match",
+    "command": {
+      "aggregate": {
+        "$numberInt": "1"
+      },
+      "pipeline": [
+        {
+          "$match": {}
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "73"
+        },
+        "codeName": "InvalidNamespace",
+        "errmsg": "The value '{aggregate: 1}' is invalid for the '$match'; a collection input is necessary."
+      }
+    }
+  },
+  {
+    "id": "A12",
+    "about": "cursor batchSize 0",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [],
+      "cursor": {
+        "batchSize": {
+          "$numberInt": "0"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "8210938037335338"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": []
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "A13",
+    "about": "cursor batchSize -1",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [],
+      "cursor": {
+        "batchSize": {
+          "$numberInt": "-1"
+        }
+      }
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "2"
+        },
+        "codeName": "BadValue",
+        "errmsg": "BatchSize value must be non-negative, but received: -1"
+      }
+    }
+  },
+  {
+    "id": "A14",
+    "about": "allowDiskUse true",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$limit": {
+            "$numberInt": "1"
+          }
+        }
+      ],
+      "cursor": {},
+      "allowDiskUse": true
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "5"
+            },
+            "k": "x",
+            "v": {
+              "$numberInt": "1"
+            },
+            "n": {
+              "$numberInt": "1"
+            },
+            "sub": {
+              "a": {
+                "$numberInt": "1"
+              },
+              "b": {
+                "$numberInt": "2"
+              }
+            },
+            "arr": [
+              {
+                "$numberInt": "1"
+              },
+              {
+                "$numberInt": "2"
+              }
+            ]
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "A15",
+    "about": "hint by index name",
+    "command": {
+      "aggregate": "letters",
+      "pipeline": [
+        {
+          "$match": {
+            "processingGroup": "g"
+          }
+        }
+      ],
+      "cursor": {},
+      "hint": "processingGroupIdentifierIndex"
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.letters",
+        "firstBatch": [
+          {
+            "_id": {
+              "$oid": "000000000000000000000003"
+            },
+            "processingGroup": "g",
+            "sequenceIdentifier": "s1",
+            "index": {
+              "$numberInt": "0"
+            },
+            "lastTouched": {
+              "seconds": {
+                "$numberInt": "30"
+              },
+              "nanoseconds": {
+                "$numberInt": "0"
+              }
+            },
+            "processingStarted": null
+          },
+          {
+            "_id": {
+              "$oid": "000000000000000000000001"
+            },
+            "processingGroup": "g",
+            "sequenceIdentifier": "s1",
+            "index": {
+              "$numberInt": "1"
+            },
+            "lastTouched": {
+              "seconds": {
+                "$numberInt": "10"
+              },
+              "nanoseconds": {
+                "$numberInt": "0"
+              }
+            },
+            "processingStarted": null
+          },
+          {
+            "_id": {
+              "$oid": "000000000000000000000002"
+            },
+            "processingGroup": "g",
+            "sequenceIdentifier": "s2",
+            "index": {
+              "$numberInt": "0"
+            },
+            "lastTouched": {
+              "seconds": {
+                "$numberInt": "20"
+              },
+              "nanoseconds": {
+                "$numberInt": "5"
+              }
+            },
+            "processingStarted": {
+              "seconds": {
+                "$numberInt": "100"
+              },
+              "nanoseconds": {
+                "$numberInt": "0"
+              }
+            }
+          },
+          {
+            "_id": {
+              "$oid": "000000000000000000000004"
+            },
+            "processingGroup": "g",
+            "sequenceIdentifier": "s3",
+            "index": {
+              "$numberInt": "0"
+            },
+            "lastTouched": {
+              "seconds": {
+                "$numberInt": "20"
+              },
+              "nanoseconds": {
+                "$numberInt": "1"
+              }
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "A16",
+    "about": "hint naming no index",
+    "command": {
+      "aggregate": "letters",
+      "pipeline": [
+        {
+          "$match": {
+            "processingGroup": "g"
+          }
+        }
+      ],
+      "cursor": {},
+      "hint": "nope"
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "2"
+        },
+        "codeName": "BadValue",
+        "errmsg": "index specified by index hint is not found: hint provided does not correspond to an existing index"
+      }
+    }
+  },
+  {
+    "id": "A17",
+    "about": "cursor is not a document",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [],
+      "cursor": {
+        "$numberInt": "1"
+      }
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "14"
+        },
+        "codeName": "TypeMismatch",
+        "errmsg": "The BSON field 'cursor' has an incorrect type 'int'; it should be of type 'object'."
+      }
+    }
+  },
+  {
+    "id": "A18",
+    "about": "an empty stage document",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {}
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "40323"
+        },
+        "codeName": "Location40323",
+        "errmsg": "A pipeline stage specification object is required to have one and only one field."
+      }
+    }
+  },
+  {
+    "id": "A19",
+    "about": "an unknown top-level field",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [],
+      "cursor": {},
+      "bogus": {
+        "$numberInt": "1"
+      }
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "2"
+        },
+        "codeName": "BadValue",
+        "errmsg": "bogus is not a recognized field"
+      }
+    }
+  },
+  {
+    "id": "M01",
+    "about": "$match on a dotted path and $or",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$match": {
+            "$or": [
+              {
+                "sub.a": {
+                  "$gte": {
+                    "$numberInt": "3"
+                  }
+                }
+              },
+              {
+                "k": null
+              }
+            ]
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "2"
+            },
+            "v": {
+              "$numberInt": "6"
+            },
+            "n": {
+              "$numberInt": "2147483647"
+            },
+            "sub": {
+              "a": {
+                "$numberInt": "4"
+              },
+              "c": [
+                {
+                  "$numberInt": "1"
+                },
+                {
+                  "$numberInt": "2"
+                }
+              ]
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "3"
+            },
+            "k": "y",
+            "v": {
+              "$numberInt": "2"
+            },
+            "n": {
+              "$numberInt": "2"
+            },
+            "sub": {
+              "a": {
+                "$numberInt": "3"
+              }
+            },
+            "arr": [
+              {
+                "$numberInt": "2"
+              },
+              {
+                "$numberInt": "3"
+              }
+            ]
+          },
+          {
+            "_id": {
+              "$numberInt": "7"
+            },
+            "k": null,
+            "v": {
+              "$numberInt": "5"
+            },
+            "n": "text"
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "M02",
+    "about": "$match after $group, on the group key and an accumulated field",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$group": {
+            "_id": "$k",
+            "n": {
+              "$sum": {
+                "$numberInt": "1"
+              }
+            }
+          }
+        },
+        {
+          "$match": {
+            "n": {
+              "$gte": {
+                "$numberInt": "2"
+              }
+            }
+          }
+        },
+        {
+          "$sort": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "_id": null,
+            "n": {
+              "$numberInt": "2"
+            }
+          },
+          {
+            "_id": "x",
+            "n": {
+              "$numberInt": "3"
+            }
+          },
+          {
+            "_id": "y",
+            "n": {
+              "$numberInt": "2"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "M03",
+    "about": "$match value isn't a document",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$match": {
+            "$numberInt": "1"
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "15959"
+        },
+        "codeName": "Location15959",
+        "errmsg": "The match filter must always be provided as an expression within a object."
+      }
+    }
+  },
+  {
+    "id": "M04",
+    "about": "two $match stages",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$match": {
+            "k": "x"
+          }
+        },
+        {
+          "$match": {
+            "v": {
+              "$gt": {
+                "$numberInt": "1"
+              }
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            },
+            "k": "x",
+            "v": {
+              "$numberInt": "4"
+            },
+            "n": {
+              "$numberLong": "10"
+            },
+            "arr": []
+          },
+          {
+            "_id": {
+              "$numberInt": "9"
+            },
+            "k": "x",
+            "v": {
+              "$numberInt": "3"
+            },
+            "n": {
+              "$numberDouble": "1.5"
+            },
+            "sub": null
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "G01",
+    "about": "_id a field path; the order groups come out in",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$group": {
+            "_id": "$k"
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "_id": null
+          },
+          {
+            "_id": "x"
+          },
+          {
+            "_id": "y"
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "G02",
+    "about": "_id null",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$group": {
+            "_id": null,
+            "n": {
+              "$sum": {
+                "$numberInt": "1"
+              }
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "_id": null,
+            "n": {
+              "$numberInt": "7"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "G03",
+    "about": "_id a constant 1 (drivers' countDocuments)",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$group": {
+            "_id": {
+              "$numberInt": "1"
+            },
+            "n": {
+              "$sum": {
+                "$numberInt": "1"
+              }
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            },
+            "n": {
+              "$numberInt": "7"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "G04",
+    "about": "_id null over no documents",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$match": {
+            "k": "none"
+          }
+        },
+        {
+          "$group": {
+            "_id": null,
+            "n": {
+              "$sum": {
+                "$numberInt": "1"
+              }
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": []
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "G05",
+    "about": "missing and null keys: one group or two",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$match": {
+            "_id": {
+              "$in": [
+                {
+                  "$numberInt": "2"
+                },
+                {
+                  "$numberInt": "7"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "$group": {
+            "_id": "$k",
+            "ids": {
+              "$first": "$_id"
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "_id": null,
+            "ids": {
+              "$numberInt": "2"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "G06",
+    "about": "int 1, double 1.0, long 1, decimal 1.0 and string '1' as keys",
+    "command": {
+      "aggregate": "nums",
+      "pipeline": [
+        {
+          "$group": {
+            "_id": "$x",
+            "first": {
+              "$first": "$_id"
+            },
+            "n": {
+              "$sum": {
+                "$numberInt": "1"
+              }
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.nums",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            },
+            "first": {
+              "$numberInt": "1"
+            },
+            "n": {
+              "$numberInt": "4"
+            }
+          },
+          {
+            "_id": "1",
+            "first": {
+              "$numberInt": "5"
+            },
+            "n": {
+              "$numberInt": "1"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "G07",
+    "about": "an array value as the key",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$group": {
+            "_id": "$arr",
+            "n": {
+              "$sum": {
+                "$numberInt": "1"
+              }
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "_id": null,
+            "n": {
+              "$numberInt": "4"
+            }
+          },
+          {
+            "_id": [],
+            "n": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "_id": [
+              {
+                "$numberInt": "1"
+              },
+              {
+                "$numberInt": "2"
+              }
+            ],
+            "n": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "_id": [
+              {
+                "$numberInt": "2"
+              },
+              {
+                "$numberInt": "3"
+              }
+            ],
+            "n": {
+              "$numberInt": "1"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "G08",
+    "about": "_id a document of field paths, one of them missing",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$group": {
+            "_id": {
+              "k": "$k",
+              "a": "$sub.a"
+            },
+            "n": {
+              "$sum": {
+                "$numberInt": "1"
+              }
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "_id": {
+              "k": null,
+              "a": null
+            },
+            "n": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "_id": {
+              "k": null,
+              "a": {
+                "$numberInt": "4"
+              }
+            },
+            "n": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "_id": {
+              "k": "x"
+            },
+            "n": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "_id": {
+              "k": "x",
+              "a": null
+            },
+            "n": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "_id": {
+              "k": "x",
+              "a": {
+                "$numberInt": "1"
+              }
+            },
+            "n": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "_id": {
+              "k": "y"
+            },
+            "n": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "_id": {
+              "k": "y",
+              "a": {
+                "$numberInt": "3"
+              }
+            },
+            "n": {
+              "$numberInt": "1"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "G09",
+    "about": "_id a dotted path through an array",
+    "command": {
+      "aggregate": "d",
+      "pipeline": [
+        {
+          "$group": {
+            "_id": "$s.u.w"
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.d",
+        "firstBatch": [
+          {
+            "_id": null
+          },
+          {
+            "_id": {
+              "$numberInt": "3"
+            }
+          },
+          {
+            "_id": []
+          },
+          {
+            "_id": [
+              {
+                "$numberInt": "1"
+              },
+              {
+                "$numberInt": "2"
+              }
+            ]
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "G10",
+    "about": "no _id",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$group": {
+            "n": {
+              "$sum": {
+                "$numberInt": "1"
+              }
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "15955"
+        },
+        "codeName": "Location15955",
+        "errmsg": "_id is missing from group specification"
+      }
+    }
+  },
+  {
+    "id": "G11",
+    "about": "an output field name with a dot",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$group": {
+            "_id": null,
+            "a.b": {
+              "$sum": {
+                "$numberInt": "1"
+              }
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "40235"
+        },
+        "codeName": "Location40235",
+        "errmsg": "The specified field name a.b is not allowed to include the '.' character."
+      }
+    }
+  },
+  {
+    "id": "G12",
+    "about": "an output field name starting with $",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$group": {
+            "_id": null,
+            "$n": {
+              "$sum": {
+                "$numberInt": "1"
+              }
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "40236"
+        },
+        "codeName": "Location40236",
+        "errmsg": "Cannot use $n as a field name. Dollar prefixed paths are not allowed."
+      }
+    }
+  },
+  {
+    "id": "G13",
+    "about": "an unknown accumulator",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$group": {
+            "_id": null,
+            "n": {
+              "$bogus": {
+                "$numberInt": "1"
+              }
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "15952"
+        },
+        "codeName": "Location15952",
+        "errmsg": "Unrecognized group operator $bogus"
+      }
+    }
+  },
+  {
+    "id": "G14",
+    "about": "an accumulator document with two operators",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$group": {
+            "_id": null,
+            "n": {
+              "$sum": {
+                "$numberInt": "1"
+              },
+              "$first": "$v"
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "40238"
+        },
+        "codeName": "Location40238",
+        "errmsg": "The field 'n' is required to define exactly one accumulator"
+      }
+    }
+  },
+  {
+    "id": "G15",
+    "about": "an output field that isn't an accumulator",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$group": {
+            "_id": null,
+            "n": {
+              "$numberInt": "1"
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "40234"
+        },
+        "codeName": "Location40234",
+        "errmsg": "The field 'n' is required to be an accumulator-type object"
+      }
+    }
+  },
+  {
+    "id": "G16",
+    "about": "$group value isn't a document",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$group": {
+            "$numberInt": "1"
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "15947"
+        },
+        "codeName": "Location15947",
+        "errmsg": "The fields of a group must be explicitly defined within an object"
+      }
+    }
+  },
+  {
+    "id": "G17",
+    "about": "_id a string literal, not a path",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$group": {
+            "_id": "k",
+            "n": {
+              "$sum": {
+                "$numberInt": "1"
+              }
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "_id": "k",
+            "n": {
+              "$numberInt": "7"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "G18",
+    "about": "_id an empty document",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$group": {
+            "_id": {},
+            "n": {
+              "$sum": {
+                "$numberInt": "1"
+              }
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "_id": {},
+            "n": {
+              "$numberInt": "7"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "G19",
+    "about": "_id a document with a $-operator (an expression)",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$group": {
+            "_id": {
+              "$literal": {
+                "$numberInt": "1"
+              }
+            },
+            "n": {
+              "$sum": {
+                "$numberInt": "1"
+              }
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            },
+            "n": {
+              "$numberInt": "7"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "G20",
+    "about": "the field path '$' alone",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$group": {
+            "_id": "$"
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "_id": "$"
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "G21",
+    "about": "another accumulator: $push",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$group": {
+            "_id": null,
+            "v": {
+              "$push": "$v"
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "_id": null,
+            "v": [
+              {
+                "$numberInt": "1"
+              },
+              {
+                "$numberInt": "2"
+              },
+              {
+                "$numberInt": "3"
+              },
+              {
+                "$numberInt": "4"
+              },
+              {
+                "$numberInt": "5"
+              },
+              {
+                "$numberInt": "6"
+              },
+              {
+                "$numberInt": "7"
+              }
+            ]
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "F01",
+    "about": "$first without a sort: _id inserted as 5, 3, 9, 1, 7, 2, 8",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$group": {
+            "_id": null,
+            "first": {
+              "$first": "$_id"
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "_id": null,
+            "first": {
+              "$numberInt": "5"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "F02",
+    "about": "$first per group without a sort",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$group": {
+            "_id": "$k",
+            "first": {
+              "$first": "$_id"
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "_id": null,
+            "first": {
+              "$numberInt": "2"
+            }
+          },
+          {
+            "_id": "x",
+            "first": {
+              "$numberInt": "5"
+            }
+          },
+          {
+            "_id": "y",
+            "first": {
+              "$numberInt": "3"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "F03",
+    "about": "$first after $sort by _id",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$sort": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          }
+        },
+        {
+          "$group": {
+            "_id": null,
+            "first": {
+              "$first": "$_id"
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "_id": null,
+            "first": {
+              "$numberInt": "1"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "F04",
+    "about": "$first of a field some documents lack",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$sort": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          }
+        },
+        {
+          "$group": {
+            "_id": "$k",
+            "first": {
+              "$first": "$arr"
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "_id": null,
+            "first": null
+          },
+          {
+            "_id": "x",
+            "first": []
+          },
+          {
+            "_id": "y",
+            "first": [
+              {
+                "$numberInt": "2"
+              },
+              {
+                "$numberInt": "3"
+              }
+            ]
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "F05",
+    "about": "$first of a document of field paths, one missing in the first document",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$match": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          }
+        },
+        {
+          "$group": {
+            "_id": null,
+            "f": {
+              "$first": {
+                "sub": "$sub",
+                "v": "$v",
+                "none": "$none"
+              }
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "_id": null,
+            "f": {
+              "v": {
+                "$numberInt": "4"
+              }
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "F06",
+    "about": "$first of a literal number and a string without $",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$group": {
+            "_id": null,
+            "n": {
+              "$first": {
+                "$numberInt": "7"
+              }
+            },
+            "s": {
+              "$first": "abc"
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "_id": null,
+            "n": {
+              "$numberInt": "7"
+            },
+            "s": "abc"
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "F07",
+    "about": "$first of an array of expressions",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$match": {
+            "_id": {
+              "$numberInt": "5"
+            }
+          }
+        },
+        {
+          "$group": {
+            "_id": null,
+            "f": {
+              "$first": [
+                "$v",
+                {
+                  "$numberInt": "1"
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "_id": null,
+            "f": [
+              {
+                "$numberInt": "1"
+              },
+              {
+                "$numberInt": "1"
+              }
+            ]
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "F08",
+    "about": "$first of a nested document expression",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$match": {
+            "_id": {
+              "$numberInt": "5"
+            }
+          }
+        },
+        {
+          "$group": {
+            "_id": null,
+            "f": {
+              "$first": {
+                "x": {
+                  "y": "$sub.a",
+                  "z": {
+                    "$numberInt": "2"
+                  }
+                }
+              }
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "_id": null,
+            "f": {
+              "x": {
+                "y": {
+                  "$numberInt": "1"
+                },
+                "z": {
+                  "$numberInt": "2"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "F09",
+    "about": "$first of a field that is null vs missing (_id 7 has k null, 2 lacks k)",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$match": {
+            "_id": {
+              "$in": [
+                {
+                  "$numberInt": "2"
+                },
+                {
+                  "$numberInt": "7"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "$group": {
+            "_id": "$_id",
+            "k": {
+              "$first": "$k"
+            },
+            "d": {
+              "$first": {
+                "k": "$k"
+              }
+            }
+          }
+        },
+        {
+          "$sort": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "2"
+            },
+            "k": null,
+            "d": {}
+          },
+          {
+            "_id": {
+              "$numberInt": "7"
+            },
+            "k": null,
+            "d": {
+              "k": null
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "F12",
+    "about": "field paths through null, a number, an array, and missing, in a document expression",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$match": {
+            "_id": {
+              "$in": [
+                {
+                  "$numberInt": "1"
+                },
+                {
+                  "$numberInt": "2"
+                },
+                {
+                  "$numberInt": "8"
+                },
+                {
+                  "$numberInt": "9"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "$sort": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          }
+        },
+        {
+          "$group": {
+            "_id": "$_id",
+            "f": {
+              "$first": {
+                "a": "$sub.a",
+                "c": "$sub.c",
+                "whole": "$sub"
+              }
+            },
+            "top": {
+              "$first": "$sub.a"
+            }
+          }
+        },
+        {
+          "$sort": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            },
+            "f": {},
+            "top": null
+          },
+          {
+            "_id": {
+              "$numberInt": "2"
+            },
+            "f": {
+              "a": {
+                "$numberInt": "4"
+              },
+              "c": [
+                {
+                  "$numberInt": "1"
+                },
+                {
+                  "$numberInt": "2"
+                }
+              ],
+              "whole": {
+                "a": {
+                  "$numberInt": "4"
+                },
+                "c": [
+                  {
+                    "$numberInt": "1"
+                  },
+                  {
+                    "$numberInt": "2"
+                  }
+                ]
+              }
+            },
+            "top": {
+              "$numberInt": "4"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "8"
+            },
+            "f": {
+              "whole": {
+                "$numberInt": "5"
+              }
+            },
+            "top": null
+          },
+          {
+            "_id": {
+              "$numberInt": "9"
+            },
+            "f": {
+              "whole": null
+            },
+            "top": null
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "F10",
+    "about": "$first without a sort after updating _id 5 (inserted first)",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$group": {
+            "_id": null,
+            "first": {
+              "$first": "$_id"
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "_id": null,
+            "first": {
+              "$numberInt": "5"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "F11",
+    "about": "$first without a sort, input narrowed by an index",
+    "command": {
+      "aggregate": "letters",
+      "pipeline": [
+        {
+          "$match": {
+            "processingGroup": "g"
+          }
+        },
+        {
+          "$group": {
+            "_id": "$sequenceIdentifier",
+            "first": {
+              "$first": "$_id"
+            },
+            "index": {
+              "$first": "$index"
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.letters",
+        "firstBatch": [
+          {
+            "_id": "s3",
+            "first": {
+              "$oid": "000000000000000000000004"
+            },
+            "index": {
+              "$numberInt": "0"
+            }
+          },
+          {
+            "_id": "s2",
+            "first": {
+              "$oid": "000000000000000000000002"
+            },
+            "index": {
+              "$numberInt": "0"
+            }
+          },
+          {
+            "_id": "s1",
+            "first": {
+              "$oid": "000000000000000000000003"
+            },
+            "index": {
+              "$numberInt": "0"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "S01",
+    "about": "$sum 1",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$group": {
+            "_id": null,
+            "n": {
+              "$sum": {
+                "$numberInt": "1"
+              }
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "_id": null,
+            "n": {
+              "$numberInt": "7"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "S02",
+    "about": "$sum of int32 fields",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$match": {
+            "_id": {
+              "$in": [
+                {
+                  "$numberInt": "5"
+                },
+                {
+                  "$numberInt": "3"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "$group": {
+            "_id": null,
+            "n": {
+              "$sum": "$n"
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "_id": null,
+            "n": {
+              "$numberInt": "3"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "S03",
+    "about": "$sum of int32 fields that overflows int32",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$match": {
+            "_id": {
+              "$in": [
+                {
+                  "$numberInt": "2"
+                },
+                {
+                  "$numberInt": "3"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "$group": {
+            "_id": null,
+            "n": {
+              "$sum": "$n"
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "_id": null,
+            "n": {
+              "$numberLong": "2147483649"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "S04",
+    "about": "$sum of int and double",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$match": {
+            "_id": {
+              "$in": [
+                {
+                  "$numberInt": "5"
+                },
+                {
+                  "$numberInt": "9"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "$group": {
+            "_id": null,
+            "n": {
+              "$sum": "$n"
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "_id": null,
+            "n": {
+              "$numberDouble": "2.5"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "S05",
+    "about": "$sum of int and long",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$match": {
+            "_id": {
+              "$in": [
+                {
+                  "$numberInt": "5"
+                },
+                {
+                  "$numberInt": "1"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "$group": {
+            "_id": null,
+            "n": {
+              "$sum": "$n"
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "_id": null,
+            "n": {
+              "$numberLong": "11"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "S06",
+    "about": "$sum skipping a string, an array and missing",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$group": {
+            "_id": null,
+            "n": {
+              "$sum": "$n"
+            },
+            "none": {
+              "$sum": "$none"
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "_id": null,
+            "n": {
+              "$numberDouble": "2147483661.5"
+            },
+            "none": {
+              "$numberInt": "0"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "S07",
+    "about": "$sum of only non-numbers",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$match": {
+            "_id": {
+              "$in": [
+                {
+                  "$numberInt": "7"
+                },
+                {
+                  "$numberInt": "8"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "$group": {
+            "_id": null,
+            "n": {
+              "$sum": "$n"
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "_id": null,
+            "n": {
+              "$numberInt": "0"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "S08",
+    "about": "$sum of a double literal, a string literal, null",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$group": {
+            "_id": null,
+            "d": {
+              "$sum": {
+                "$numberDouble": "1.5"
+              }
+            },
+            "s": {
+              "$sum": "abc"
+            },
+            "z": {
+              "$sum": null
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "_id": null,
+            "d": {
+              "$numberInt": "7"
+            },
+            "s": {
+              "$numberInt": "0"
+            },
+            "z": {
+              "$numberInt": "0"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "S09",
+    "about": "$sum of longs that overflows int64",
+    "command": {
+      "aggregate": "big",
+      "pipeline": [
+        {
+          "$match": {
+            "_id": {
+              "$in": [
+                {
+                  "$numberInt": "1"
+                },
+                {
+                  "$numberInt": "2"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "$group": {
+            "_id": null,
+            "n": {
+              "$sum": "$x"
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.big",
+        "firstBatch": [
+          {
+            "_id": null,
+            "n": {
+              "$numberDouble": "9223372036854775808.0"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "S10",
+    "about": "$sum with a decimal",
+    "command": {
+      "aggregate": "big",
+      "pipeline": [
+        {
+          "$match": {
+            "_id": {
+              "$in": [
+                {
+                  "$numberInt": "2"
+                },
+                {
+                  "$numberInt": "3"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "$group": {
+            "_id": null,
+            "n": {
+              "$sum": "$x"
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.big",
+        "firstBatch": [
+          {
+            "_id": null,
+            "n": {
+              "$numberDecimal": "1.1"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "S11",
+    "about": "$sum over no documents with _id null",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$match": {
+            "_id": {
+              "$numberInt": "-1"
+            }
+          }
+        },
+        {
+          "$group": {
+            "_id": null,
+            "n": {
+              "$sum": "$n"
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": []
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "S13",
+    "about": "$sum of a double literal 2.0 and 0.5",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$group": {
+            "_id": null,
+            "two": {
+              "$sum": {
+                "$numberDouble": "2.0"
+              }
+            },
+            "half": {
+              "$sum": {
+                "$numberDouble": "0.5"
+              }
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "_id": null,
+            "two": {
+              "$numberDouble": "14.0"
+            },
+            "half": {
+              "$numberDouble": "3.5"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "S14",
+    "about": "$sum of a double literal 1.5 alone",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$group": {
+            "_id": null,
+            "d": {
+              "$sum": {
+                "$numberDouble": "1.5"
+              }
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "_id": null,
+            "d": {
+              "$numberInt": "7"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "S15",
+    "about": "$sum of 1.5 beside a $sum of a string literal",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$group": {
+            "_id": null,
+            "d": {
+              "$sum": {
+                "$numberDouble": "1.5"
+              }
+            },
+            "s": {
+              "$sum": "abc"
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "_id": null,
+            "d": {
+              "$numberInt": "7"
+            },
+            "s": {
+              "$numberInt": "0"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "S16",
+    "about": "$sum of 1.5 beside a $sum of null",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$group": {
+            "_id": null,
+            "d": {
+              "$sum": {
+                "$numberDouble": "1.5"
+              }
+            },
+            "z": {
+              "$sum": null
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "_id": null,
+            "d": {
+              "$numberInt": "7"
+            },
+            "z": {
+              "$numberInt": "0"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "S12",
+    "about": "$sum of an array of expressions",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$group": {
+            "_id": null,
+            "n": {
+              "$sum": [
+                "$v",
+                {
+                  "$numberInt": "1"
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "_id": null,
+            "n": {
+              "$numberInt": "0"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "R01",
+    "about": "newRoot a field path to a document",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$match": {
+            "_id": {
+              "$numberInt": "5"
+            }
+          }
+        },
+        {
+          "$replaceRoot": {
+            "newRoot": "$sub"
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "a": {
+              "$numberInt": "1"
+            },
+            "b": {
+              "$numberInt": "2"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "R02",
+    "about": "newRoot a field some documents lack",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$match": {
+            "_id": {
+              "$numberInt": "7"
+            }
+          }
+        },
+        {
+          "$replaceRoot": {
+            "newRoot": "$sub"
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "40228"
+        },
+        "codeName": "Location40228",
+        "errmsg": "The expression 'newRoot' must result in an object, however the computed value was missing, with type identified as 'missing'."
+      }
+    }
+  },
+  {
+    "id": "R03",
+    "about": "newRoot a field that is null",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$match": {
+            "_id": {
+              "$numberInt": "9"
+            }
+          }
+        },
+        {
+          "$replaceRoot": {
+            "newRoot": "$sub"
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "40228"
+        },
+        "codeName": "Location40228",
+        "errmsg": "The expression 'newRoot' must produce an object value, but instead it yielded: null. The type of this resulting value is: 'null'."
+      }
+    }
+  },
+  {
+    "id": "R04",
+    "about": "newRoot a field that is a number",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$match": {
+            "_id": {
+              "$numberInt": "8"
+            }
+          }
+        },
+        {
+          "$replaceRoot": {
+            "newRoot": "$sub"
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "40228"
+        },
+        "codeName": "Location40228",
+        "errmsg": "The expression 'newRoot' must produce an object value, but instead it yielded: 5. The type of this resulting value is: 'int'."
+      }
+    }
+  },
+  {
+    "id": "R05",
+    "about": "newRoot a document of field paths",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$match": {
+            "_id": {
+              "$numberInt": "5"
+            }
+          }
+        },
+        {
+          "$replaceRoot": {
+            "newRoot": {
+              "x": "$v",
+              "y": "$none"
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "x": {
+              "$numberInt": "1"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "R06",
+    "about": "no newRoot",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$replaceRoot": {}
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "40414"
+        },
+        "codeName": "Location40414",
+        "errmsg": "The required BSON field '$replaceRoot.newRoot' is not present in the data."
+      }
+    }
+  },
+  {
+    "id": "R07",
+    "about": "an extra field beside newRoot",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$replaceRoot": {
+            "newRoot": "$sub",
+            "other": {
+              "$numberInt": "1"
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "40415"
+        },
+        "codeName": "UnknownBsonField",
+        "errmsg": "The BSON field '$replaceRoot.other' is not recognized as a valid or supported field name."
+      }
+    }
+  },
+  {
+    "id": "R08",
+    "about": "$replaceWith",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$match": {
+            "_id": {
+              "$numberInt": "5"
+            }
+          }
+        },
+        {
+          "$replaceWith": "$sub"
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "a": {
+              "$numberInt": "1"
+            },
+            "b": {
+              "$numberInt": "2"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "R09",
+    "about": "newRoot a document without _id, then $project _id",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$match": {
+            "_id": {
+              "$numberInt": "5"
+            }
+          }
+        },
+        {
+          "$replaceRoot": {
+            "newRoot": "$sub"
+          }
+        },
+        {
+          "$project": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {}
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "R10",
+    "about": "$replaceRoot value isn't a document",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$replaceRoot": "$sub"
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "40272"
+        },
+        "codeName": "Location40272",
+        "errmsg": "The $replaceRoot specification stage must correspond to an object"
+      }
+    }
+  },
+  {
+    "id": "O01",
+    "about": "$sort by a dotted path, missing sorts first, ties",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$sort": {
+            "sub.a": {
+              "$numberInt": "1"
+            }
+          }
+        },
+        {
+          "$project": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "9"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "7"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "8"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "5"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "3"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "2"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "O02",
+    "about": "$sort descending after $group",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$group": {
+            "_id": "$k",
+            "n": {
+              "$sum": {
+                "$numberInt": "1"
+              }
+            }
+          }
+        },
+        {
+          "$sort": {
+            "n": {
+              "$numberInt": "-1"
+            },
+            "_id": {
+              "$numberInt": "1"
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "_id": "x",
+            "n": {
+              "$numberInt": "3"
+            }
+          },
+          {
+            "_id": null,
+            "n": {
+              "$numberInt": "2"
+            }
+          },
+          {
+            "_id": "y",
+            "n": {
+              "$numberInt": "2"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "O03",
+    "about": "$sort empty",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$sort": {}
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "15976"
+        },
+        "codeName": "Location15976",
+        "errmsg": "The $sort stage requires specifying at least one sorting key to proceed"
+      }
+    }
+  },
+  {
+    "id": "O04",
+    "about": "$sort direction 0",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$sort": {
+            "v": {
+              "$numberInt": "0"
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "15975"
+        },
+        "codeName": "Location15975",
+        "errmsg": "Sort direction value 0 is not valid"
+      }
+    }
+  },
+  {
+    "id": "O05",
+    "about": "$sort direction 'asc'",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$sort": {
+            "v": "asc"
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "15974"
+        },
+        "codeName": "Location15974",
+        "errmsg": "Sort direction value \"asc\" is not valid"
+      }
+    }
+  },
+  {
+    "id": "O06",
+    "about": "$sort value isn't a document",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$sort": {
+            "$numberInt": "1"
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "2"
+        },
+        "codeName": "BadValue",
+        "errmsg": "Expected document for sort specification"
+      }
+    }
+  },
+  {
+    "id": "P01",
+    "about": "$project {_id: 1}",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$match": {
+            "_id": {
+              "$numberInt": "5"
+            }
+          }
+        },
+        {
+          "$project": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "5"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "P02",
+    "about": "$project {_id: 0, v: 1}",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$match": {
+            "_id": {
+              "$numberInt": "5"
+            }
+          }
+        },
+        {
+          "$project": {
+            "_id": {
+              "$numberInt": "0"
+            },
+            "v": {
+              "$numberInt": "1"
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "v": {
+              "$numberInt": "1"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "P03",
+    "about": "$project exclusion {sub: 0, arr: 0}",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$match": {
+            "_id": {
+              "$numberInt": "5"
+            }
+          }
+        },
+        {
+          "$project": {
+            "sub": {
+              "$numberInt": "0"
+            },
+            "arr": {
+              "$numberInt": "0"
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "5"
+            },
+            "k": "x",
+            "v": {
+              "$numberInt": "1"
+            },
+            "n": {
+              "$numberInt": "1"
+            },
+            "touched": true
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "P04",
+    "about": "$project mixing inclusion and exclusion",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$project": {
+            "v": {
+              "$numberInt": "1"
+            },
+            "k": {
+              "$numberInt": "0"
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "31254"
+        },
+        "codeName": "Location31254",
+        "errmsg": "exclusion cannot be applied to field k within the inclusion projection."
+      }
+    }
+  },
+  {
+    "id": "P05",
+    "about": "$project a dotted path",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$match": {
+            "_id": {
+              "$numberInt": "5"
+            }
+          }
+        },
+        {
+          "$project": {
+            "sub.a": {
+              "$numberInt": "1"
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "5"
+            },
+            "sub": {
+              "a": {
+                "$numberInt": "1"
+              }
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "P06",
+    "about": "$project a computed field",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$match": {
+            "_id": {
+              "$numberInt": "5"
+            }
+          }
+        },
+        {
+          "$project": {
+            "x": "$v"
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "5"
+            },
+            "x": {
+              "$numberInt": "1"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "P07",
+    "about": "$project empty",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$project": {}
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            },
+            "k": "x",
+            "v": {
+              "$numberInt": "4"
+            },
+            "n": {
+              "$numberLong": "10"
+            },
+            "arr": []
+          },
+          {
+            "_id": {
+              "$numberInt": "2"
+            },
+            "v": {
+              "$numberInt": "6"
+            },
+            "n": {
+              "$numberInt": "2147483647"
+            },
+            "sub": {
+              "a": {
+                "$numberInt": "4"
+              },
+              "c": [
+                {
+                  "$numberInt": "1"
+                },
+                {
+                  "$numberInt": "2"
+                }
+              ]
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "3"
+            },
+            "k": "y",
+            "v": {
+              "$numberInt": "2"
+            },
+            "n": {
+              "$numberInt": "2"
+            },
+            "sub": {
+              "a": {
+                "$numberInt": "3"
+              }
+            },
+            "arr": [
+              {
+                "$numberInt": "2"
+              },
+              {
+                "$numberInt": "3"
+              }
+            ]
+          },
+          {
+            "_id": {
+              "$numberInt": "5"
+            },
+            "k": "x",
+            "v": {
+              "$numberInt": "1"
+            },
+            "n": {
+              "$numberInt": "1"
+            },
+            "sub": {
+              "a": {
+                "$numberInt": "1"
+              },
+              "b": {
+                "$numberInt": "2"
+              }
+            },
+            "arr": [
+              {
+                "$numberInt": "1"
+              },
+              {
+                "$numberInt": "2"
+              }
+            ],
+            "touched": true
+          },
+          {
+            "_id": {
+              "$numberInt": "7"
+            },
+            "k": null,
+            "v": {
+              "$numberInt": "5"
+            },
+            "n": "text"
+          },
+          {
+            "_id": {
+              "$numberInt": "8"
+            },
+            "k": "y",
+            "v": {
+              "$numberInt": "7"
+            },
+            "n": [
+              {
+                "$numberInt": "1"
+              },
+              {
+                "$numberInt": "2"
+              }
+            ],
+            "sub": {
+              "$numberInt": "5"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "9"
+            },
+            "k": "x",
+            "v": {
+              "$numberInt": "3"
+            },
+            "n": {
+              "$numberDouble": "1.5"
+            },
+            "sub": null
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "P08",
+    "about": "$project {_id: 0} alone",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$match": {
+            "_id": {
+              "$numberInt": "5"
+            }
+          }
+        },
+        {
+          "$project": {
+            "_id": {
+              "$numberInt": "0"
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "k": "x",
+            "v": {
+              "$numberInt": "1"
+            },
+            "n": {
+              "$numberInt": "1"
+            },
+            "sub": {
+              "a": {
+                "$numberInt": "1"
+              },
+              "b": {
+                "$numberInt": "2"
+              }
+            },
+            "arr": [
+              {
+                "$numberInt": "1"
+              },
+              {
+                "$numberInt": "2"
+              }
+            ],
+            "touched": true
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "P09",
+    "about": "$project true/false values",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$match": {
+            "_id": {
+              "$numberInt": "5"
+            }
+          }
+        },
+        {
+          "$project": {
+            "v": true
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "5"
+            },
+            "v": {
+              "$numberInt": "1"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "P10",
+    "about": "$project value isn't a document",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$project": {
+            "$numberInt": "1"
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "40272"
+        },
+        "codeName": "Location40272",
+        "errmsg": "The $project specification stage must correspond to an object"
+      }
+    }
+  },
+  {
+    "id": "L01",
+    "about": "$limit 2",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$sort": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          }
+        },
+        {
+          "$limit": {
+            "$numberInt": "2"
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            },
+            "k": "x",
+            "v": {
+              "$numberInt": "4"
+            },
+            "n": {
+              "$numberLong": "10"
+            },
+            "arr": []
+          },
+          {
+            "_id": {
+              "$numberInt": "2"
+            },
+            "v": {
+              "$numberInt": "6"
+            },
+            "n": {
+              "$numberInt": "2147483647"
+            },
+            "sub": {
+              "a": {
+                "$numberInt": "4"
+              },
+              "c": [
+                {
+                  "$numberInt": "1"
+                },
+                {
+                  "$numberInt": "2"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "L02",
+    "about": "$limit 0",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$limit": {
+            "$numberInt": "0"
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "15958"
+        },
+        "codeName": "Location15958",
+        "errmsg": "The specified limit value must always be positive"
+      }
+    }
+  },
+  {
+    "id": "L03",
+    "about": "$limit -1",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$limit": {
+            "$numberInt": "-1"
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "5107201"
+        },
+        "codeName": "Location5107201",
+        "errmsg": "Invalid argument passed to the $skip stage: a non-negative number was expected but received in $limit: -1"
+      }
+    }
+  },
+  {
+    "id": "L04",
+    "about": "$limit 2.0 (a double)",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$sort": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          }
+        },
+        {
+          "$limit": {
+            "$numberDouble": "2.0"
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            },
+            "k": "x",
+            "v": {
+              "$numberInt": "4"
+            },
+            "n": {
+              "$numberLong": "10"
+            },
+            "arr": []
+          },
+          {
+            "_id": {
+              "$numberInt": "2"
+            },
+            "v": {
+              "$numberInt": "6"
+            },
+            "n": {
+              "$numberInt": "2147483647"
+            },
+            "sub": {
+              "a": {
+                "$numberInt": "4"
+              },
+              "c": [
+                {
+                  "$numberInt": "1"
+                },
+                {
+                  "$numberInt": "2"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "L05",
+    "about": "$limit 2.5",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$limit": {
+            "$numberDouble": "2.5"
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "5107201"
+        },
+        "codeName": "Location5107201",
+        "errmsg": "Invalid $limit stage argument: value cannot be represented as a 64-bit integer: $limit: 2.500000"
+      }
+    }
+  },
+  {
+    "id": "L06",
+    "about": "$limit '2'",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$limit": "2"
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "5107201"
+        },
+        "codeName": "Location5107201",
+        "errmsg": "the limit must be specified as a number"
+      }
+    }
+  },
+  {
+    "id": "L07",
+    "about": "$skip 5",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$sort": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          }
+        },
+        {
+          "$skip": {
+            "$numberInt": "5"
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "8"
+            },
+            "k": "y",
+            "v": {
+              "$numberInt": "7"
+            },
+            "n": [
+              {
+                "$numberInt": "1"
+              },
+              {
+                "$numberInt": "2"
+              }
+            ],
+            "sub": {
+              "$numberInt": "5"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "9"
+            },
+            "k": "x",
+            "v": {
+              "$numberInt": "3"
+            },
+            "n": {
+              "$numberDouble": "1.5"
+            },
+            "sub": null
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "L08",
+    "about": "$skip 0",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$sort": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          }
+        },
+        {
+          "$skip": {
+            "$numberInt": "0"
+          }
+        },
+        {
+          "$limit": {
+            "$numberInt": "1"
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            },
+            "k": "x",
+            "v": {
+              "$numberInt": "4"
+            },
+            "n": {
+              "$numberLong": "10"
+            },
+            "arr": []
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "L09",
+    "about": "$skip -1",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$skip": {
+            "$numberInt": "-1"
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "5107200"
+        },
+        "codeName": "Location5107200",
+        "errmsg": "Invalid argument provided to $skip stage: A non-negative numerical value was expected in $skip, but received -1."
+      }
+    }
+  },
+  {
+    "id": "L10",
+    "about": "$skip then $limit, then $limit then $skip",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$sort": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          }
+        },
+        {
+          "$skip": {
+            "$numberInt": "1"
+          }
+        },
+        {
+          "$limit": {
+            "$numberInt": "3"
+          }
+        },
+        {
+          "$skip": {
+            "$numberInt": "1"
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "3"
+            },
+            "k": "y",
+            "v": {
+              "$numberInt": "2"
+            },
+            "n": {
+              "$numberInt": "2"
+            },
+            "sub": {
+              "a": {
+                "$numberInt": "3"
+              }
+            },
+            "arr": [
+              {
+                "$numberInt": "2"
+              },
+              {
+                "$numberInt": "3"
+              }
+            ]
+          },
+          {
+            "_id": {
+              "$numberInt": "5"
+            },
+            "k": "x",
+            "v": {
+              "$numberInt": "1"
+            },
+            "n": {
+              "$numberInt": "1"
+            },
+            "sub": {
+              "a": {
+                "$numberInt": "1"
+              },
+              "b": {
+                "$numberInt": "2"
+              }
+            },
+            "arr": [
+              {
+                "$numberInt": "1"
+              },
+              {
+                "$numberInt": "2"
+              }
+            ],
+            "touched": true
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "L11",
+    "about": "$limit as a long",
+    "command": {
+      "aggregate": "c",
+      "pipeline": [
+        {
+          "$sort": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          }
+        },
+        {
+          "$limit": {
+            "$numberLong": "1"
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.c",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            },
+            "k": "x",
+            "v": {
+              "$numberInt": "4"
+            },
+            "n": {
+              "$numberLong": "10"
+            },
+            "arr": []
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "D01",
+    "about": "distinct a string field with a query",
+    "command": {
+      "distinct": "d",
+      "key": "a",
+      "query": {
+        "_id": {
+          "$lte": {
+            "$numberInt": "3"
+          }
+        }
+      }
+    },
+    "reply": {
+      "values": [
+        "x",
+        "y"
+      ],
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "D02",
+    "about": "distinct a field holding arrays, nested arrays, numbers of each type",
+    "command": {
+      "distinct": "d",
+      "key": "t"
+    },
+    "reply": {
+      "values": [
+        null,
+        {
+          "$numberInt": "1"
+        },
+        {
+          "$numberInt": "2"
+        },
+        {
+          "$numberInt": "4"
+        },
+        [
+          {
+            "$numberInt": "3"
+          }
+        ]
+      ],
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "D03",
+    "about": "distinct where some documents lack the field or hold null",
+    "command": {
+      "distinct": "d",
+      "key": "a"
+    },
+    "reply": {
+      "values": [
+        null,
+        {
+          "$numberInt": "1"
+        },
+        "x",
+        "y"
+      ],
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "D04",
+    "about": "distinct documents that differ only in field order",
+    "command": {
+      "distinct": "d",
+      "key": "o"
+    },
+    "reply": {
+      "values": [
+        null,
+        {
+          "p": {
+            "$numberInt": "1"
+          },
+          "q": {
+            "$numberInt": "2"
+          }
+        },
+        {
+          "q": {
+            "$numberInt": "2"
+          },
+          "p": {
+            "$numberInt": "1"
+          }
+        }
+      ],
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "D05",
+    "about": "distinct a dotted path through an array",
+    "command": {
+      "distinct": "d",
+      "key": "s.u.w"
+    },
+    "reply": {
+      "values": [
+        {
+          "$numberInt": "1"
+        },
+        {
+          "$numberInt": "2"
+        },
+        {
+          "$numberInt": "3"
+        }
+      ],
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "D06",
+    "about": "distinct with query null",
+    "command": {
+      "distinct": "d",
+      "key": "a",
+      "query": null
+    },
+    "reply": {
+      "values": [
+        null,
+        {
+          "$numberInt": "1"
+        },
+        "x",
+        "y"
+      ],
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "D07",
+    "about": "distinct on a collection that doesn't exist",
+    "command": {
+      "distinct": "nothing",
+      "key": "a"
+    },
+    "reply": {
+      "values": [],
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "D08",
+    "about": "distinct with no key",
+    "command": {
+      "distinct": "d"
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "2"
+        },
+        "codeName": "BadValue",
+        "errmsg": "A distinct key value must not be left empty."
+      }
+    }
+  },
+  {
+    "id": "D09",
+    "about": "distinct with a numeric key",
+    "command": {
+      "distinct": "d",
+      "key": {
+        "$numberInt": "1"
+      }
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "14"
+        },
+        "codeName": "TypeMismatch",
+        "errmsg": "The BSON field 'key' has an incorrect type 'int'; it should be of type 'string'."
+      }
+    }
+  },
+  {
+    "id": "D10",
+    "about": "distinct with an empty key",
+    "command": {
+      "distinct": "d",
+      "key": ""
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "2"
+        },
+        "codeName": "BadValue",
+        "errmsg": "A distinct key value must not be left empty."
+      }
+    }
+  },
+  {
+    "id": "D11",
+    "about": "distinct with a query that isn't a document",
+    "command": {
+      "distinct": "d",
+      "key": "a",
+      "query": {
+        "$numberInt": "1"
+      }
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "14"
+        },
+        "codeName": "TypeMismatch",
+        "errmsg": "The BSON field 'query' has an incorrect type 'int'; it should be of type 'object'."
+      }
+    }
+  },
+  {
+    "id": "D12",
+    "about": "distinct _id",
+    "command": {
+      "distinct": "d",
+      "key": "_id"
+    },
+    "reply": {
+      "values": [
+        {
+          "$numberInt": "1"
+        },
+        {
+          "$numberInt": "2"
+        },
+        {
+          "$numberInt": "3"
+        },
+        {
+          "$numberInt": "4"
+        },
+        {
+          "$numberInt": "5"
+        },
+        {
+          "$numberInt": "6"
+        }
+      ],
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "D13",
+    "about": "distinct with an unknown field",
+    "command": {
+      "distinct": "d",
+      "key": "a",
+      "bogus": {
+        "$numberInt": "1"
+      }
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "2"
+        },
+        "codeName": "BadValue",
+        "errmsg": "bogus is an unknown field"
+      }
+    }
+  },
+  {
+    "id": "D14",
+    "about": "distinct on letters as Axon sends it",
+    "command": {
+      "distinct": "letters",
+      "key": "sequenceIdentifier",
+      "query": {
+        "processingGroup": "g"
+      }
+    },
+    "reply": {
+      "values": [
+        "s1",
+        "s2",
+        "s3"
+      ],
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "D15",
+    "about": "distinct with a hint",
+    "command": {
+      "distinct": "letters",
+      "key": "sequenceIdentifier",
+      "hint": "nope"
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "2"
+        },
+        "codeName": "BadValue",
+        "errmsg": "index specified by index hint is not found: hint provided does not correspond to an existing index"
+      }
+    }
+  },
+  {
+    "id": "D16",
+    "about": "distinct of a key starting with $",
+    "command": {
+      "distinct": "d",
+      "key": "$a"
+    },
+    "reply": {
+      "values": [],
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "D17",
+    "about": "distinct whose values add up to more than 16 MiB",
+    "command": {
+      "distinct": "wide",
+      "key": "s"
+    },
+    "reply": {
+      "summary": true,
+      "valuesLength": {
+        "$numberInt": "17000"
+      },
+      "replyBytes": {
+        "$numberInt": "17600920"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "X01",
+    "about": "Axon's first-not-locked pipeline, s2 locked",
+    "command": {
+      "aggregate": "letters",
+      "pipeline": [
+        {
+          "$match": {
+            "processingGroup": "g"
+          }
+        },
+        {
+          "$group": {
+            "_id": "$sequenceIdentifier",
+            "index": {
+              "$first": {
+                "lastTouched": "$lastTouched",
+                "processingStarted": "$processingStarted",
+                "_id": "$_id"
+              }
+            }
+          }
+        },
+        {
+          "$replaceRoot": {
+            "newRoot": "$index"
+          }
+        },
+        {
+          "$match": {
+            "$or": [
+              {
+                "processingStarted.seconds": {
+                  "$exists": false
+                }
+              },
+              {
+                "processingStarted.seconds": {
+                  "$lt": {
+                    "$numberInt": "50"
+                  }
+                }
+              },
+              {
+                "$and": [
+                  {
+                    "processingStarted.seconds": {
+                      "$numberInt": "50"
+                    }
+                  },
+                  {
+                    "processingStarted.nanoseconds": {
+                      "$lt": {
+                        "$numberInt": "0"
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "$sort": {
+            "lastTouched.seconds": {
+              "$numberInt": "1"
+            },
+            "lastTouched.nanoseconds": {
+              "$numberInt": "1"
+            }
+          }
+        },
+        {
+          "$project": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.letters",
+        "firstBatch": [
+          {
+            "_id": {
+              "$oid": "000000000000000000000004"
+            }
+          },
+          {
+            "_id": {
+              "$oid": "000000000000000000000003"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "X02",
+    "about": "Axon's first-not-locked pipeline, s2's lock expired",
+    "command": {
+      "aggregate": "letters",
+      "pipeline": [
+        {
+          "$match": {
+            "processingGroup": "g"
+          }
+        },
+        {
+          "$group": {
+            "_id": "$sequenceIdentifier",
+            "index": {
+              "$first": {
+                "lastTouched": "$lastTouched",
+                "processingStarted": "$processingStarted",
+                "_id": "$_id"
+              }
+            }
+          }
+        },
+        {
+          "$replaceRoot": {
+            "newRoot": "$index"
+          }
+        },
+        {
+          "$match": {
+            "$or": [
+              {
+                "processingStarted.seconds": {
+                  "$exists": false
+                }
+              },
+              {
+                "processingStarted.seconds": {
+                  "$lt": {
+                    "$numberInt": "200"
+                  }
+                }
+              },
+              {
+                "$and": [
+                  {
+                    "processingStarted.seconds": {
+                      "$numberInt": "200"
+                    }
+                  },
+                  {
+                    "processingStarted.nanoseconds": {
+                      "$lt": {
+                        "$numberInt": "0"
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "$sort": {
+            "lastTouched.seconds": {
+              "$numberInt": "1"
+            },
+            "lastTouched.nanoseconds": {
+              "$numberInt": "1"
+            }
+          }
+        },
+        {
+          "$project": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.letters",
+        "firstBatch": [
+          {
+            "_id": {
+              "$oid": "000000000000000000000004"
+            }
+          },
+          {
+            "_id": {
+              "$oid": "000000000000000000000002"
+            }
+          },
+          {
+            "_id": {
+              "$oid": "000000000000000000000003"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "X03",
+    "about": "X01 without $project and $match: the $first documents",
+    "command": {
+      "aggregate": "letters",
+      "pipeline": [
+        {
+          "$match": {
+            "processingGroup": "g"
+          }
+        },
+        {
+          "$group": {
+            "_id": "$sequenceIdentifier",
+            "index": {
+              "$first": {
+                "lastTouched": "$lastTouched",
+                "processingStarted": "$processingStarted",
+                "_id": "$_id"
+              }
+            }
+          }
+        },
+        {
+          "$replaceRoot": {
+            "newRoot": "$index"
+          }
+        },
+        {
+          "$sort": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.letters",
+        "firstBatch": [
+          {
+            "lastTouched": {
+              "seconds": {
+                "$numberInt": "20"
+              },
+              "nanoseconds": {
+                "$numberInt": "5"
+              }
+            },
+            "processingStarted": {
+              "seconds": {
+                "$numberInt": "100"
+              },
+              "nanoseconds": {
+                "$numberInt": "0"
+              }
+            },
+            "_id": {
+              "$oid": "000000000000000000000002"
+            }
+          },
+          {
+            "lastTouched": {
+              "seconds": {
+                "$numberInt": "30"
+              },
+              "nanoseconds": {
+                "$numberInt": "0"
+              }
+            },
+            "processingStarted": null,
+            "_id": {
+              "$oid": "000000000000000000000003"
+            }
+          },
+          {
+            "lastTouched": {
+              "seconds": {
+                "$numberInt": "20"
+              },
+              "nanoseconds": {
+                "$numberInt": "1"
+              }
+            },
+            "_id": {
+              "$oid": "000000000000000000000004"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "X04",
+    "about": "the Java driver's countDocuments, as Axon sends it",
+    "command": {
+      "aggregate": "letters",
+      "pipeline": [
+        {
+          "$match": {
+            "$and": [
+              {
+                "processingGroup": "g"
+              },
+              {
+                "sequenceIdentifier": "s1"
+              }
+            ]
+          }
+        },
+        {
+          "$group": {
+            "_id": {
+              "$numberInt": "1"
+            },
+            "n": {
+              "$sum": {
+                "$numberInt": "1"
+              }
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "aggregate_exp.letters",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            },
+            "n": {
+              "$numberInt": "2"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "X05",
+    "about": "explain of X04",
+    "command": {
+      "explain": {
+        "aggregate": "letters",
+        "pipeline": [
+          {
+            "$match": {
+              "$and": [
+                {
+                  "processingGroup": "g"
+                },
+                {
+                  "sequenceIdentifier": "s1"
+                }
+              ]
+            }
+          },
+          {
+            "$group": {
+              "_id": {
+                "$numberInt": "1"
+              },
+              "n": {
+                "$sum": {
+                  "$numberInt": "1"
+                }
+              }
+            }
+          }
+        ],
+        "cursor": {}
+      },
+      "verbosity": "queryPlanner"
+    },
+    "reply": {
+      "explainVersion": {
+        "$numberDouble": "2.0"
+      },
+      "currentDateTime": {
+        "$date": {
+          "$numberLong": "1796507894463"
+        }
+      },
+      "command": "db.runCommand({explain: { 'aggregate': 'letters', 'pipeline': [{ '$match': { '$and': [{ 'processingGroup': 'g' }, { 'sequenceIdentifier': 's1' }] } }, { '$group': { '_id': 1, 'n': { '$sum': 1 } } }], 'cursor': {} }})",
+      "stages": [
+        {
+          "$cursor": {
+            "queryPlanner": {
+              "winningPlan": {
+                "stage": "COLLSCAN",
+                "ns": "aggregate_exp.letters",
+                "startupCost": {
+                  "$numberDouble": "0.0"
+                },
+                "totalCost": {
+                  "$numberDouble": "1.09"
+                },
+                "runtimeFilterSet": [
+                  {
+                    "processingGroup": {
+                      "$eq": "g"
+                    }
+                  },
+                  {
+                    "sequenceIdentifier": {
+                      "$eq": "s1"
+                    }
+                  }
+                ],
+                "estimatedTotalKeysExamined": {
+                  "$numberInt": "1"
+                }
+              },
+              "indexCosts": [
+                {
+                  "namespace": "aggregate_exp.letters",
+                  "costs": [
+                    {
+                      "indexName": "_id_",
+                      "indexKeyString": "{\"_id\": 1}",
+                      "startupCost": {
+                        "$numberDouble": "0.133"
+                      },
+                      "totalCost": {
+                        "$numberDouble": "4.14"
+                      },
+                      "selectivity": {
+                        "$numberDouble": "0.2"
+                      },
+                      "estimatedPercentIndexPagesLoaded": {
+                        "$numberDouble": "50.0"
+                      },
+                      "estimatedTotalIndexEntries": {
+                        "$numberInt": "5"
+                      },
+                      "boundarySelectivity": {
+                        "$numberDouble": "0.2"
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "$root": {
+            "queryPlanner": {
+              "winningPlan": {
+                "stage": "GENERIC_AGGREGATE",
+                "startupCost": {
+                  "$numberDouble": "0.0"
+                },
+                "totalCost": {
+                  "$numberDouble": "1.1"
+                },
+                "aggStrategy": "Sorted",
+                "estimatedTotalKeysExamined": {
+                  "$numberInt": "1"
+                }
+              }
+            }
+          }
+        }
+      ],
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "X06",
+    "about": "explain of X01",
+    "command": {
+      "explain": {
+        "aggregate": "letters",
+        "pipeline": [
+          {
+            "$match": {
+              "processingGroup": "g"
+            }
+          },
+          {
+            "$group": {
+              "_id": "$sequenceIdentifier",
+              "index": {
+                "$first": {
+                  "lastTouched": "$lastTouched",
+                  "processingStarted": "$processingStarted",
+                  "_id": "$_id"
+                }
+              }
+            }
+          },
+          {
+            "$replaceRoot": {
+              "newRoot": "$index"
+            }
+          },
+          {
+            "$match": {
+              "$or": [
+                {
+                  "processingStarted.seconds": {
+                    "$exists": false
+                  }
+                },
+                {
+                  "processingStarted.seconds": {
+                    "$lt": {
+                      "$numberInt": "50"
+                    }
+                  }
+                },
+                {
+                  "$and": [
+                    {
+                      "processingStarted.seconds": {
+                        "$numberInt": "50"
+                      }
+                    },
+                    {
+                      "processingStarted.nanoseconds": {
+                        "$lt": {
+                          "$numberInt": "0"
+                        }
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "$sort": {
+              "lastTouched.seconds": {
+                "$numberInt": "1"
+              },
+              "lastTouched.nanoseconds": {
+                "$numberInt": "1"
+              }
+            }
+          },
+          {
+            "$project": {
+              "_id": {
+                "$numberInt": "1"
+              }
+            }
+          }
+        ],
+        "cursor": {}
+      },
+      "verbosity": "queryPlanner"
+    },
+    "reply": {
+      "explainVersion": {
+        "$numberDouble": "2.0"
+      },
+      "currentDateTime": {
+        "$date": {
+          "$numberLong": "1796507894474"
+        }
+      },
+      "command": "db.runCommand({explain: { 'aggregate': 'letters', 'pipeline': [{ '$match': { 'processingGroup': 'g' } }, { '$group': { '_id': '$sequenceIdentifier', 'index': { '$first': { 'lastTouched': '$lastTouched', 'processingStarted': '$processingStarted', '_id': '$_id' } } } }, { '$replaceRoot': { 'newRoot': '$index' } }, { '$match': { '$or': [{ 'processingStarted.seconds': { '$exists': false } }, { 'processingStarted.seconds': { '$lt': 50 } }, { '$and': [{ 'processingStarted.seconds': 50 }, { 'processingStarted.nanoseconds': { '$lt': 0 } }] }] } }, { '$sort': { 'lastTouched.seconds': 1, 'lastTouched.nanoseconds': 1 } }, { '$project': { '_id': 1 } }], 'cursor': {} }})",
+      "stages": [
+        {
+          "$cursor": {
+            "queryPlanner": {
+              "winningPlan": {
+                "stage": "COLLSCAN",
+                "ns": "aggregate_exp.letters",
+                "startupCost": {
+                  "$numberDouble": "0.0"
+                },
+                "totalCost": {
+                  "$numberDouble": "1.08"
+                },
+                "runtimeFilterSet": [
+                  {
+                    "processingGroup": {
+                      "$eq": "g"
+                    }
+                  }
+                ],
+                "estimatedTotalKeysExamined": {
+                  "$numberInt": "1"
+                }
+              },
+              "indexCosts": [
+                {
+                  "namespace": "aggregate_exp.letters",
+                  "costs": [
+                    {
+                      "indexName": "_id_",
+                      "indexKeyString": "{\"_id\": 1}",
+                      "startupCost": {
+                        "$numberDouble": "0.133"
+                      },
+                      "totalCost": {
+                        "$numberDouble": "4.14"
+                      },
+                      "selectivity": {
+                        "$numberDouble": "0.2"
+                      },
+                      "estimatedPercentIndexPagesLoaded": {
+                        "$numberDouble": "50.0"
+                      },
+                      "estimatedTotalIndexEntries": {
+                        "$numberInt": "5"
+                      },
+                      "boundarySelectivity": {
+                        "$numberDouble": "0.2"
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "$group": {
+            "queryPlanner": {
+              "winningPlan": {
+                "stage": "GROUP",
+                "startupCost": {
+                  "$numberDouble": "1.08"
+                },
+                "totalCost": {
+                  "$numberDouble": "1.14"
+                },
+                "aggStrategy": "Hashed",
+                "groupKey": [
+                  {
+                    "": "$sequenceIdentifier"
+                  }
+                ],
+                "runtimeFilterSet": [
+                  {
+                    "now": {
+                      "$unknown": {
+                        "$date": {
+                          "$numberLong": "1796507894466"
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "$unknown": {
+                      "lastTouched": "$lastTouched",
+                      "processingStarted": "$processingStarted",
+                      "_id": "$_id"
+                    }
+                  },
+                  {
+                    "now": {
+                      "$unknown": {
+                        "$date": {
+                          "$numberLong": "1796507894466"
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "$unknown": {
+                      "lastTouched": "$lastTouched",
+                      "processingStarted": "$processingStarted",
+                      "_id": "$_id"
+                    }
+                  },
+                  {
+                    "processingStarted.seconds": {
+                      "$lt": {
+                        "$numberInt": "50"
+                      }
+                    }
+                  },
+                  {
+                    "now": {
+                      "$unknown": {
+                        "$date": {
+                          "$numberLong": "1796507894466"
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "$unknown": {
+                      "lastTouched": "$lastTouched",
+                      "processingStarted": "$processingStarted",
+                      "_id": "$_id"
+                    }
+                  },
+                  {
+                    "processingStarted.seconds": {
+                      "$eq": {
+                        "$numberInt": "50"
+                      }
+                    }
+                  },
+                  {
+                    "now": {
+                      "$unknown": {
+                        "$date": {
+                          "$numberLong": "1796507894466"
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "$unknown": {
+                      "lastTouched": "$lastTouched",
+                      "processingStarted": "$processingStarted",
+                      "_id": "$_id"
+                    }
+                  },
+                  {
+                    "processingStarted.nanoseconds": {
+                      "$lt": {
+                        "$numberInt": "0"
+                      }
+                    }
+                  }
+                ],
+                "estimatedTotalKeysExamined": {
+                  "$numberInt": "1"
+                }
+              }
+            }
+          }
+        },
+        {
+          "$project": {
+            "queryPlanner": {
+              "winningPlan": {
+                "stage": "PROJECT",
+                "startupCost": {
+                  "$numberDouble": "1.08"
+                },
+                "totalCost": {
+                  "$numberDouble": "1.17"
+                },
+                "estimatedTotalKeysExamined": {
+                  "$numberInt": "1"
+                }
+              }
+            },
+            "newRoot": "$index"
+          }
+        },
+        {
+          "$sort": {
+            "queryPlanner": {
+              "winningPlan": {
+                "stage": "SORT",
+                "startupCost": {
+                  "$numberDouble": "1.18"
+                },
+                "totalCost": {
+                  "$numberDouble": "1.18"
+                },
+                "sortKeysCount": {
+                  "$numberInt": "2"
+                },
+                "sortKey": [
+                  {
+                    "lastTouched.seconds": {
+                      "$numberInt": "1"
+                    }
+                  },
+                  {
+                    "lastTouched.nanoseconds": {
+                      "$numberInt": "1"
+                    }
+                  }
+                ],
+                "estimatedTotalKeysExamined": {
+                  "$numberInt": "1"
+                }
+              }
+            }
+          }
+        }
+      ],
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "X07",
+    "about": "explain of distinct D14",
+    "command": {
+      "explain": {
+        "distinct": "letters",
+        "key": "sequenceIdentifier",
+        "query": {
+          "processingGroup": "g"
+        }
+      },
+      "verbosity": "queryPlanner"
+    },
+    "reply": {
+      "explainVersion": {
+        "$numberDouble": "2.0"
+      },
+      "currentDateTime": {
+        "$date": {
+          "$numberLong": "1796507894477"
+        }
+      },
+      "command": "db.runCommand({explain: { 'distinct': 'letters', 'key': 'sequenceIdentifier', 'query': { 'processingGroup': 'g' } }})",
+      "queryPlanner": {
+        "namespace": "aggregate_exp.letters",
+        "winningPlan": {
+          "stage": "DISTINCT_SCAN",
+          "startupCost": {
+            "$numberDouble": "1.38"
+          },
+          "totalCost": {
+            "$numberDouble": "1.39"
+          },
+          "estimatedTotalKeysExamined": {
+            "$numberInt": "1"
+          },
+          "inputStage": {
+            "stage": "UNIQUE",
+            "startupCost": {
+              "$numberDouble": "1.3"
+            },
+            "totalCost": {
+              "$numberDouble": "1.35"
+            },
+            "estimatedTotalKeysExamined": {
+              "$numberInt": "10"
+            },
+            "inputStage": {
+              "stage": "SORT",
+              "startupCost": {
+                "$numberDouble": "1.3"
+              },
+              "totalCost": {
+                "$numberDouble": "1.32"
+              },
+              "sortKeysCount": {
+                "$numberInt": "1"
+              },
+              "estimatedTotalKeysExamined": {
+                "$numberInt": "10"
+              },
+              "inputStage": {
+                "stage": "DISTINCT_UNWIND",
+                "startupCost": {
+                  "$numberDouble": "0.0"
+                },
+                "totalCost": {
+                  "$numberDouble": "1.13"
+                },
+                "estimatedTotalKeysExamined": {
+                  "$numberInt": "10"
+                },
+                "inputStage": {
+                  "stage": "COLLSCAN",
+                  "ns": "aggregate_exp.letters",
+                  "startupCost": {
+                    "$numberDouble": "0.0"
+                  },
+                  "totalCost": {
+                    "$numberDouble": "1.08"
+                  },
+                  "runtimeFilterSet": [
+                    {
+                      "processingGroup": {
+                        "$eq": "g"
+                      }
+                    }
+                  ],
+                  "estimatedTotalKeysExamined": {
+                    "$numberInt": "1"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "indexCosts": [
+          {
+            "namespace": "aggregate_exp.letters",
+            "costs": [
+              {
+                "indexName": "_id_",
+                "indexKeyString": "{\"_id\": 1}",
+                "startupCost": {
+                  "$numberDouble": "0.133"
+                },
+                "totalCost": {
+                  "$numberDouble": "4.14"
+                },
+                "selectivity": {
+                  "$numberDouble": "0.2"
+                },
+                "estimatedPercentIndexPagesLoaded": {
+                  "$numberDouble": "50.0"
+                },
+                "estimatedTotalIndexEntries": {
+                  "$numberInt": "5"
+                },
+                "boundarySelectivity": {
+                  "$numberDouble": "0.2"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "N01",
+    "about": "countDocuments(filter)",
+    "sent": [
+      {
+        "aggregate": "c",
+        "pipeline": [
+          {
+            "$match": {
+              "k": "x"
+            }
+          },
+          {
+            "$group": {
+              "_id": {
+                "$numberInt": "1"
+              },
+              "n": {
+                "$sum": {
+                  "$numberInt": "1"
+                }
+              }
+            }
+          }
+        ],
+        "cursor": {}
+      }
+    ],
+    "value": {
+      "$numberInt": "3"
+    }
+  },
+  {
+    "id": "N02",
+    "about": "countDocuments(filter, {skip, limit})",
+    "sent": [
+      {
+        "aggregate": "c",
+        "pipeline": [
+          {
+            "$match": {}
+          },
+          {
+            "$skip": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "$limit": {
+              "$numberInt": "3"
+            }
+          },
+          {
+            "$group": {
+              "_id": {
+                "$numberInt": "1"
+              },
+              "n": {
+                "$sum": {
+                  "$numberInt": "1"
+                }
+              }
+            }
+          }
+        ],
+        "cursor": {}
+      }
+    ],
+    "value": {
+      "$numberInt": "3"
+    }
+  },
+  {
+    "id": "N03",
+    "about": "countDocuments() on no documents",
+    "sent": [
+      {
+        "aggregate": "nothing",
+        "pipeline": [
+          {
+            "$match": {}
+          },
+          {
+            "$group": {
+              "_id": {
+                "$numberInt": "1"
+              },
+              "n": {
+                "$sum": {
+                  "$numberInt": "1"
+                }
+              }
+            }
+          }
+        ],
+        "cursor": {}
+      }
+    ],
+    "value": {
+      "$numberInt": "0"
+    }
+  },
+  {
+    "id": "N04",
+    "about": "distinct(key, filter)",
+    "sent": [
+      {
+        "distinct": "c",
+        "key": "k",
+        "query": {
+          "v": {
+            "$gt": {
+              "$numberInt": "1"
+            }
+          }
+        }
+      }
+    ],
+    "value": [
+      null,
+      "x",
+      "y"
+    ]
+  },
+  {
+    "id": "N05",
+    "about": "aggregate(pipeline, {batchSize}).toArray()",
+    "sent": [
+      {
+        "aggregate": "c",
+        "pipeline": [
+          {
+            "$sort": {
+              "_id": {
+                "$numberInt": "1"
+              }
+            }
+          }
+        ],
+        "cursor": {
+          "batchSize": {
+            "$numberInt": "3"
+          }
+        }
+      },
+      {
+        "getMore": {
+          "$numberLong": "4427007645043253"
+        },
+        "collection": "c",
+        "batchSize": {
+          "$numberInt": "3"
+        }
+      },
+      {
+        "getMore": {
+          "$numberLong": "4427007645043253"
+        },
+        "collection": "c",
+        "batchSize": {
+          "$numberInt": "3"
+        }
+      }
+    ],
+    "value": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "k": "x",
+        "v": {
+          "$numberInt": "4"
+        },
+        "n": {
+          "$numberInt": "10"
+        },
+        "arr": []
+      },
+      {
+        "_id": {
+          "$numberInt": "2"
+        },
+        "v": {
+          "$numberInt": "6"
+        },
+        "n": {
+          "$numberInt": "2147483647"
+        },
+        "sub": {
+          "a": {
+            "$numberInt": "4"
+          },
+          "c": [
+            {
+              "$numberInt": "1"
+            },
+            {
+              "$numberInt": "2"
+            }
+          ]
+        }
+      },
+      {
+        "_id": {
+          "$numberInt": "3"
+        },
+        "k": "y",
+        "v": {
+          "$numberInt": "2"
+        },
+        "n": {
+          "$numberInt": "2"
+        },
+        "sub": {
+          "a": {
+            "$numberInt": "3"
+          }
+        },
+        "arr": [
+          {
+            "$numberInt": "2"
+          },
+          {
+            "$numberInt": "3"
+          }
+        ]
+      },
+      {
+        "_id": {
+          "$numberInt": "5"
+        },
+        "k": "x",
+        "v": {
+          "$numberInt": "1"
+        },
+        "n": {
+          "$numberInt": "1"
+        },
+        "sub": {
+          "a": {
+            "$numberInt": "1"
+          },
+          "b": {
+            "$numberInt": "2"
+          }
+        },
+        "arr": [
+          {
+            "$numberInt": "1"
+          },
+          {
+            "$numberInt": "2"
+          }
+        ],
+        "touched": true
+      },
+      {
+        "_id": {
+          "$numberInt": "7"
+        },
+        "k": null,
+        "v": {
+          "$numberInt": "5"
+        },
+        "n": "text"
+      },
+      {
+        "_id": {
+          "$numberInt": "8"
+        },
+        "k": "y",
+        "v": {
+          "$numberInt": "7"
+        },
+        "n": [
+          {
+            "$numberInt": "1"
+          },
+          {
+            "$numberInt": "2"
+          }
+        ],
+        "sub": {
+          "$numberInt": "5"
+        }
+      },
+      {
+        "_id": {
+          "$numberInt": "9"
+        },
+        "k": "x",
+        "v": {
+          "$numberInt": "3"
+        },
+        "n": {
+          "$numberDouble": "1.5"
+        },
+        "sub": null
+      }
+    ]
+  },
+  {
+    "id": "N06",
+    "about": "estimatedDocumentCount()",
+    "sent": [
+      {
+        "count": "c"
+      }
+    ],
+    "value": {
+      "$numberInt": "7"
+    }
+  }
+]
