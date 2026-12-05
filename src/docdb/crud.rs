@@ -10,8 +10,8 @@
 //!
 //! Where the documents come from is planned (see [`crate::plan`]): an `_id`
 //! equality on a scalar reads that one record, a filter an index can narrow
-//! scans that index within bounds, and anything else scans the records in
-//! key order. Whatever the access path, every document it yields is checked
+//! scans that index within bounds, an `$or` may scan one index per branch,
+//! and anything else scans the records in key order. Whatever the access path, every document it yields is checked
 //! against the whole filter. Without a `sort` the order is the access path's
 //! and nothing more is promised. A `hint` forces the access path.
 //!
@@ -51,7 +51,9 @@
 use std::collections::VecDeque;
 
 use bson::{doc, Bson, Document};
-use document::{Collection, DocumentId, IndexScan, IndexScanSpec, Scan, ScanSpec, Stored};
+use document::{
+    Collection, DocumentId, EntryPosition, IndexScan, IndexScanSpec, Scan, ScanSpec, Stored,
+};
 use kv::kv::{Tx, TxIsolation};
 
 use crate::command::{Command, Context, MAX_WRITE_BATCH_SIZE};
@@ -59,7 +61,7 @@ use crate::cursor::{CursorSource, CursorState, Passed, ReadCursor, Resume};
 use crate::error::{index_error, write_error, CommandError, ErrorCode};
 use crate::filter::Filter;
 use crate::namespace::{encode_id, prepare_insert, Namespace};
-use crate::plan::{self, Access, Hint, Plan};
+use crate::plan::{self, Access, Branch, Hint, IndexPlan, Plan};
 use crate::projection::{project_all, Projection};
 use crate::sort::SortSpec;
 use crate::update::Update;
@@ -368,6 +370,59 @@ pub async fn get_more(ctx: &Context, cmd: Command<'_>) -> Result<Document, Comma
     Ok(reply)
 }
 
+/// The index plans an access path scans.
+fn index_plans(access: &Access) -> Vec<&IndexPlan> {
+    match access {
+        Access::Index(plan) => vec![plan],
+        Access::Union(branches) => branches
+            .iter()
+            .filter_map(|b| match b {
+                Branch::Index(plan) => Some(plan),
+                Branch::IdLookup(_) => None,
+            })
+            .collect(),
+        Access::IdLookup(_) | Access::CollScan | Access::IdIndexScan => vec![],
+    }
+}
+
+/// What a read of `access` had covered when it stopped after
+/// `resume_after`: the documents it would not yield again.
+fn covered(access: &Access, resume_after: Option<&Resume>) -> Result<Vec<Passed>, CommandError> {
+    let within =
+        |branch: &Branch, within: Option<&Resume>| -> Result<Option<Passed>, CommandError> {
+            Ok(match (branch, within) {
+                (_, None) => None,
+                (Branch::Index(_), Some(Resume::Entry(position))) => {
+                    Some(branch_passed(branch, Some(position.clone()))?)
+                }
+                (Branch::IdLookup(_), Some(_)) => Some(branch_passed(branch, None)?),
+                (Branch::Index(_), Some(_)) => return Err(wrong_resume()),
+            })
+        };
+    Ok(match (access, resume_after) {
+        (Access::Index(plan), resume) => within(&Branch::Index(plan.clone()), resume)?
+            .into_iter()
+            .collect(),
+        (
+            Access::Union(branches),
+            Some(Resume::Union {
+                branch,
+                within: inner,
+            }),
+        ) => {
+            let mut covered = branches[..*branch]
+                .iter()
+                .map(|b| branch_passed(b, None))
+                .collect::<Result<Vec<_>, _>>()?;
+            if let Some(current) = branches.get(*branch) {
+                covered.extend(within(current, inner.as_deref())?);
+            }
+            covered
+        }
+        _ => vec![],
+    })
+}
+
 /// What a `getMore` of a [`ReadCursor`] read.
 enum Next {
     /// A batch, and the cursor (re-planned, maybe) to resume.
@@ -387,25 +442,28 @@ async fn read_next(
     mut cursor: Box<ReadCursor>,
     batch_size: Option<u64>,
 ) -> Result<Next, CommandError> {
-    if let Access::Index(old) = &cursor.access {
+    let planned = index_plans(&cursor.access);
+    if !planned.is_empty() {
         let indexes = collection.indexes(tx).await?;
         // Ids are never reused, so the same id is the same index. One that
         // has become multikey may no longer give the bounds or the order it
         // was planned for.
-        let current = indexes
+        let changed = planned
             .iter()
-            .any(|d| d.id == old.def.id && d.multikey == old.def.multikey);
-        if !current {
-            if let Some(Resume::Entry(position)) = &cursor.resume_after {
-                cursor
-                    .passed
-                    .push(Passed::new(old.def.clone(), &old.bounds, position.clone())?);
-            }
+            .find(|old| {
+                !indexes
+                    .iter()
+                    .any(|d| d.id == old.def.id && d.multikey == old.def.multikey)
+            })
+            .map(|old| old.def.name.clone());
+        if let Some(changed) = changed {
+            let covered = covered(&cursor.access, cursor.resume_after.as_ref())?;
+            cursor.passed.extend(covered);
             // A hint named the old index: the new plan isn't hinted.
             let plan = plan::plan(&cursor.filter, cursor.sort.as_ref(), &indexes, None)?;
             tracing::debug!(
                 ns = %state.ns.full_name(),
-                dropped = %old.def.name,
+                changed = %changed,
                 access = %describe(&plan.access),
                 "index changed under a cursor, re-planned"
             );
@@ -1233,7 +1291,7 @@ struct Batch {
 }
 
 /// What a read did, for `explain` and the debug log.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ReadStats {
     /// Index entries read (an `_id` lookup, or a record read as the `_id`
     /// index, counts as one).
@@ -1246,18 +1304,23 @@ pub(crate) struct ReadStats {
     /// Documents that matched the filter and hadn't been returned before a
     /// re-plan, `skip` included.
     pub matched: u64,
+    /// For a union, each branch's share, in branch order.
+    pub branches: Vec<BranchStats>,
+}
+
+/// What one branch of a union read.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct BranchStats {
+    pub keys_examined: u64,
+    /// Documents the branch yielded, before those an earlier branch had
+    /// yielded were skipped.
+    pub yielded: u64,
 }
 
 /// An open access path.
 enum Source<'a> {
-    /// The record an `_id` lookup found, until it is taken.
-    One(Option<Stored>),
-    /// Records in id order. `as_id_index`: each counts as an `_id` key read.
-    Records {
-        scan: Scan,
-        as_id_index: bool,
-    },
-    Index(IndexScan<'a>),
+    One(Leaf<'a>),
+    Union(UnionSource<'a>),
 }
 
 impl<'a> Source<'a> {
@@ -1268,47 +1331,11 @@ impl<'a> Source<'a> {
         resume_after: Option<&Resume>,
         stats: &mut ReadStats,
     ) -> Result<Source<'a>, CommandError> {
-        let wrong_resume = || {
-            CommandError::new(
-                ErrorCode::InternalError,
-                "cursor position doesn't fit its plan",
-            )
-        };
         Ok(match access {
-            Access::IdLookup(id) => {
-                if resume_after.is_some() {
-                    // The one record was read already.
-                    return Ok(Source::One(None));
-                }
-                stats.keys_examined += 1;
-                let stored = collection.get(tx, &encode_id(id)?).await?;
-                stats.docs_examined += u64::from(stored.is_some());
-                Source::One(stored)
-            }
-            Access::CollScan | Access::IdIndexScan => {
-                let start_after = match resume_after {
-                    None => None,
-                    Some(Resume::Record(id)) => Some(id.clone()),
-                    Some(Resume::Entry(_)) => return Err(wrong_resume()),
-                };
-                Source::Records {
-                    scan: collection.scan(tx, ScanSpec { start_after }).await?,
-                    as_id_index: matches!(access, Access::IdIndexScan),
-                }
-            }
-            Access::Index(plan) => {
-                let resume_after = match resume_after {
-                    None => None,
-                    Some(Resume::Entry(position)) => Some(position.clone()),
-                    Some(Resume::Record(_)) => return Err(wrong_resume()),
-                };
-                let spec = IndexScanSpec {
-                    index: plan.def.id,
-                    bounds: plan.bounds.clone(),
-                    resume_after,
-                };
-                Source::Index(collection.index_scan(tx, spec).await?)
-            }
+            Access::Union(branches) => Source::Union(
+                UnionSource::open(tx, collection, branches, resume_after, stats).await?,
+            ),
+            _ => Source::One(Leaf::open(tx, collection, access, resume_after, stats).await?),
         })
     }
 
@@ -1318,11 +1345,202 @@ impl<'a> Source<'a> {
         stats: &mut ReadStats,
     ) -> Result<Option<(Stored, Resume)>, CommandError> {
         let next = match self {
-            Source::One(stored) => stored.take().map(|s| {
+            Source::One(leaf) => leaf.next(stats).await?,
+            Source::Union(union) => union.next(stats).await?,
+        };
+        stats.yielded += u64::from(next.is_some());
+        Ok(next)
+    }
+
+    async fn close(self) -> Result<(), CommandError> {
+        match self {
+            Source::One(leaf) => leaf.close().await,
+            Source::Union(union) => union.leaf.close().await,
+        }
+    }
+}
+
+/// An open union: the current branch, and what the branches before it
+/// covered.
+struct UnionSource<'a> {
+    tx: &'a dyn Tx,
+    collection: &'a Collection,
+    branches: Vec<Branch>,
+    current: usize,
+    leaf: Leaf<'a>,
+    /// The branches before the current one, whose documents are skipped.
+    earlier: Vec<Passed>,
+}
+
+impl<'a> UnionSource<'a> {
+    async fn open(
+        tx: &'a dyn Tx,
+        collection: &'a Collection,
+        branches: &[Branch],
+        resume_after: Option<&Resume>,
+        stats: &mut ReadStats,
+    ) -> Result<UnionSource<'a>, CommandError> {
+        let (current, within) = match resume_after {
+            None => (0, None),
+            Some(Resume::Union { branch, within }) if *branch < branches.len() => {
+                (*branch, within.as_deref())
+            }
+            Some(_) => return Err(wrong_resume()),
+        };
+        if stats.branches.len() < branches.len() {
+            stats
+                .branches
+                .resize(branches.len(), BranchStats::default());
+        }
+        let earlier = branches[..current]
+            .iter()
+            .map(|b| branch_passed(b, None))
+            .collect::<Result<_, _>>()?;
+        let before = stats.keys_examined;
+        let leaf = Leaf::open(tx, collection, &branches[current].access(), within, stats).await?;
+        stats.branches[current].keys_examined += stats.keys_examined - before;
+        Ok(UnionSource {
+            tx,
+            collection,
+            branches: branches.to_vec(),
+            current,
+            leaf,
+            earlier,
+        })
+    }
+
+    async fn next(
+        &mut self,
+        stats: &mut ReadStats,
+    ) -> Result<Option<(Stored, Resume)>, CommandError> {
+        loop {
+            let before = stats.keys_examined;
+            let next = self.leaf.next(stats).await?;
+            let branch = &mut stats.branches[self.current];
+            branch.keys_examined += stats.keys_examined - before;
+            if let Some((stored, position)) = next {
+                branch.yielded += 1;
+                if self.earlier.iter().any(|p| p.returned(&stored)) {
+                    // An earlier branch yielded it.
+                    continue;
+                }
+                let position = Resume::Union {
+                    branch: self.current,
+                    within: Some(Box::new(position)),
+                };
+                return Ok(Some((stored, position)));
+            }
+            // This branch is done: on to the next, if any.
+            if self.current + 1 == self.branches.len() {
+                return Ok(None);
+            }
+            self.earlier
+                .push(branch_passed(&self.branches[self.current], None)?);
+            self.current += 1;
+            let before = stats.keys_examined;
+            let access = self.branches[self.current].access();
+            let leaf = Leaf::open(self.tx, self.collection, &access, None, stats).await?;
+            stats.branches[self.current].keys_examined += stats.keys_examined - before;
+            std::mem::replace(&mut self.leaf, leaf).close().await?;
+        }
+    }
+}
+
+impl Branch {
+    fn access(&self) -> Access {
+        match self {
+            Branch::IdLookup(id) => Access::IdLookup(id.clone()),
+            Branch::Index(plan) => Access::Index(plan.clone()),
+        }
+    }
+}
+
+/// What reading `branch` covered: up to `position` in its index, or all of
+/// it.
+fn branch_passed(branch: &Branch, position: Option<EntryPosition>) -> Result<Passed, CommandError> {
+    Ok(match branch {
+        Branch::IdLookup(id) => Passed::Record(encode_id(id)?),
+        Branch::Index(plan) => Passed::index(plan.def.clone(), &plan.bounds, position)?,
+    })
+}
+
+fn wrong_resume() -> CommandError {
+    CommandError::new(
+        ErrorCode::InternalError,
+        "cursor position doesn't fit its plan",
+    )
+}
+
+/// An open access path that isn't a union.
+enum Leaf<'a> {
+    /// The record an `_id` lookup found, until it is taken.
+    One(Option<Stored>),
+    /// Records in id order. `as_id_index`: each counts as an `_id` key read.
+    Records {
+        scan: Scan,
+        as_id_index: bool,
+    },
+    Index(IndexScan<'a>),
+}
+
+impl<'a> Leaf<'a> {
+    async fn open(
+        tx: &'a dyn Tx,
+        collection: &'a Collection,
+        access: &Access,
+        resume_after: Option<&Resume>,
+        stats: &mut ReadStats,
+    ) -> Result<Leaf<'a>, CommandError> {
+        Ok(match access {
+            Access::IdLookup(id) => {
+                if resume_after.is_some() {
+                    // The one record was read already.
+                    return Ok(Leaf::One(None));
+                }
+                stats.keys_examined += 1;
+                let stored = collection.get(tx, &encode_id(id)?).await?;
+                stats.docs_examined += u64::from(stored.is_some());
+                Leaf::One(stored)
+            }
+            Access::CollScan | Access::IdIndexScan => {
+                let start_after = match resume_after {
+                    None => None,
+                    Some(Resume::Record(id)) => Some(id.clone()),
+                    Some(_) => return Err(wrong_resume()),
+                };
+                Leaf::Records {
+                    scan: collection.scan(tx, ScanSpec { start_after }).await?,
+                    as_id_index: matches!(access, Access::IdIndexScan),
+                }
+            }
+            Access::Index(plan) => {
+                let resume_after = match resume_after {
+                    None => None,
+                    Some(Resume::Entry(position)) => Some(position.clone()),
+                    Some(_) => return Err(wrong_resume()),
+                };
+                let spec = IndexScanSpec {
+                    index: plan.def.id,
+                    bounds: plan.bounds.clone(),
+                    resume_after,
+                };
+                Leaf::Index(collection.index_scan(tx, spec).await?)
+            }
+            Access::Union(_) => unreachable!("a union is opened as a UnionSource"),
+        })
+    }
+
+    /// The next document and its position.
+    async fn next(
+        &mut self,
+        stats: &mut ReadStats,
+    ) -> Result<Option<(Stored, Resume)>, CommandError> {
+        Ok(match self {
+            Leaf::One(stored) => stored.take().map(|s| {
                 let id = s.id.clone();
                 (s, Resume::Record(id))
             }),
-            Source::Records { scan, as_id_index } => {
+            Leaf::Records { scan, as_id_index } => {
                 let next = scan.next().await?;
                 if next.is_some() {
                     stats.docs_examined += 1;
@@ -1333,7 +1551,7 @@ impl<'a> Source<'a> {
                     (s, Resume::Record(id))
                 })
             }
-            Source::Index(scan) => {
+            Leaf::Index(scan) => {
                 let before = scan.counters();
                 let next = scan.next().await?;
                 let after = scan.counters();
@@ -1341,16 +1559,14 @@ impl<'a> Source<'a> {
                 stats.docs_examined += after.docs_examined - before.docs_examined;
                 next.map(|hit| (hit.stored, Resume::Entry(hit.position)))
             }
-        };
-        stats.yielded += u64::from(next.is_some());
-        Ok(next)
+        })
     }
 
     async fn close(self) -> Result<(), CommandError> {
         match self {
-            Source::One(_) => Ok(()),
-            Source::Records { scan, .. } => Ok(scan.close().await?),
-            Source::Index(scan) => Ok(scan.close().await?),
+            Leaf::One(_) => Ok(()),
+            Leaf::Records { scan, .. } => Ok(scan.close().await?),
+            Leaf::Index(scan) => Ok(scan.close().await?),
         }
     }
 }
@@ -1554,6 +1770,16 @@ pub(crate) fn describe(access: &Access) -> String {
         Access::CollScan => "collection scan".into(),
         Access::IdIndexScan => format!("{} (records)", plan::ID_INDEX),
         Access::Index(plan) => format!("index {}", plan.def.name),
+        Access::Union(branches) => {
+            let names: Vec<&str> = branches
+                .iter()
+                .map(|b| match b {
+                    Branch::IdLookup(_) => plan::ID_INDEX,
+                    Branch::Index(plan) => &plan.def.name,
+                })
+                .collect();
+            format!("union of {}", names.join(", "))
+        }
     }
 }
 
@@ -1948,10 +2174,11 @@ mod plan_tests {
     fn index_used(stage: &Document) -> Option<String> {
         let mut stage = stage;
         loop {
-            if stage.get_str("stage").ok() == Some("IXSCAN") {
-                return stage.get_str("indexName").ok().map(str::to_string);
+            match stage.get_str("stage").ok() {
+                Some("IXSCAN") => return stage.get_str("indexName").ok().map(str::to_string),
+                Some("OR") => return Some("OR".into()),
+                _ => stage = stage.get_document("inputStage").ok()?,
             }
-            stage = stage.get_document("inputStage").ok()?;
         }
     }
 
@@ -2027,7 +2254,7 @@ mod plan_tests {
         let mut refused = 0;
         for _ in 0..400 {
             let mut filter = Document::new();
-            for _ in 0..=r.below(3) {
+            for _ in 0..r.below(3) {
                 let field = r.pick(&["a", "b", "c", "u", "_id"]);
                 let condition = random_condition(&mut r);
                 if filter.contains_key(field) {
@@ -2035,6 +2262,20 @@ mod plan_tests {
                 } else {
                     filter.insert(field, condition);
                 }
+            }
+            // Often an `$or`, which may be planned as a union.
+            if filter.is_empty() || r.below(2) == 0 {
+                let branches: Vec<Document> = (0..2 + r.below(2))
+                    .map(|_| {
+                        let mut branch = Document::new();
+                        for _ in 0..=r.below(2) {
+                            let field = r.pick(&["a", "b", "c", "u", "_id"]);
+                            branch.insert(field, random_condition(&mut r));
+                        }
+                        branch
+                    })
+                    .collect();
+                filter.insert("$or", branches);
             }
             let mut find = doc! { "find": "c", "filter": filter.clone(), "batchSize": 2 };
             let sort = (r.below(2) == 0)
@@ -2074,9 +2315,9 @@ mod plan_tests {
             *by_index.entry(used).or_default() += 1;
         }
         eprintln!("plans: {by_index:?}, refused: {refused}");
-        assert!(refused < 100, "{refused} of the filters were refused");
+        assert!(refused < 150, "{refused} of the filters were refused");
         // The queries exercised the indexes, not only scans of the records.
-        for name in ["a_1", "b_-1", "u_1", "_id_"] {
+        for name in ["a_1", "b_-1", "u_1", "_id_", "OR"] {
             assert!(by_index.get(name).is_some_and(|n| *n > 5), "{by_index:?}");
         }
     }
@@ -2146,7 +2387,11 @@ mod plan_tests {
         let mut planned = 0;
         for round in 0..300 {
             let field = r.pick(&["a", "b"]);
-            let filter = doc! { field: random_condition(&mut r) };
+            let filter = if r.below(3) == 0 {
+                doc! { "$or": [{ "a": random_condition(&mut r) }, { "b": random_condition(&mut r) }] }
+            } else {
+                doc! { field: random_condition(&mut r) }
+            };
             let multi = r.below(3) > 0;
             let command = |collection: &str| {
                 if round % 3 == 0 {
@@ -2299,6 +2544,57 @@ mod plan_tests {
         let mut expected = expected;
         expected.sort();
         assert_eq!(sorted_ids(&docs), expected);
+    }
+
+    /// A union cursor whose branch's index is dropped re-plans: each
+    /// document comes back once, wherever the read had got to.
+    #[tokio::test]
+    async fn union_cursor_replans_after_a_branch_index_is_dropped() {
+        // Drop each index after each number of batches.
+        for dropped in ["a_1", "b_1"] {
+            for batches in 1..5 {
+                let ctx = context().await;
+                ok(
+                    &ctx,
+                    doc! { "createIndexes": "c", "indexes": [
+                        { "key": { "a": 1 }, "name": "a_1" },
+                        { "key": { "b": 1 }, "name": "b_1" },
+                    ] },
+                )
+                .await;
+                seed_numbers(&ctx, 30).await;
+                // Documents with a >= 20 and b == 0 match both branches.
+                let filter = doc! { "$or": [{ "a": { "$gte": 20 } }, { "b": 0 }] };
+                let plan =
+                    winning_stage(&ctx, doc! { "find": "c", "filter": filter.clone() }).await;
+                assert_eq!(index_used(&plan).as_deref(), Some("OR"));
+                let (mut id, mut docs) = cursor(
+                    &run(&ctx, doc! { "find": "c", "filter": filter, "batchSize": 3 }).await,
+                );
+                for _ in 1..batches {
+                    if id == 0 {
+                        break;
+                    }
+                    let (next, more) = get_more(&ctx, id, 3).await;
+                    docs.extend(more);
+                    id = next;
+                }
+                drop_index(&ctx, dropped).await;
+                while id != 0 {
+                    let (next, more) = get_more(&ctx, id, 3).await;
+                    docs.extend(more);
+                    id = next;
+                }
+                let returned: Vec<i32> = docs.iter().map(|d| d.get_i32("_id").unwrap()).collect();
+                let mut expected: Vec<i32> = (0..30)
+                    .filter(|i| (i * 7) % 30 >= 20 || i % 3 == 0)
+                    .collect();
+                let mut sorted = returned.clone();
+                sorted.sort();
+                expected.sort();
+                assert_eq!(sorted, expected, "{dropped} after {batches}: {returned:?}");
+            }
+        }
     }
 
     /// A sorted cursor whose index is dropped keeps its order: on another

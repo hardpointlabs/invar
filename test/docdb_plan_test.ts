@@ -94,6 +94,10 @@ test("results agree with and without a hint, and without indexes", async (db) =>
     { filter: { a: 4 }, sort: { b: -1 } },
     { filter: { tags: { $gte: 0 } }, sort: { tags: 1 } },
     { filter: { $or: [{ a: 1 }, { b: 2 }] } },
+    { filter: { $or: [{ a: 5 }, { tags: 4 }] } },
+    { filter: { $or: [{ a: { $gte: 8 } }, { tags: 2 }, { _id: 3 }] } },
+    { filter: { b: 1, $or: [{ a: 2 }, { tags: { $lt: 2 } }] }, sort: { a: -1, _id: 1 } },
+    { filter: { $or: [{ a: { $lte: 3 } }, { tags: 3 }] }, sort: { b: 1, _id: -1 }, skip: 2, limit: 9 },
   ];
   const hints = [undefined, "a_1", "tags_1", "a_1_b_-1", "_id_", { $natural: 1 }, { a: 1 }];
   for (const query of queries) {
@@ -394,4 +398,83 @@ test("a write hint on a missing collection", async (db) => {
   // The type is still checked.
   const typed = await command(db, { delete: "missing4", deletes: [{ q: {}, limit: 0, hint: 5 }] });
   assertEquals(typed.writeErrors[0].code, 14);
+});
+
+// ---- $or as a union of index scans ----
+
+test("explain shows an $or as a union", async (db) => {
+  await seed(db);
+  assertEquals(await plan(db, { filter: { $or: [{ a: 5 }, { tags: 4 }] } }), {
+    stage: "FETCH",
+    inputStage: {
+      stage: "OR",
+      inputStages: [
+        {
+          stage: "IXSCAN",
+          indexName: "a_1",
+          direction: "Forward",
+          indexUsage: { isMultiKey: false, bounds: ["a: [5, 5]"] },
+        },
+        {
+          stage: "IXSCAN",
+          indexName: "tags_1",
+          direction: "Forward",
+          indexUsage: { isMultiKey: true, bounds: ["tags: [4, 4]"] },
+        },
+      ],
+    },
+  });
+  const withId = await plan(db, { filter: { $or: [{ _id: 3 }, { a: 5 }] } });
+  assertEquals(withId.inputStage.inputStages.map((s: Doc) => s.indexName), ["_id_", "a_1"]);
+  // A branch with no index: no union.
+  assertEquals(await plan(db, { filter: { $or: [{ a: 5 }, { b: 1 }] } }), { stage: "COLLSCAN" });
+  // A hint forces one index.
+  assertEquals(
+    (await plan(db, { filter: { $or: [{ a: 5 }, { tags: 4 }] }, hint: "a_1" })).inputStage.stage,
+    "IXSCAN",
+  );
+  // A union is sorted in memory.
+  const sorted = await plan(db, { filter: { $or: [{ a: 5 }, { tags: 4 }] }, sort: { a: 1 } });
+  assertEquals(sorted.stage, "SORT");
+  assertEquals(sorted.inputStage.inputStage.stage, "OR");
+});
+
+test("a union returns each document once, and counts per branch", async (db) => {
+  await seed(db);
+  const docs = documents();
+  const inA = docs.filter((d) => d.a === 0);
+  const inTags = docs.filter((d) => d.tags?.includes(2));
+  const both = docs.filter((d) => d.a === 0 || d.tags?.includes(2));
+  assert(inA.some((d) => inTags.includes(d)), "some documents match both branches");
+  const reply = await command(db, {
+    explain: { find: "c", filter: { $or: [{ a: 0 }, { tags: 2 }] } },
+    verbosity: "executionStats",
+  });
+  const stats = reply.executionStats;
+  assertEquals(stats.nReturned, both.length);
+  const or = stats.executionStages.inputStage;
+  assertEquals(or.stage, "OR");
+  assertEquals(or.nReturned, both.length);
+  assertEquals(or.inputStages.map((s: Doc) => s.nReturned), [inA.length, inTags.length]);
+  assertEquals(
+    or.inputStages.map((s: Doc) => s.totalKeysExamined),
+    [inA.length, inTags.length],
+  );
+  assertEquals(stats.totalKeysExamined, inA.length + inTags.length);
+  const found = await db.collection<Doc>("c").find({ $or: [{ a: 0 }, { tags: 2 }] }, { batchSize: 2 })
+    .toArray();
+  assertEquals(found.map((d) => d._id).sort(byNumber), both.map((d) => d._id));
+});
+
+test("writes use a union too", async (db) => {
+  await seed(db);
+  const c = db.collection<Doc>("c");
+  const filter = { $or: [{ a: 5 }, { tags: 4 }] };
+  const matching = documents().filter((d) => d.a === 5 || d.tags?.includes(4));
+  const updated = await c.updateMany(filter, { $set: { hit: true } });
+  assertEquals(updated.matchedCount, matching.length);
+  assertEquals(updated.modifiedCount, matching.length);
+  const deleted = await c.deleteMany(filter);
+  assertEquals(deleted.deletedCount, matching.length);
+  assertEquals(await c.find({ hit: true }).toArray(), []);
 });

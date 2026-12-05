@@ -18,7 +18,9 @@
 //! batches, the next `getMore` re-plans the read against the indexes there
 //! are then. It skips every document the old plan would already have
 //! returned, by working out each document's position in the old index from
-//! the copied definition ([`Passed`]).
+//! the copied definition ([`Passed`]). A union (see [`crate::plan`]) resumes
+//! at a branch and a position within it; if any of its branches' indexes
+//! changes, everything up to there counts as returned.
 //!
 //! Cursors idle for longer than the idle timeout are dropped; a `getMore` for
 //! one then fails with `CursorNotFound`, like one for an id that never
@@ -62,8 +64,8 @@ pub struct ReadCursor {
     pub access: Access,
     /// Where the last batch ended; from the start if `None`.
     pub resume_after: Option<Resume>,
-    /// Positions in indexes the read used before it was re-planned: a
-    /// document at or before one of them was returned already.
+    /// What the read covered with the plans it used before it was
+    /// re-planned: a document in one of them was returned already.
     pub passed: Vec<Passed>,
 }
 
@@ -74,41 +76,61 @@ pub enum Resume {
     Record(DocumentId),
     /// After this index entry.
     Entry(EntryPosition),
+    /// In a union, at branch `branch`: after `within`, or at its start.
+    Union {
+        branch: usize,
+        within: Option<Box<Resume>>,
+    },
 }
 
-/// How far a read got in an index it no longer uses.
+/// A part of an access path that has been read: an index's bounds up to a
+/// position (or all of them), or one record. Used for the plans a cursor
+/// used before it was re-planned, and for the earlier branches of a union.
+/// Whether a document is in it is worked out from the document alone.
 #[derive(Debug, Clone)]
-pub struct Passed {
-    def: IndexDefinition,
-    ranges: KeyRanges,
-    position: EntryPosition,
+pub enum Passed {
+    Index {
+        def: IndexDefinition,
+        ranges: KeyRanges,
+        /// The last entry read; `None` if every entry within the bounds was.
+        position: Option<EntryPosition>,
+    },
+    Record(DocumentId),
 }
 
 impl Passed {
-    pub fn new(
+    pub fn index(
         def: IndexDefinition,
         bounds: &IndexBounds,
-        position: EntryPosition,
+        position: Option<EntryPosition>,
     ) -> Result<Self, document::Error> {
         let ranges = KeyRanges::new(&def, bounds)?;
-        Ok(Self {
+        Ok(Passed::Index {
             def,
             ranges,
             position,
         })
     }
 
-    /// Whether the read had already returned `stored` (if it matched): its
-    /// first key within the bounds is at or before the position. A document
-    /// with no key there, or whose keys the old index can't extract, can't
-    /// have been returned.
+    /// Whether reading this part yielded `stored`, so that the read had
+    /// already returned it if it matched. In an index: its first key within
+    /// the bounds is at or before the position (as an index scan yields a
+    /// document at that key). A document with no key there, or whose keys the
+    /// index can't extract, wasn't yielded.
     pub fn returned(&self, stored: &Stored) -> bool {
-        match self.ranges.keys_in(&self.def, &stored.doc) {
-            Ok(keys) => keys
-                .into_iter()
-                .next()
-                .is_some_and(|first| EntryPosition::new(first, stored.id.clone()) <= self.position),
-            Err(_) => false,
+        match self {
+            Passed::Record(id) => stored.id == *id,
+            Passed::Index {
+                def,
+                ranges,
+                position,
+            } => match ranges.keys_in(def, &stored.doc) {
+                Ok(keys) => keys.into_iter().next().is_some_and(|first| match position {
+                    Some(position) => EntryPosition::new(first, stored.id.clone()) <= *position,
+                    None => true,
+                }),
+                Err(_) => false,
+            },
         }
     }
 }
