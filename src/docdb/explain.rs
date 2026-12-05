@@ -9,8 +9,9 @@
 //!   index, or a `$natural` hint);
 //! * `FETCH` over `IXSCAN` for an index scan, and for the records read as
 //!   the `_id` index (an `_id` lookup, or a hint of `_id_`). `IXSCAN` names
-//!   the index and has `indexUsage` with `isMultiKey` and `bounds`, one
-//!   string meant for people;
+//!   the index, its `direction` (`Forward`, or `Backward` when reading the
+//!   index in reverse provides the sort), and `indexUsage` with `isMultiKey`
+//!   and `bounds`, one string meant for people;
 //! * `FETCH` over `OR` for a union of an `$or`'s branches, with one `IXSCAN`
 //!   per branch in `inputStages`, in branch order;
 //! * `SORT`, with `sortKey`, if the documents are sorted in memory;
@@ -26,7 +27,7 @@
 use std::time::Instant;
 
 use bson::{doc, Bson, Document};
-use document::{Collection, Direction, IndexBounds, IndexDefinition, Interval};
+use document::{Collection, Direction, IndexBounds, IndexDefinition, Interval, ScanDirection};
 use kv::kv::TxIsolation;
 
 use crate::command::{Command, Context};
@@ -120,11 +121,19 @@ fn stages(find: &FindCommand, plan: &Plan, ran: Option<(&ReadStats, u64)>) -> Do
         stage
     };
     // An index scan, with what it yielded and the keys it read if it ran.
-    let ixscan = |name: &str, multikey: bool, bounds: String, counts: Option<BranchStats>| {
+    let ixscan = |name: &str,
+                  direction: ScanDirection,
+                  multikey: bool,
+                  bounds: String,
+                  counts: Option<BranchStats>| {
+        let direction = match direction {
+            ScanDirection::Forward => "Forward",
+            ScanDirection::Backward => "Backward",
+        };
         let mut stage = doc! {
             "stage": "IXSCAN",
             "indexName": name,
-            "direction": "Forward",
+            "direction": direction,
             "indexUsage": { "isMultiKey": multikey, "bounds": [bounds] },
         };
         if let Some(counts) = counts {
@@ -136,6 +145,7 @@ fn stages(find: &FindCommand, plan: &Plan, ran: Option<(&ReadStats, u64)>) -> Do
     let id_lookup = |id: &Bson, counts| {
         ixscan(
             ID_INDEX,
+            ScanDirection::Forward,
             false,
             format!("_id: {}", Interval::point(id.clone())),
             counts,
@@ -144,6 +154,7 @@ fn stages(find: &FindCommand, plan: &Plan, ran: Option<(&ReadStats, u64)>) -> Do
     let index_scan = |index: &IndexPlan, counts| {
         ixscan(
             &index.def.name,
+            index.direction,
             index.def.multikey.iter().any(|m| *m),
             describe_bounds(&index.def, &index.bounds),
             counts,
@@ -158,6 +169,7 @@ fn stages(find: &FindCommand, plan: &Plan, ran: Option<(&ReadStats, u64)>) -> Do
         Access::IdLookup(id) => Some(id_lookup(id, totals)),
         Access::IdIndexScan => Some(ixscan(
             ID_INDEX,
+            ScanDirection::Forward,
             false,
             format!("_id: {}", Interval::all()),
             totals,

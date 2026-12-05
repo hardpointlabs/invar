@@ -4,16 +4,20 @@
 //! For each entry in range order the scan reads the owning document's id
 //! (the key's suffix for a non-unique index, the value for a unique one),
 //! fetches the document, and yields it only if the entry's key is the first
-//! of the document's current keys within the bounds. That one check does
-//! two jobs:
+//! of the document's current keys within the bounds that the scan meets.
+//! That one check does two jobs:
 //!
 //! * a **stale** entry (its key is no longer one of the document's keys) is
 //!   skipped, so it can't return a document out of order or twice;
 //! * a **multikey** document, which has an entry per element within the
-//!   bounds, is yielded once, at its first one: no set of seen ids is kept.
+//!   bounds, is yielded once, at the first one met: no set of seen ids is
+//!   kept.
 //!
 //! So within one snapshot every live document with a key within the bounds
-//! is yielded exactly once, at its first such key, in index order.
+//! is yielded exactly once, in index order: at its smallest such key. A
+//! [`ScanDirection::Backward`] scan reads the entries in the reverse of the
+//! index's order (documents that tie on the key come in descending id order)
+//! and yields each document at its largest key within the bounds.
 //!
 //! An index is only scanned if it is `Ready` in the scan's snapshot. A build
 //! commits all of its entries before the index becomes `Ready`, and a drop
@@ -60,13 +64,25 @@ impl EntryPosition {
     }
 }
 
+/// Which way a scan reads an index's entries.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum ScanDirection {
+    /// In the index's order.
+    #[default]
+    Forward,
+    /// In the reverse of the index's order.
+    Backward,
+}
+
 /// What to scan.
 #[derive(Debug, Clone)]
 pub struct IndexScanSpec {
     pub index: IndexId,
     pub bounds: IndexBounds,
-    /// Start just after this position (a previous [`IndexHit::position`]).
+    /// Start just after this position, in the scan's direction (a previous
+    /// [`IndexHit::position`] of a scan in the same direction).
     pub resume_after: Option<EntryPosition>,
+    pub direction: ScanDirection,
 }
 
 /// A document the scan found, and where.
@@ -98,10 +114,13 @@ pub struct IndexScan<'a> {
     ranges: KeyRanges,
     /// The entry key prefix of this index.
     prefix: Vec<u8>,
-    /// The next range to open.
-    next_range: usize,
-    /// Keys before this are skipped (the resume point's successor).
-    resume_from: Option<Vec<u8>>,
+    direction: ScanDirection,
+    /// How many ranges have been opened, in the scan's direction.
+    opened: usize,
+    /// Forward: keys before this are skipped (the resume point's
+    /// successor). Backward: keys from this on are skipped (the resume
+    /// point's entry key).
+    resume: Option<Vec<u8>>,
     iter: Option<Box<dyn KeyValueIterator>>,
     counters: ScanCounters,
 }
@@ -127,13 +146,15 @@ impl Collection {
         }
         let ranges = KeyRanges::new(&def, &spec.bounds)?;
         let prefix = self.keyspace().index_entries_prefix(def.id);
-        let resume_from = spec.resume_after.map(|p| {
+        let resume = spec.resume_after.map(|p| {
             let mut key = p.key;
             if !def.options.unique {
                 key.extend_from_slice(p.id.as_bytes());
             }
-            // The smallest key after the entry's.
-            key.push(0);
+            if spec.direction == ScanDirection::Forward {
+                // The smallest key after the entry's.
+                key.push(0);
+            }
             key
         });
         Ok(IndexScan {
@@ -142,8 +163,9 @@ impl Collection {
             def,
             ranges,
             prefix,
-            next_range: 0,
-            resume_from,
+            direction: spec.direction,
+            opened: 0,
+            resume,
             iter: None,
             counters: ScanCounters::default(),
         })
@@ -198,7 +220,11 @@ impl IndexScan<'_> {
             };
             self.counters.docs_examined += 1;
             let keys = self.ranges.keys_in(&self.def, &stored.doc)?;
-            match keys.first() {
+            let met_first = match self.direction {
+                ScanDirection::Forward => keys.first(),
+                ScanDirection::Backward => keys.last(),
+            };
+            match met_first {
                 Some(first) if *first == key => {
                     return Ok(Some(IndexHit {
                         stored,
@@ -211,33 +237,55 @@ impl IndexScan<'_> {
         }
     }
 
-    /// Opens the next range that isn't wholly before the resume point.
-    /// Returns false if there are none left.
+    /// Opens the next range, in the scan's direction, that isn't wholly
+    /// before the resume point. Returns false if there are none left.
     async fn open_next_range(&mut self) -> Result<bool, Error> {
-        while let Some(range) = self.ranges.ranges().get(self.next_range) {
-            self.next_range += 1;
+        let ranges = self.ranges.ranges();
+        while self.opened < ranges.len() {
+            let range = match self.direction {
+                ScanDirection::Forward => &ranges[self.opened],
+                ScanDirection::Backward => &ranges[ranges.len() - 1 - self.opened],
+            };
+            self.opened += 1;
             let mut start = range.start.clone();
-            if let Some(resume) = &self.resume_from {
-                if range.end.as_ref().is_some_and(|end| end <= resume) {
-                    continue;
-                }
-                if *resume > start {
-                    start = resume.clone();
+            let mut end = range.end.clone();
+            if let Some(resume) = &self.resume {
+                match self.direction {
+                    ScanDirection::Forward => {
+                        if end.as_ref().is_some_and(|end| end <= resume) {
+                            continue;
+                        }
+                        if *resume > start {
+                            start = resume.clone();
+                        }
+                    }
+                    ScanDirection::Backward => {
+                        if start >= *resume {
+                            continue;
+                        }
+                        if end.as_ref().is_none_or(|end| end > resume) {
+                            end = Some(resume.clone());
+                        }
+                    }
                 }
             }
             let start = [self.prefix.as_slice(), &start].concat();
-            let end = match &range.end {
+            let end = match &end {
                 Some(end) => Some([self.prefix.as_slice(), end].concat()),
                 None => prefix_end(&self.prefix),
             };
+            let start_bound = Bound::Included(start.as_slice());
             let end_bound = match &end {
                 Some(end) => Bound::Excluded(end.as_slice()),
                 None => Bound::Unbounded,
             };
-            let iter = self
-                .tx
-                .new_range_iterator(Bound::Included(start.as_slice()), end_bound)
-                .await?;
+            let iter = match self.direction {
+                ScanDirection::Forward => self.tx.new_range_iterator(start_bound, end_bound),
+                ScanDirection::Backward => {
+                    self.tx.new_reverse_range_iterator(start_bound, end_bound)
+                }
+            }
+            .await?;
             self.iter = Some(iter);
             return Ok(true);
         }
@@ -296,6 +344,17 @@ mod tests {
         bounds: Vec<FieldBounds>,
         resume_after: Option<EntryPosition>,
     ) -> (Vec<(String, EntryPosition)>, ScanCounters) {
+        scan_in(store, index, bounds, resume_after, ScanDirection::Forward).await
+    }
+
+    /// As [`scan`], in `direction`.
+    async fn scan_in(
+        store: &dyn KeyValueStore,
+        index: IndexId,
+        bounds: Vec<FieldBounds>,
+        resume_after: Option<EntryPosition>,
+        direction: ScanDirection,
+    ) -> (Vec<(String, EntryPosition)>, ScanCounters) {
         let c = collection();
         let tx = store.begin(false, TxIsolation::Snapshot).await.unwrap();
         let mut s = c
@@ -305,6 +364,7 @@ mod tests {
                     index,
                     bounds: IndexBounds { fields: bounds },
                     resume_after,
+                    direction,
                 },
             )
             .await
@@ -478,6 +538,111 @@ mod tests {
         }
     }
 
+    /// A backward scan yields each document once, at its largest key within
+    /// the bounds, in descending (key, id) order, and resumes before a
+    /// position it yielded.
+    #[tokio::test]
+    async fn a_backward_scan_yields_each_document_at_its_largest_key() {
+        let between = |lo: i32, hi: i32| Interval {
+            start: Endpoint::Value {
+                value: Bson::Int32(lo),
+                inclusive: true,
+            },
+            end: Endpoint::Value {
+                value: Bson::Int32(hi),
+                inclusive: true,
+            },
+        };
+        for unique in [false, true] {
+            for (name, store, _dir) in stores().await {
+                let store = &*store;
+                let c = collection();
+                let idx = created(&c, store, spec("k", &["k"], unique)).await;
+                // Ties on a key only where the index allows them.
+                let tie = if unique { 6 } else { 3 };
+                let docs = [
+                    ("a", doc! {"k": 1}),
+                    ("b", doc! {"k": [0, 5]}),
+                    ("c", doc! {"k": 3}),
+                    ("d", doc! {"k": tie}),
+                    ("e", doc! {"k": []}),
+                    ("f", doc! {"other": 1}),
+                    ("g", doc! {"k": "s"}),
+                    ("h", doc! {"k": [2, 4, 9]}),
+                ];
+                seed(store, &docs).await;
+                let tx = store.begin(false, TxIsolation::Snapshot).await.unwrap();
+                let def = c
+                    .index_scan(
+                        &*tx,
+                        IndexScanSpec {
+                            index: idx,
+                            bounds: IndexBounds::all(1),
+                            resume_after: None,
+                            direction: ScanDirection::Forward,
+                        },
+                    )
+                    .await
+                    .unwrap()
+                    .definition()
+                    .clone();
+                tx.discard();
+
+                for bounds in [
+                    FieldBounds::all(),
+                    at_least(2),
+                    FieldBounds::new(vec![between(0, 1), between(3, 4)]),
+                ] {
+                    let index_bounds = IndexBounds {
+                        fields: vec![bounds.clone()],
+                    };
+                    let mut expected: Vec<(Vec<u8>, &str)> = docs
+                        .iter()
+                        .filter_map(|(n, d)| {
+                            let keys = crate::index::bounds::keys_in_bounds(&def, &index_bounds, d)
+                                .unwrap();
+                            keys.last().map(|k| (k.clone(), *n))
+                        })
+                        .collect();
+                    expected.sort();
+                    expected.reverse();
+                    let expected: Vec<&str> = expected.iter().map(|(_, n)| *n).collect();
+
+                    let (hits, counters) = scan_in(
+                        store,
+                        idx,
+                        vec![bounds.clone()],
+                        None,
+                        ScanDirection::Backward,
+                    )
+                    .await;
+                    assert_eq!(names(&hits), expected, "{name} unique={unique} {bounds:?}");
+                    assert_eq!(counters.stale_skipped, 0, "{name}");
+
+                    // One hit at a time, each scan resuming before the last.
+                    let mut resumed = vec![];
+                    let mut after = None;
+                    loop {
+                        let (hits, _) = scan_in(
+                            store,
+                            idx,
+                            vec![bounds.clone()],
+                            after.clone(),
+                            ScanDirection::Backward,
+                        )
+                        .await;
+                        let Some((n, position)) = hits.into_iter().next() else {
+                            break;
+                        };
+                        resumed.push(n);
+                        after = Some(position);
+                    }
+                    assert_eq!(resumed, expected, "{name} unique={unique} resumed");
+                }
+            }
+        }
+    }
+
     #[tokio::test]
     async fn only_ready_indexes_are_scanned() {
         for (name, store, _dir) in stores().await {
@@ -491,6 +656,7 @@ mod tests {
                         index: 1,
                         bounds: IndexBounds::all(1),
                         resume_after: None,
+                        direction: ScanDirection::Forward,
                     },
                 )
                 .await;
@@ -515,6 +681,7 @@ mod tests {
                         index: idx,
                         bounds: IndexBounds::all(1),
                         resume_after: None,
+                        direction: ScanDirection::Forward,
                     },
                 )
                 .await
