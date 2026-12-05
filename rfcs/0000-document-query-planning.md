@@ -39,19 +39,43 @@ of the parent RFC is unchanged.
 ## The problem
 
 With #185, Axon's event store works and its unique indexes enforce what Axon relies on, but reads are
-O(collection). The query shapes Axon's MongoDB extension is expected to issue, to be confirmed by capturing
-the command log of the Axon sample app before any of this is built, are:
+O(collection). See Workload: Axon for the shapes its MongoDB extension sends. Each of its frequent reads has
+an index that would serve it (`uniqueAggregateIndex`, `orderedEventStreamIndex`, the token store's unique
+index). Each is a full scan today, and the sorted ones also read every match into memory, up to the
+100 MiB sort cap.
 
-| Purpose | Filter | Sort | Limit |
-|---|---|---|---|
-| load an aggregate | `{aggregateIdentifier: X, sequenceNumber: {$gte: N}}` | `{sequenceNumber: 1}` | batch size |
-| last sequence number / last snapshot | `{aggregateIdentifier: X}` | `{sequenceNumber: -1}` | 1 |
-| stream events to processors | `{timestamp: {$gte: T}}` (plus tie handling) | `{timestamp: 1, sequenceNumber: 1}` | batch size |
-| claim a token segment (`findAndModify`) | `{processorName: P, segment: S, $or: [...owner/timestamp...]}` | none | 1 |
+## Workload: Axon
 
-Each has an index that would serve it (`uniqueAggregateIndex`, `orderedEventStreamIndex`, the token
-store's unique index). Each is a full scan today, and the sorted ones also read every match into memory,
-up to the 100 MiB sort cap.
+Captured by running Axon 4.12.0 with its MongoDB extension (axon-mongo 4.12.0), unmodified, against docdb,
+and recording every command the driver sent (see Sources). The run had 5 aggregates of 65 events each, with
+snapshots every 25 events, two tracking processors of two segments each and a saga per transfer; the counts
+below are from it. A second run added a dead-letter queue. Every filter Axon builds with the driver's
+`Filters.and` arrives as an explicit top-level `$and`, which Normalise flattens. Event timestamps are
+ISO-8601 strings; token timestamps are epoch milliseconds.
+
+| Purpose (Axon method) | Command | Filter | Sort, limit | Count | Plan |
+|---|---|---|---|---|---|
+| append events | `insert` | | | 325 | |
+| load an aggregate (`findDomainEvents`) | `find` | `$and: [{aggregateIdentifier: X}, {sequenceNumber: {$gte: N}}]` | `{sequenceNumber: 1}`, batch 100 | 331 | `uniqueAggregateIndex`, sort provided |
+| read its snapshot (`findSnapshots`) | `find` on snapshots | `{aggregateIdentifier: X}` | `{sequenceNumber: -1}` | 331 | `uniqueAggregateIndex`, sorted in memory (at most one snapshot per aggregate) |
+| store a snapshot (`appendSnapshot`) | `findAndModify` upsert | `{aggregateIdentifier: X}` | | 10 | `uniqueAggregateIndex` |
+| prune snapshots (`deleteSnapshots`) | `delete`, many | `$and: [{aggregateIdentifier: X}, {sequenceNumber: {$lt: N}}]` | | 10 | `uniqueAggregateIndex` |
+| stream to processors (`findTrackedEvents`) | `find` | `$and: [{timestamp: {$gte: T}}, {eventIdentifier: {$nin: [...]}}]` | `{timestamp: 1, sequenceNumber: 1}`, batch 100 | 456 | `orderedEventStreamIndex`, sort provided |
+| stream from the tail (`findTrackedEvents`, no token) | `find` | `{}` | as above | 4 | see below |
+| tail token (`createTailToken`) | `find` | `{}` | `{timestamp: 1}`, limit 1 | 1 | see below |
+| last sequence number (`lastSequenceNumberFor`) | `find` | `{aggregateIdentifier: X}` | `{sequenceNumber: -1}`, limit 1 | 1 | `uniqueAggregateIndex`, sorted in memory (Reverse scans) |
+| claim a segment (`fetchToken`, `storeToken`) | `findAndModify`, `update` | `$and: [{processorName: P}, {segment: S}, {$or: [{owner: N}, {owner: null}, {timestamp: {$lt: T}}]}]` | | 355 | token index, both fields points |
+| extend or release a claim | `update` | `$and: [{processorName: P}, {segment: S}, {owner: N}]` | | 346 | token index, both fields points |
+| list segments (`fetchSegments`, `fetchAvailableSegments`) | `find` | `{processorName: P}`, or with the claim `$or` | `{segment: 1}` | 8 | token index, sort provided |
+| find sagas by association (`findSagas`) | `find` | `{sagaType: T, associations: {key: K, value: V}}` | | 40 | `CollScan`: Axon creates no saga index |
+| load, delete a saga | `find` limit 1, `findAndModify` remove | `{sagaIdentifier: I}` | | 20 | `CollScan` |
+| dead letters (`MongoSequencedDeadLetterQueue`) | `aggregate` (observed), `distinct` (in its source) | | | | not implemented: a processor with the queue handles no events |
+
+The two reads with an empty filter were full scans with an in-memory sort of the whole event store, so a
+processor starting from the tail (a new processor, a replay or a reset) failed once the store's documents
+exceeded the sort cap: observed with 110 MB of events, where both reads failed with
+`QueryExceededMemoryLimitNoDiskUseAllowed`, and with a `hint` of the index the same read took 7 ms. An index
+that only provides the sort is now a candidate (see Choose).
 
 ## Why the parent RFC's split doesn't fit
 
@@ -328,7 +352,8 @@ For each `Ready` index, build `IndexBounds` from its fields in order:
 
 ### 4. Choose
 
-Discard candidates with no bounded field. Order the rest lexicographically by:
+Discard candidates with no bounded field, unless they provide the sort. Order the rest lexicographically
+by:
 
 1. equality prefix length, longer first;
 2. has a range field;
@@ -340,6 +365,15 @@ Discard candidates with no bounded field. Order the rest lexicographically by:
 The existing `_id` scalar equality point read comes before all of these. With no candidate, `CollScan`.
 The planner is rule-based and uses no statistics. The same filter shape against the same catalog always
 gets the same plan.
+
+**Decision:** an index whose order is the sort's is used even if the filter bounds none of its fields. It
+is scanned whole, with or without a `limit`, and ranks below every candidate with a bounded field (which
+has an equality prefix or a range field). Without it the read is every record sorted in memory, which
+reads the same documents, can't stop at a `limit`, and fails past the sort cap: Axon's reads from the tail
+of its event stream (see Workload: Axon) hit exactly that. DocumentDB 1.2.0 uses such an index only with
+a `limit` (S02, S05) and otherwise sorts every match (S01, S03, S04): observations in
+`mongo/papertrail/experiments/DocumentDB/results/2026-12-05-pg17-1.2.0`. Invar uses it without a limit
+too, because its sorts are capped in memory.
 
 ### 5. Execute
 
@@ -586,6 +620,12 @@ provided by that index yet. SlateDB has an RFC for reverse iteration; once both 
 gains a reverse range iterator and the planner treats "all directions reversed" as providing the sort.
 Until then such queries narrow with the index and sort in memory (as in the example above).
 
+Axon's `lastSequenceNumberFor` is such a query: `{aggregateIdentifier: X}` sorted by `{sequenceNumber: -1}`
+with a limit of 1 reads all of the aggregate's events to return its last. Its snapshot read has the same
+shape over a collection holding at most one snapshot per aggregate, so costs little. DocumentDB 1.2.0
+reads an index backwards for a reversed sort with no filter and a limit (R03), but sorts in memory for
+Axon's shape (R01).
+
 ## Testing
 
 * **Differential (Rust).** Generate collections, index sets and filters, using the value generator in
@@ -604,9 +644,11 @@ Until then such queries narrow with the index and sort in memory (as in the exam
   `mongo/papertrail/experiments/DocumentDB` runs the commands against DocumentDB and records the replies.
   The integration tests then assert the behaviour Invar adopts. Each conclusion is recorded with its
   source (see Sources).
-* **Workloads.** The Axon sample app (capture its command log first and turn the shapes into integration
-  cases). Other candidate workloads need checking against the clean-room rule: run as unmodified clients,
-  without reading code that isn't Apache-licensed.
+* **Workloads.** Axon: its command log was captured (see Workload: Axon) and each family of its commands
+  is an integration case in `test/docdb_axon_test.ts`, which asserts the plans and compares results with a
+  scan of the records. The harness that ran Axon and captured the log is in
+  `mongo/papertrail/workloads/axon`. Other candidate workloads need checking against the clean-room rule:
+  run as unmodified clients, without reading code that isn't Apache-licensed.
 
 ## Phasing
 
@@ -635,6 +677,9 @@ Until then such queries narrow with the index and sort in memory (as in the exam
   batches can be missed or repeated.
 * **A re-planned sorted cursor can fail** with the sort memory cap where the original `find` did not.
 * **Rule-based choice** will sometimes pick a worse index than statistics would.
+* **An index that only provides the sort** is read whole when there is no `limit`: every key as well as
+  every document, fetched in index order rather than record order. It is chosen anyway, because the
+  alternative sorts in memory and fails past the cap.
 * **The planner can't use an index for negations or reversed sorts** in the first version, nor for an `$or`
   except as a union of index scans chosen by fixed rules.
 
@@ -671,7 +716,7 @@ observations are kept apart.
   seen ids; documents that change
   between `getMore` batches; re-planning after an index drop; dotted paths through arrays deferred;
   `hint` forces the access path; `explain` reports the scan and index; no truncating range cap, with a cost
-  function later; `hint`'s errors and `explain`'s shape taken from DocumentDB, openly, except that `update`,
+  function later; an index that only provides the sort is used, with or without a `limit`; `hint`'s errors and `explain`'s shape taken from DocumentDB, openly, except that `update`,
   `delete` and `findAndModify` fail on a bad hint and an unnarrowed record-store scan is reported as `COLLSCAN`.
 * **DocumentDB documentation**, documented: the repository (`microsoft/documentdb`, commit `39b6e84`)
   has no user documentation of `hint` or of `explain`'s output. Its `CHANGELOG.md` lists support for index
@@ -684,8 +729,18 @@ observations are kept apart.
     `sha256:1d40546ccf53a0229f98a0848b7c3d6d74dc35a9fa535a1d1c8f70e3bed10d23`), on a 5,000-document
     collection with indexes `{a: 1}`, `{a: 1, b: -1}` and a multikey `{tags: 1}`. The source of every
     case id (H.., R.., X.., W.., E..) cited in `hint` and `explain`.
+  * **`results/2026-12-05-pg17-1.2.0`**: the same build, on 5,000 documents shaped like Axon's events with
+    Axon's two event indexes. The source of the case ids (S.., R..) cited in Choose and Reverse scans:
+    whether an index is read for a sort when the filter bounds none of its fields, and reversed sorts.
   * **`results/2026-12-04-0.104-pilot`**, superseded: DocumentDB 0.104, which predates `hint` support and
     ignored every hint. Cited only for the `COLLSCAN` stage it reported on a two-document collection.
+
+* **Axon workload**, observed: Axon 4.12.0 (`org.axonframework:axon-configuration` and its modules) and
+  `org.axonframework.extensions.mongo:axon-mongo` 4.12.0, both Apache 2.0 (the license in their POMs and
+  in every source file's header, checked before use), with the MongoDB Java driver 5.4.0 they depend on,
+  run unmodified against docdb on 2026-12-05. The command log, and the 110 MB sort-cap run, came from the
+  harness in `mongo/papertrail/workloads/axon`. axon-mongo's source was read, as the maintainer allowed,
+  to find which of its methods sends each command; the driver's source was not.
 
 # Unresolved Questions
 
