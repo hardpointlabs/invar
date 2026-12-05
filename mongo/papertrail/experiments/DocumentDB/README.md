@@ -32,6 +32,7 @@ Experiments:
 | Script | Question |
 |---|---|
 | `hint_explain.ts` | What `hint` does on `find` and other commands, its errors, and the shape of `explain`. |
+| `sort_only.ts` | Whether an index is read for a sort when the filter bounds none of its fields, and what happens to a sort in the reverse of an index's order. |
 
 ## Running DocumentDB
 
