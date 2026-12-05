@@ -3387,6 +3387,13 @@ mod tests {
         ) -> Result<Box<dyn kv::kv::KeyValueIterator>, kv::kv::Error> {
             self.inner.new_range_iterator(start, end).await
         }
+        async fn new_reverse_range_iterator(
+            &self,
+            start: std::ops::Bound<&[u8]>,
+            end: std::ops::Bound<&[u8]>,
+        ) -> Result<Box<dyn kv::kv::KeyValueIterator>, kv::kv::Error> {
+            self.inner.new_reverse_range_iterator(start, end).await
+        }
         async fn new_prefix_iterator(
             &self,
             prefix: &[u8],

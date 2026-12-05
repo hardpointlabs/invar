@@ -51,7 +51,7 @@ pub use definition::{
     CreateIndex, Direction, IndexDefinition, IndexField, IndexId, IndexOptions, IndexSpec,
     IndexState,
 };
-pub use scan::{EntryPosition, IndexHit, IndexScan, IndexScanSpec, ScanCounters};
+pub use scan::{EntryPosition, IndexHit, IndexScan, IndexScanSpec, ScanCounters, ScanDirection};
 
 use crate::collection::{Collection, ScanSpec};
 use crate::error::{Error, IndexError};

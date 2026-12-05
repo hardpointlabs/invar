@@ -1460,7 +1460,9 @@ impl Branch {
 fn branch_passed(branch: &Branch, position: Option<EntryPosition>) -> Result<Passed, CommandError> {
     Ok(match branch {
         Branch::IdLookup(id) => Passed::Record(encode_id(id)?),
-        Branch::Index(plan) => Passed::index(plan.def.clone(), &plan.bounds, position)?,
+        Branch::Index(plan) => {
+            Passed::index(plan.def.clone(), &plan.bounds, position, plan.direction)?
+        }
     })
 }
 
@@ -1523,6 +1525,7 @@ impl<'a> Leaf<'a> {
                     index: plan.def.id,
                     bounds: plan.bounds.clone(),
                     resume_after,
+                    direction: plan.direction,
                 };
                 Leaf::Index(collection.index_scan(tx, spec).await?)
             }
@@ -2160,6 +2163,41 @@ mod plan_tests {
         ids
     }
 
+    /// The ids of `docs`, sorted by `sort`, in groups of documents that tie,
+    /// each group's ids sorted: the order sorted reads must agree on.
+    fn tie_groups(sort: &Document, docs: &[Document]) -> Vec<Vec<String>> {
+        let spec = SortSpec::parse(sort).unwrap().unwrap();
+        let mut groups: Vec<Vec<String>> = vec![];
+        let mut last = None;
+        for d in docs {
+            let key = spec.key(d).unwrap();
+            let id = d.get("_id").unwrap().to_string();
+            match (&last, groups.last_mut()) {
+                (Some(last), Some(group)) if spec.compare(last, &key).is_eq() => group.push(id),
+                _ => groups.push(vec![id]),
+            }
+            last = Some(key);
+        }
+        for group in &mut groups {
+            group.sort();
+        }
+        groups
+    }
+
+    /// Whether the plan reads an index backward.
+    fn reads_backward(stage: &Document) -> bool {
+        let mut stage = stage;
+        loop {
+            if stage.get_str("direction").ok() == Some("Backward") {
+                return true;
+            }
+            match stage.get_document("inputStage") {
+                Ok(input) => stage = input,
+                Err(_) => return false,
+            }
+        }
+    }
+
     async fn winning_stage(ctx: &Context, find: Document) -> Document {
         let reply = ok(ctx, doc! { "explain": find }).await;
         reply
@@ -2249,11 +2287,14 @@ mod plan_tests {
             doc! { "u": 1 },
             doc! { "a": -1 },
             doc! { "b": 1, "_id": -1 },
+            doc! { "c": -1, "a": 1 },
         ];
         let mut by_index: BTreeMap<String, usize> = BTreeMap::new();
         let mut refused = 0;
         // Reads with no filter whose sort an index provided.
         let mut sort_only = 0;
+        // Sorted reads that read an index backward.
+        let mut backward = 0;
         for _ in 0..400 {
             let mut filter = Document::new();
             for _ in 0..r.below(3) {
@@ -2282,7 +2323,7 @@ mod plan_tests {
             }
             let mut find = doc! { "find": "c", "filter": filter.clone(), "batchSize": 2 };
             let sort = (r.below(2) == 0)
-                .then(|| r.pick(&[0, 1, 2, 3, 4, 5, 6]))
+                .then(|| r.pick(&[0, 1, 2, 3, 4, 5, 6, 7]))
                 .map(|i| sorts[i].clone());
             if let Some(sort) = &sort {
                 find.insert("sort", sort.clone());
@@ -2307,20 +2348,47 @@ mod plan_tests {
                     continue;
                 }
             };
-            if sort.is_some() {
-                assert_eq!(ids(&planned), ids(&scanned), "{find}");
-            } else {
-                assert_eq!(sorted_ids(&planned), sorted_ids(&scanned), "{find}");
-            }
             let mut explain = find.clone();
             explain.remove("batchSize");
-            let used = index_used(&winning_stage(&ctx, explain).await).unwrap_or_default();
+            let stage = winning_stage(&ctx, explain).await;
+            match &sort {
+                // Read backward, documents that tie come in the reverse of
+                // their id order, so `skip` and `limit` may pick other ones
+                // among them: compare every match by tie group, then check
+                // that `skip` and `limit` took the planned order's slice.
+                Some(sort) if reads_backward(&stage) => {
+                    backward += 1;
+                    let mut whole = find.clone();
+                    whole.remove("skip");
+                    whole.remove("limit");
+                    let mut whole_natural = whole.clone();
+                    whole_natural.insert("hint", doc! { "$natural": 1 });
+                    let all_planned = try_all(&ctx, whole).await.unwrap();
+                    let all_scanned = try_all(&ctx, whole_natural).await.unwrap();
+                    assert_eq!(
+                        tie_groups(sort, &all_planned),
+                        tie_groups(sort, &all_scanned),
+                        "{find}"
+                    );
+                    let skip = find.get_i64("skip").unwrap_or(0) as usize;
+                    let limit = find.get_i64("limit").map_or(usize::MAX, |l| l as usize);
+                    let slice: Vec<Document> =
+                        all_planned.into_iter().skip(skip).take(limit).collect();
+                    assert_eq!(ids(&planned), ids(&slice), "{find}");
+                }
+                Some(_) => assert_eq!(ids(&planned), ids(&scanned), "{find}"),
+                None => assert_eq!(sorted_ids(&planned), sorted_ids(&scanned), "{find}"),
+            }
+            let used = index_used(&stage).unwrap_or_default();
             if filter.is_empty() && sort.is_some() && !used.is_empty() {
                 sort_only += 1;
             }
             *by_index.entry(used).or_default() += 1;
         }
-        eprintln!("plans: {by_index:?}, refused: {refused}, sort only: {sort_only}");
+        eprintln!(
+            "plans: {by_index:?}, refused: {refused}, sort only: {sort_only}, backward: {backward}"
+        );
+        assert!(backward > 5, "{backward} reads read an index backward");
         assert!(
             sort_only > 5,
             "{sort_only} reads planned by their sort alone"
@@ -2608,40 +2676,59 @@ mod plan_tests {
     }
 
     /// A sorted cursor whose index is dropped keeps its order: on another
-    /// index that provides the sort, or sorted in memory.
+    /// index that provides the sort (read either way), or sorted in memory.
+    /// Ascending and descending, so the first index is read forward or
+    /// backward.
     #[tokio::test]
     async fn sorted_cursor_keeps_its_order_after_a_drop() {
-        for other in [Some(doc! { "a": 1, "b": 1 }), None] {
-            let ctx = context().await;
-            let mut indexes = vec![doc! { "key": { "a": 1 }, "name": "a_1" }];
-            if let Some(key) = &other {
-                indexes.push(doc! { "key": key.clone(), "name": "a_1_b_1" });
+        for direction in [1, -1] {
+            for other in [
+                Some(doc! { "a": 1, "b": 1 }),
+                Some(doc! { "a": -1, "b": 1 }),
+                None,
+            ] {
+                let ctx = context().await;
+                let mut indexes = vec![doc! { "key": { "a": 1 }, "name": "a_1" }];
+                if let Some(key) = &other {
+                    indexes.push(doc! { "key": key.clone(), "name": "other" });
+                }
+                ok(&ctx, doc! { "createIndexes": "c", "indexes": indexes }).await;
+                seed_numbers(&ctx, 30).await;
+                let filter = doc! { "a": { "$gte": 2 } };
+                let sort = doc! { "a": direction };
+                let find = doc! { "find": "c", "filter": filter.clone(), "sort": sort.clone(), "limit": 20, "batchSize": 5 };
+                let plan = winning_stage(
+                    &ctx,
+                    doc! { "find": "c", "filter": filter.clone(), "sort": sort.clone() },
+                )
+                .await;
+                // `{a: -1, b: 1}` is read forward for a descending sort.
+                let first = match (direction, &other) {
+                    (-1, Some(key)) if key.get_i32("a").ok() == Some(-1) => "other",
+                    _ => "a_1",
+                };
+                assert_eq!(index_used(&plan).as_deref(), Some(first), "{other:?}");
+                assert_eq!(
+                    plan.get_str("stage").ok(),
+                    Some("FETCH"),
+                    "no sort stage: {plan}"
+                );
+                let (id, mut docs) = cursor(&run(&ctx, find).await);
+                drop_index(&ctx, first).await;
+                let mut id = id;
+                while id != 0 {
+                    let (next, more) = get_more(&ctx, id, 4).await;
+                    docs.extend(more);
+                    id = next;
+                }
+                let a: Vec<i32> = docs.iter().map(|d| d.get_i32("a").unwrap()).collect();
+                let expected: Vec<i32> = if direction == 1 {
+                    (2..22).collect()
+                } else {
+                    (10..30).rev().collect()
+                };
+                assert_eq!(a, expected, "{direction} {other:?}");
             }
-            ok(&ctx, doc! { "createIndexes": "c", "indexes": indexes }).await;
-            seed_numbers(&ctx, 30).await;
-            let filter = doc! { "a": { "$gte": 2 } };
-            let find = doc! { "find": "c", "filter": filter.clone(), "sort": { "a": 1 }, "limit": 20, "batchSize": 5 };
-            let plan = winning_stage(
-                &ctx,
-                doc! { "find": "c", "filter": filter.clone(), "sort": { "a": 1 } },
-            )
-            .await;
-            assert_eq!(index_used(&plan).as_deref(), Some("a_1"));
-            assert_eq!(
-                plan.get_str("stage").ok(),
-                Some("FETCH"),
-                "no sort stage: {plan}"
-            );
-            let (id, mut docs) = cursor(&run(&ctx, find).await);
-            drop_index(&ctx, "a_1").await;
-            let mut id = id;
-            while id != 0 {
-                let (next, more) = get_more(&ctx, id, 4).await;
-                docs.extend(more);
-                id = next;
-            }
-            let a: Vec<i32> = docs.iter().map(|d| d.get_i32("a").unwrap()).collect();
-            assert_eq!(a, (2..22).collect::<Vec<_>>(), "other index {other:?}");
         }
     }
 
@@ -2682,32 +2769,45 @@ mod plan_tests {
     }
 
     /// Documents that move in the index between batches may be missed or
-    /// repeated; the ones that don't move are returned exactly once.
+    /// repeated; the ones that don't move are returned exactly once. Without
+    /// a sort, and with a descending one, which reads the index backward.
     #[tokio::test]
     async fn unmoved_documents_are_returned_once() {
-        let ctx = context().await;
-        ok(
-            &ctx,
-            doc! { "createIndexes": "c", "indexes": [{ "key": { "a": 1 }, "name": "a_1" }] },
-        )
-        .await;
-        seed_numbers(&ctx, 40).await;
-        let filter = doc! { "a": { "$gte": 0 } };
-        let (mut id, mut docs) =
-            cursor(&run(&ctx, doc! { "find": "c", "filter": filter, "batchSize": 5 }).await);
-        let mut moved = BTreeSet::new();
-        let mut round = 0;
-        while id != 0 {
-            // Move one document backward and one forward past the cursor.
-            for (target, a) in [(round * 7 % 40, -1 - round), (round * 11 % 40, 100 + round)] {
-                moved.insert(target);
-                ok(&ctx, doc! { "update": "c", "updates": [{ "q": { "_id": target }, "u": { "$set": { "a": a } } }] }).await;
+        for sort in [None, Some(doc! { "a": -1 })] {
+            let ctx = context().await;
+            ok(
+                &ctx,
+                doc! { "createIndexes": "c", "indexes": [{ "key": { "a": 1 }, "name": "a_1" }] },
+            )
+            .await;
+            seed_numbers(&ctx, 40).await;
+            let mut find = doc! { "find": "c", "filter": { "a": { "$gte": 0 } }, "batchSize": 5 };
+            if let Some(sort) = &sort {
+                find.insert("sort", sort.clone());
+                let mut explain = find.clone();
+                explain.remove("batchSize");
+                let plan = winning_stage(&ctx, explain).await;
+                assert!(reads_backward(&plan), "{plan}");
             }
-            round += 1;
-            let (next, more) = get_more(&ctx, id, 5).await;
-            docs.extend(more);
-            id = next;
+            let (mut id, mut docs) = cursor(&run(&ctx, find).await);
+            let mut moved = BTreeSet::new();
+            let mut round = 0;
+            while id != 0 {
+                // Move one document backward and one forward past the cursor.
+                for (target, a) in [(round * 7 % 40, -1 - round), (round * 11 % 40, 100 + round)] {
+                    moved.insert(target);
+                    ok(&ctx, doc! { "update": "c", "updates": [{ "q": { "_id": target }, "u": { "$set": { "a": a } } }] }).await;
+                }
+                round += 1;
+                let (next, more) = get_more(&ctx, id, 5).await;
+                docs.extend(more);
+                id = next;
+            }
+            check_unmoved(&docs, &moved);
         }
+    }
+
+    fn check_unmoved(docs: &[Document], moved: &BTreeSet<i32>) {
         let returned: Vec<i32> = docs.iter().map(|d| d.get_i32("_id").unwrap()).collect();
         for i in 0..40 {
             if !moved.contains(&i) {

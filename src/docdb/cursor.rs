@@ -31,7 +31,9 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use bson::Document;
-use document::{DocumentId, EntryPosition, IndexBounds, IndexDefinition, KeyRanges, Stored};
+use document::{
+    DocumentId, EntryPosition, IndexBounds, IndexDefinition, KeyRanges, ScanDirection, Stored,
+};
 
 use crate::filter::Filter;
 use crate::namespace::Namespace;
@@ -94,6 +96,8 @@ pub enum Passed {
         ranges: KeyRanges,
         /// The last entry read; `None` if every entry within the bounds was.
         position: Option<EntryPosition>,
+        /// Which way the index was read.
+        direction: ScanDirection,
     },
     Record(DocumentId),
 }
@@ -103,20 +107,23 @@ impl Passed {
         def: IndexDefinition,
         bounds: &IndexBounds,
         position: Option<EntryPosition>,
+        direction: ScanDirection,
     ) -> Result<Self, document::Error> {
         let ranges = KeyRanges::new(&def, bounds)?;
         Ok(Passed::Index {
             def,
             ranges,
             position,
+            direction,
         })
     }
 
     /// Whether reading this part yielded `stored`, so that the read had
-    /// already returned it if it matched. In an index: its first key within
-    /// the bounds is at or before the position (as an index scan yields a
-    /// document at that key). A document with no key there, or whose keys the
-    /// index can't extract, wasn't yielded.
+    /// already returned it if it matched. In an index read forward: its first
+    /// key within the bounds is at or before the position (as an index scan
+    /// yields a document at that key); read backward, its last key is at or
+    /// after it. A document with no key there, or whose keys the index can't
+    /// extract, wasn't yielded.
     pub fn returned(&self, stored: &Stored) -> bool {
         match self {
             Passed::Record(id) => stored.id == *id,
@@ -124,11 +131,24 @@ impl Passed {
                 def,
                 ranges,
                 position,
+                direction,
             } => match ranges.keys_in(def, &stored.doc) {
-                Ok(keys) => keys.into_iter().next().is_some_and(|first| match position {
-                    Some(position) => EntryPosition::new(first, stored.id.clone()) <= *position,
-                    None => true,
-                }),
+                Ok(keys) => {
+                    let met = match direction {
+                        ScanDirection::Forward => keys.into_iter().next(),
+                        ScanDirection::Backward => keys.into_iter().next_back(),
+                    };
+                    met.is_some_and(|key| match position {
+                        Some(position) => {
+                            let at = EntryPosition::new(key, stored.id.clone());
+                            match direction {
+                                ScanDirection::Forward => at <= *position,
+                                ScanDirection::Backward => at >= *position,
+                            }
+                        }
+                        None => true,
+                    })
+                }
                 Err(_) => false,
             },
         }

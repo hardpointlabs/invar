@@ -208,7 +208,7 @@ test("a processor resuming from a token reads from its timestamp, skipping event
   assertEquals(stats.totalKeysExamined, inRange.length);
 });
 
-test("an aggregate's last sequence number is sorted in memory until reverse scans", async (db) => {
+test("an aggregate's last sequence number reads one key, scanning the index backward", async (db) => {
   await eventStore(db);
   // lastSequenceNumberFor.
   const find = { filter: { aggregateIdentifier: "agg-3" }, sort: { sequenceNumber: -1 }, limit: 1 };
@@ -217,9 +217,19 @@ test("an aggregate's last sequence number is sorted in memory until reverse scan
   assertEquals(eventIds(planned), eventIds(scanned));
 
   const [plan, stats] = await explain(db, "domainevents", find);
-  assertEquals(stages(plan), "LIMIT <- SORT <- FETCH <- IXSCAN(uniqueAggregateIndex)");
-  // Every event of the aggregate, and no other.
-  assertEquals(stats.totalKeysExamined, EVENTS_PER_AGGREGATE);
+  assertEquals(stages(plan), "LIMIT <- FETCH <- IXSCAN(uniqueAggregateIndex)");
+  assertEquals(ixscan(plan).direction, "Backward");
+  assertEquals(ixscan(plan).indexUsage.bounds, [
+    'aggregateIdentifier: ["agg-3", "agg-3"]; sequenceNumber: [MinKey, MaxKey]',
+  ]);
+  assertEquals(stats.totalKeysExamined, 1);
+  assertEquals(stats.totalDocsExamined, 1);
+
+  // Every event, newest first, paging backward through the index.
+  const all = { filter: { aggregateIdentifier: "agg-3" }, sort: { sequenceNumber: -1 }, batchSize: 7 };
+  const [newestFirst, scannedAll] = await bothWays(db, "domainevents", all);
+  assertEquals(seqs(newestFirst), Array.from({ length: EVENTS_PER_AGGREGATE }, (_, i) => EVENTS_PER_AGGREGATE - 1 - i));
+  assertEquals(eventIds(newestFirst), eventIds(scannedAll));
 });
 
 test("snapshots are replaced, pruned and read by aggregate", async (db) => {
@@ -267,7 +277,9 @@ test("snapshots are replaced, pruned and read by aggregate", async (db) => {
   const [planned, scanned] = await bothWays(db, "snapshotevents", find);
   assertEquals(seqs(planned), [29]);
   assertEquals(eventIds(planned), eventIds(scanned));
-  assertEquals(stages((await explain(db, "snapshotevents", find))[0]), "SORT <- FETCH <- IXSCAN(uniqueAggregateIndex)");
+  const snapshotPlan = (await explain(db, "snapshotevents", find))[0];
+  assertEquals(stages(snapshotPlan), "FETCH <- IXSCAN(uniqueAggregateIndex)");
+  assertEquals(ixscan(snapshotPlan).direction, "Backward");
 });
 
 test("appending an event that already exists fails with a duplicate key", async (db) => {
