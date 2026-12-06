@@ -35,6 +35,7 @@ Experiments:
 | `sort_only.ts` | Whether an index is read for a sort when the filter bounds none of its fields, and what happens to a sort in the reverse of an index's order. |
 | `aggregate.ts` | What `aggregate` and `distinct` do for the subset Axon and the drivers' `countDocuments` send: the envelope and cursor, `$match`, `$group` with `$first` and `$sum`, `$replaceRoot`, `$sort`, `$project`, `$skip`, `$limit`, and what the Node driver's helpers send. |
 | `create_buildinfo.ts` | What `create` does with a collection that exists, invalid names and each option, and what `buildInfo` replies and the driver sends for it. |
+| `array_paths.ts` | What a dotted path does where it meets an array, in filters, numeric segments, sort, projection, `distinct`, aggregation expressions, multikey and unique indexes, and `$set`/`$unset`. |
 
 ## Running DocumentDB
 
