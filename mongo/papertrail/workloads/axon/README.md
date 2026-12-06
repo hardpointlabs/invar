@@ -64,3 +64,28 @@ java -cp 'out:lib/*' harness.SortCap mongodb://127.0.0.1:27017
 
 Start each `harness.Main` run on an empty database: the account identifiers are fixed, and a second run
 fails on the event store's unique index, as Axon should.
+
+## Results: the dead-letter queue against docdb
+
+Run on 2026-12-06 against docdb at `d9ae3b7` (the `docdb` branch with `aggregate` and `distinct`), Fjall
+backend, a fresh data directory, `-DdeadLetters=true`. Everything here is observed in that one run.
+
+* **The queue emptied.** The harness printed `dead letters: attempts=12 succeeded=1 flaky handled=300
+  sequences left=0`, and `projected=300 sagaEnds=10`. All 56 letters of `account-1`'s sequence were
+  evicted, by `delete`s naming `index` 0, 1, ..., 55 in that order: the sequence ran in order.
+* **No command failed.** Every command the driver sent to `deadletters` replied `ok: 1`.
+* **What was sent to `deadletters`**, by command:
+
+  | Command | Count |
+  |---|---|
+  | `aggregate`, the count (`$match`, `$group` with `$sum: 1`) | 357 |
+  | `aggregate`, the claim (`$match`, `$group` with `$first`, `$replaceRoot`, `$match`, `$sort`, `$project`) | 12 |
+  | `distinct` of `sequenceIdentifier` | 17 |
+  | `createIndexes`, `find`, `insert`, `update`, `delete`, `findAndModify` | 3, 136, 56, 67, 56, 11 |
+
+  The same shapes as against DocumentDB (see the `aggregate` experiment's README). The counts differ
+  slightly from that run's (369 counts there): the processors poll the queue, so how often depends on
+  timing.
+
+This run doesn't exercise `$first` choosing among letters whose ids are out of `index` order: the harness's
+letters are enqueued by one process, with ObjectIds in `index` order. `test/docdb_axon_test.ts` covers that.
