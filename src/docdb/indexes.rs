@@ -65,7 +65,7 @@ pub async fn create_indexes(ctx: &Context, cmd: Command<'_>) -> Result<Document,
         _ => return Err(bad_value("'indexes' must be a non-empty array")),
     };
 
-    let collection = Collection::open(ns.keyspace());
+    let collection = ctx.collection(&ns);
     let gate = ctx.gates.write(collection.keyspace()).await;
     let tx = ctx.store.begin(false, TxIsolation::Snapshot).await?;
     let existing = async {
@@ -293,7 +293,7 @@ pub async fn drop_indexes(ctx: &Context, cmd: Command<'_>) -> Result<Document, C
         _ => {}
     }
 
-    let collection = Collection::open(ns.keyspace());
+    let collection = ctx.collection(&ns);
     let gate = ctx.gates.write(collection.keyspace()).await;
     let tx = ctx.store.begin(true, TxIsolation::Snapshot).await?;
     let dropped = async {
@@ -342,7 +342,7 @@ pub async fn list_indexes(ctx: &Context, cmd: Command<'_>) -> Result<Document, C
     if !matches!(body.get("cursor"), None | Some(Bson::Document(_))) {
         return Err(bad_value("'cursor' must be a document"));
     }
-    let collection = Collection::open(ns.keyspace());
+    let collection = ctx.collection(&ns);
     let tx = ctx.store.begin(false, TxIsolation::Snapshot).await?;
     let listed = async {
         if !collection.exists(&*tx).await? {

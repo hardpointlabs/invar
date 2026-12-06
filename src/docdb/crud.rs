@@ -192,7 +192,7 @@ async fn plan_read(
 pub async fn find(ctx: &Context, cmd: Command<'_>) -> Result<Document, CommandError> {
     let find = FindCommand::parse(cmd)?;
     let ns = find.ns.clone();
-    let collection = Collection::open(ns.keyspace());
+    let collection = ctx.collection(&ns);
     let tx = ctx.store.begin(false, TxIsolation::Snapshot).await?;
     let read = async {
         let Some(plan) = plan_find(&*tx, &collection, &find).await? else {
@@ -323,7 +323,7 @@ pub async fn get_more(ctx: &Context, cmd: Command<'_>) -> Result<Document, Comma
         CursorSource::Read(cursor) => Some(cursor.clone()),
     };
     if let Some(cursor) = cursor {
-        let collection = Collection::open(state.ns.keyspace());
+        let collection = ctx.collection(&state.ns);
         let read = async {
             let tx = ctx.store.begin(false, TxIsolation::Snapshot).await?;
             let next = read_next(&*tx, &collection, &state, cursor, batch_size).await;
@@ -558,7 +558,7 @@ pub async fn insert(ctx: &Context, cmd: Command<'_>) -> Result<Document, Command
         })
         .collect();
 
-    let collection = Collection::open(ns.keyspace());
+    let collection = ctx.collection(&ns);
     let _gate = ctx.gates.read(collection.keyspace()).await;
     let mut attempt = 0;
     loop {
@@ -635,7 +635,7 @@ pub async fn delete(ctx: &Context, cmd: Command<'_>) -> Result<Document, Command
         .map(|(i, s)| parse_delete(s).map_err(|e| write_error(i, e.code, e.message)))
         .collect();
 
-    let collection = Collection::open(ns.keyspace());
+    let collection = ctx.collection(&ns);
     let _gate = ctx.gates.read(collection.keyspace()).await;
     let mut attempt = 0;
     loop {
@@ -782,7 +782,7 @@ pub async fn update(ctx: &Context, cmd: Command<'_>) -> Result<Document, Command
         .map(|(i, s)| parse_update(s).map_err(|e| write_error(i, e.code, e.message)))
         .collect();
 
-    let collection = Collection::open(ns.keyspace());
+    let collection = ctx.collection(&ns);
     let _gate = ctx.gates.read(collection.keyspace()).await;
     let mut attempt = 0;
     loop {
@@ -1129,7 +1129,7 @@ pub async fn find_and_modify(ctx: &Context, cmd: Command<'_>) -> Result<Document
         }
     };
 
-    let collection = Collection::open(ns.keyspace());
+    let collection = ctx.collection(&ns);
     let _gate = ctx.gates.read(collection.keyspace()).await;
     let mut attempt = 0;
     loop {

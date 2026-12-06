@@ -12,7 +12,7 @@
 use std::sync::Arc;
 
 use bson::{doc, Bson, Document};
-use document::CatalogGates;
+use document::{CatalogGates, Collection, InsertionNumbers, StoreInsertionNumbers};
 use kv::kv::KeyValueStore;
 
 use crate::admin;
@@ -42,16 +42,29 @@ pub struct Context {
     /// (see [`document::gate`]): every document write holds its
     /// collection's read side.
     pub gates: CatalogGates,
+    /// The store's insertion number counter, which every collection's
+    /// inserts number from (see [`document::insertion`]). One per store.
+    pub insertion: Arc<dyn InsertionNumbers>,
 }
 
 impl Context {
     pub fn new(store: Arc<dyn KeyValueStore>, conflict_retry_count: usize) -> Self {
+        let insertion = Arc::new(StoreInsertionNumbers::new(
+            store.clone(),
+            crate::namespace::INSERTION_COUNTER_KEY.to_vec(),
+        ));
         Self {
             store,
             cursors: CursorRegistry::default(),
             conflict_retry_count,
             gates: CatalogGates::new(),
+            insertion,
         }
+    }
+
+    /// The collection `ns`, numbering its inserts from the store's counter.
+    pub fn collection(&self, ns: &crate::namespace::Namespace) -> Collection {
+        Collection::open(ns.keyspace(), self.insertion.clone())
     }
 }
 

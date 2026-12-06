@@ -404,11 +404,14 @@ mod tests {
     #[tokio::test]
     async fn reading_an_index_in_key_order_gives_the_sort_order() {
         let store = kv::slate::SlateDb::in_memory().await.unwrap();
-        let collection = Collection::open(Keyspace {
-            records: b"r:".to_vec(),
-            internal: b"i:".to_vec(),
-            record_meta: 1,
-        });
+        let collection = Collection::open(
+            Keyspace {
+                records: b"r:".to_vec(),
+                internal: b"i:".to_vec(),
+                record_meta: 1,
+            },
+            std::sync::Arc::new(document::NoInsertionNumbers),
+        );
 
         let mut r = Rng(0xA110_7E5E);
         let docs: Vec<(u32, Document)> = (0..300)
