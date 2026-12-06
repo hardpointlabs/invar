@@ -572,11 +572,14 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn collection() -> Collection {
-        Collection::open(Keyspace {
-            records: b"r:".to_vec(),
-            internal: b"i:".to_vec(),
-            record_meta: 9,
-        })
+        Collection::open(
+            Keyspace {
+                records: b"r:".to_vec(),
+                internal: b"i:".to_vec(),
+                record_meta: 9,
+            },
+            std::sync::Arc::new(crate::insertion::NoInsertionNumbers),
+        )
     }
 
     pub(crate) fn id(s: &str) -> DocumentId {

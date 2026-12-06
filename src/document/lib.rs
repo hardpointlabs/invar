@@ -13,7 +13,10 @@
 //!
 //! * the value model ([`Value`], [`Document`], [`DocumentId`]);
 //! * the physical key layout ([`keyspace::Keyspace`]);
-//! * the record codec ([`record`]): format marker, revision and BSON body;
+//! * the record codec ([`record`]): format marker, revision, insertion number
+//!   and BSON body;
+//! * insertion numbers ([`insertion`]), an insertion order kept on every
+//!   record but never read in;
 //! * collections ([`Collection`]): point reads, inserts, deletes and scans;
 //! * secondary indexes ([`index`]): unique and non-unique ordered indexes,
 //!   maintained by every write and built offline under a [`gate`], and
@@ -26,6 +29,7 @@ pub mod collection;
 pub mod error;
 pub mod gate;
 pub mod index;
+pub mod insertion;
 pub mod keyspace;
 pub mod model;
 pub mod path;
@@ -39,6 +43,7 @@ pub use index::{
     IndexDefinition, IndexField, IndexHit, IndexId, IndexOptions, IndexScan, IndexScanSpec,
     IndexSpec, IndexState, Interval, KeyRanges, ScanCounters, ScanDirection, TypeClass,
 };
+pub use insertion::{InsertionNumbers, NoInsertionNumbers, StoreInsertionNumbers};
 pub use keyspace::Keyspace;
 pub use model::{Document, DocumentId, Value};
 pub use path::DocumentPath;

@@ -101,7 +101,7 @@ pub async fn list_collections(ctx: &Context, cmd: Command<'_>) -> Result<Documen
 /// there is no such collection.
 pub async fn drop_collection(ctx: &Context, cmd: Command<'_>) -> Result<Document, CommandError> {
     let ns = Namespace::new(cmd.db, string_field(cmd.body, "drop")?)?;
-    let collection = Collection::open(ns.keyspace());
+    let collection = ctx.collection(&ns);
     let _gate = ctx.gates.write(collection.keyspace()).await;
     let mut attempt = 0;
     loop {
@@ -199,9 +199,13 @@ async fn drop_all_collections(
 ) -> Result<bool, CommandError> {
     let mut existed = false;
     for name in names {
-        existed |= Collection::open(Namespace::new(db, name)?.keyspace())
-            .drop_all(tx)
-            .await?;
+        // Dropping inserts nothing, so takes no insertion numbers.
+        existed |= Collection::open(
+            Namespace::new(db, name)?.keyspace(),
+            std::sync::Arc::new(document::NoInsertionNumbers),
+        )
+        .drop_all(tx)
+        .await?;
     }
     Ok(existed)
 }

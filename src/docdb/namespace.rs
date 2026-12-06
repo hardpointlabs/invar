@@ -14,6 +14,14 @@
 //! prefix of another's. A database's keys all start with
 //! `'D' ++ len(db) ++ db`.
 //!
+//! Store-wide state lives under a key class of its own, `S`, so that
+//! dropping a database or collection never touches it and the walks over `D`
+//! never see it:
+//!
+//! ```text
+//! 'S' ++ "insertion"   the insertion number counter's high-water mark
+//! ```
+//!
 //! # What exists
 //!
 //! There is no catalog of databases: they are found from the keys.
@@ -46,6 +54,10 @@ use crate::error::{CommandError, ErrorCode};
 const KEY_CLASS: u8 = b'D';
 const RECORDS: u8 = b'r';
 const INTERNAL: u8 = b'i';
+
+/// The key of the store's insertion number counter (see
+/// [`document::insertion::StoreInsertionNumbers`]).
+pub const INSERTION_COUNTER_KEY: &[u8] = b"Sinsertion";
 
 /// Metadata byte on every docdb record.
 pub const RECORD_META: u8 = 1;
@@ -346,7 +358,7 @@ mod tests {
 
     async fn put(tx: &dyn Tx, db: &str, coll: &str) {
         let ks = Namespace::new(db, coll).unwrap().keyspace();
-        let c = document::Collection::open(ks);
+        let c = document::Collection::open(ks, std::sync::Arc::new(document::NoInsertionNumbers));
         c.create(tx).await.unwrap();
         // The same id again is fine here: only that the collection exists matters.
         let _ = c

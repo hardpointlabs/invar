@@ -23,6 +23,17 @@
 //! | `kv.commit.before` | a transaction's commit, before the backend commits |
 //! | `kv.commit.after` | a transaction's commit, once the backend has acknowledged it at the store's [`AckLevel`](crate::kv::AckLevel) |
 //! | `docdb.write.after_commit` | a docdb write command, after its transaction commits, before the reply |
+//! | `document.insertion.reserve.after_commit` | the insertion number counter, after a block's reservation commits, before its numbers are handed out |
+//! | `document.insertion.next.after` | a record's creation, after it takes an insertion number, before its transaction commits |
+//!
+//! # Settings
+//!
+//! A few fail points instead set a value, read with [`value`] from a
+//! `return(<value>)` action. Without the feature they are never set.
+//!
+//! | Point | What it sets |
+//! |---|---|
+//! | `document.insertion.block_size` | how many insertion numbers a reservation takes, so that a short test crosses many blocks |
 
 pub use fail;
 
@@ -34,6 +45,20 @@ macro_rules! crash_point {
     ($name:literal) => {
         $crate::failpoints::fail::fail_point!($name, |_| ::std::process::abort())
     };
+}
+
+/// The value of a setting point configured to `return(<value>)`, or `None`
+/// when it isn't set (always, without the `failpoints` feature).
+pub fn value(name: &str) -> Option<String> {
+    #[cfg(feature = "failpoints")]
+    {
+        fail::eval(name, |value| value).flatten()
+    }
+    #[cfg(not(feature = "failpoints"))]
+    {
+        let _ = name;
+        None
+    }
 }
 
 /// A registry for SlateDB's fail points, filled from `FAILPOINTS`. Entries
