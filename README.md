@@ -1,21 +1,21 @@
 <div align="center">
-  <a href='https://hardpoint.dev/?utm_source=github'>
-    <img src="logo.png" alt="Invar, a diskless, Redis-compatible document store"></img>
+  <a href='https://invardb.com/?utm_source=github'>
+    <img src="logo.png" alt="InvarDB, NoSQL on object storage"></img>
   </a>
 </div>
 
 ---
 
-# Invar
+# InvarDB
 
 [![Apache 2.0 License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE) ![GitHub Release](https://img.shields.io/github/v/release/hardpointlabs/invar) ![GitHub Actions Workflow Status](https://img.shields.io/github/actions/workflow/status/hardpointlabs/invar/release-atomic.yml) <a href="https://discord.gg/WWE4PWVnb2"><img src="https://img.shields.io/discord/1481682538291400758"/></a>
 
-Invar is a diskless, Redis™-compatible document store.
+InvarDB is a diskless document store with Redis™ and MongoDB™/DocumentDB™ wire compatibility.
 
-It speaks Redis' RESP wire protocol and gives well-defined durability + transactional behavior, without having to manage disks.  It uses object storage, meaning your cloud bill scales with what you store, not what you provision.
-It's explicitly designed for single-writer operation and to run at fleet-scale for instance-per-tenant scenarios. Have a read of [this post](https://blog.hardpoint.dev/announcing-invar-a-diskless-transactional-document-db?utm_source=github) for more context about Invar's evolution.
+It gives you well-defined durability + transactional behavior without having to manage disks. It uses object storage, meaning your cloud bill scales with what you store, not what you provision.
+It's explicitly designed for single-writer operation and to run at fleet-scale for instance-per-tenant scenarios. Have a read of [this post](https://invardb.com/blog/announcing-invar-a-diskless-transactional-document-db?utm_source=github) for more context about Invar's evolution.
 
-Check out the [docs](https://docs.hardpoint.dev/guides/invar) for more details.
+Check out the [docs](https://invardb.com/docs) for more details.
 
 ## Invar Cloud
 
