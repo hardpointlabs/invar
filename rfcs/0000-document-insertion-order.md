@@ -142,12 +142,12 @@ The first insert after the process opens the store reserves the first block.
 * **Restarts and writer handovers.** A new writer reserves from the persisted mark, so its numbers are
   above every number an earlier writer handed out. RFC 0004's fencing stops a fenced writer committing,
   so it can't reserve after it has been replaced. A restart loses at most the rest of a block.
-* **Durability ordering.** This argument assumes that a commit the store loses on a crash takes every
-  later commit with it: durability is a prefix of commit order, never a hole. Otherwise a reservation
-  could be lost while a document numbered from it survived. The implementation PR must confirm this for
-  both backends, from their documentation or source, and test it where they allow. If a backend can't
-  promise it, the reservation commit waits for durability before handing out numbers. That costs one
-  durable commit per block.
+* **Decision: durability ordering.** This argument assumes that a crash loses only the most recent
+  commits: what survives is a prefix of commit order, never one with a hole. Otherwise a reservation
+  could be lost while a document numbered from it survived. The maintainer accepts the assumption for
+  both backends. Fail point crash tests check it (see Fail points), and reservations are not made
+  durable before use. If the tests ever find a hole, the fallback is to wait for durability before
+  handing out a block's numbers: one durable commit per block.
 * **Order across concurrent transactions.** Numbers follow the order in which inserts *ask* for them, not
   the order they commit, as MongoDB's record ids do. Two inserts that race can commit in the opposite
   order to their numbers.
@@ -165,6 +165,58 @@ The first insert after the process opens the store reserves the first block.
   it passes an allocator or the zero one. Format `02` keeps the legacy JSON rule, because a record still
   starts with a byte that can't start JSON text.
 
+## Fail points
+
+Crash tests check the durability assumption, using fail points from
+[tikv/fail-rs](https://github.com/tikv/fail-rs) (the `fail` crate, Apache 2.0).
+
+**A `failpoints` Cargo feature.** It is off by default. With it off, `fail_point!` compiles to nothing, so
+release builds carry no fail points and no cost. With it on:
+
+* the `fail` crate's `failpoints` feature is enabled, and the daemon reads fail point settings from the
+  `FAILPOINTS` environment variable at start (`fail::FailScenario::setup`);
+* `fail-parallel`'s `failpoints` feature is enabled too (Apache 2.0, a fork of fail-rs that SlateDB uses
+  with a registry per database). Cargo applies it to SlateDB's own dependency on the crate, which compiles
+  in SlateDB's fail points. The SlateDB backend passes a registry it controls through
+  `DbBuilder::with_fp_registry`, and sets it from the same variable.
+
+**Crash points.** A crash point is a fail point whose `return` action aborts the process
+(`std::process::abort`), with no unwinding and no flush. That is the nearest thing to a power cut a test
+process can do. Invar's points:
+
+| Point | Where | What a crash there tests |
+|---|---|---|
+| `kv.commit.before` | each backend's `Tx::commit`, before the backend's commit | a commit cut off before it reaches the store |
+| `kv.commit.after` | each backend's `Tx::commit`, after the backend acknowledges | a commit acknowledged but maybe not yet durable |
+| `document.insertion.reserve.after_commit` | the allocator, after a reservation commits, before its numbers are handed out | a block reserved but never used: a gap, never a repeat |
+| `document.insertion.next.after` | the allocator, after handing out a number, before the data transaction commits | a number taken but never written |
+| `docdb.write.after_commit` | a docdb write command, after its transaction commits, before the reply | a write applied whose client never heard back |
+
+SlateDB's `write-wal-sst-io-error` fails the writing of a WAL SST. With a count, such as `3*off->return`,
+it fails the 4th WAL flush. Combined with a crash point on the next commit, it gives a WAL write that
+failed mid-stream, followed by a crash.
+
+**The test.** A Rust integration test, built only with `failpoints`, runs against each backend on a local
+directory. For each crash point and a spread of hit counts (a crash on the Nth hit, via `N*off->return`),
+it:
+
+1. starts the daemon as a child process, with `FAILPOINTS` set, on a fresh store;
+2. inserts documents `0, 1, 2, ...` one at a time over the wire, each with `seq: i`, and records which
+   inserts were acknowledged, until the connection drops;
+3. restarts the daemon without fail points on the same store, and checks:
+   * **only the most recent writes were lost:** the surviving `seq`s are exactly `0..k` for some `k`, with
+     no hole;
+   * every insert acknowledged as durable is among them;
+   * insertion numbers increase with `seq` among the survivors;
+   * a new insert takes a number above every survivor's, and the counter's high-water mark is above them
+     all;
+4. repeats with several concurrent clients. Their commit order isn't known, so the check is the one it
+   implies: if write X was acknowledged before write Y was sent, and Y survived, then X survived. No
+   insertion number may repeat.
+
+The same harness serves any later claim about what a crash can lose. The Redis listener's commands can
+use it too.
+
 ## Testing
 
 * **Codec (Rust).**
@@ -178,6 +230,7 @@ The first insert after the process opens the store reserves the first block.
   * Under concurrent inserts no number repeats.
   * A failed data transaction leaves a gap, not a repeat.
   * Reopening after a reservation that never committed starts above every number that was handed out.
+* **Crashes.** The fail point tests above, on both backends.
 * **docdb (Deno).** The aggregate RFC's `$first` cases: ids inserted out of order, an update in between,
   and an index narrowing the read. Each must give the first inserted, as DocumentDB does (F01, F10, F11).
 
@@ -192,9 +245,11 @@ The first insert after the process opens the store reserves the first block.
 # Drawbacks
 
 * **8 bytes per record**, and a record format change, with the downgrade rule above.
-* **A counter key and a reservation commit** once per 4096 inserts, and once per process start. If a
-  backend needs durable reservations (see Durability ordering), each of those commits waits for
-  durability.
+* **A counter key and a reservation commit** once per 4096 inserts, and once per process start.
+* **The assumption that crashes lose only a suffix** is checked by tests, not guaranteed by the backends'
+  documentation. A backend upgrade could break it. The crash tests are to run in CI (a job built with `failpoints`), so that would show up there.
+* **A `failpoints` build** and two test-only dependencies (`fail`, and `fail-parallel` with its feature
+  on).
 * **An order the crate keeps but never promises.** Hosts must not turn it into a promise by accident. The
   aggregate RFC uses it only where no order is promised.
 * **Not a read order.** The number explains "first" among documents in hand, but `find` without a `sort`
@@ -218,6 +273,4 @@ The first insert after the process opens the store reserves the first block.
 
 # Unresolved Questions
 
-> **Open Question:** does each backend lose commits only as a suffix of commit order? To be settled from
-> SlateDB's and Fjall's documentation or source in the implementation PR (see Durability ordering). The
-> fallback of durable reservations is safe either way.
+None at present.
