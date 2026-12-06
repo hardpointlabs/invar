@@ -7,6 +7,10 @@ name = "invar"
 version = "1.1.8"
 edition = "2021"
 
+[features]
+# Compiles in fail points for crash tests (see src/kv/failpoints.rs). Never for release builds.
+failpoints = ["kv/failpoints"]
+
 [dependencies]
 clap = { version = "4", features = ["derive", "env"] }
 docdb = { path = "src/docdb" }
@@ -17,6 +21,11 @@ metrics-exporter-prometheus = "0.18"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "io-util", "time", "sync", "signal"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"]}
+
+[dev-dependencies]
+bson = "3.1"
+document = { path = "src/document" }
+tempfile = "3"
 
 [lints.rust]
 linker_messages = "allow"

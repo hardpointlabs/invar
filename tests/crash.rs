@@ -1,0 +1,415 @@
+//! Crash tests: a crash loses only the most recent writes.
+//!
+//! Each case starts a docdb server in a child process, on a store kept in a
+//! temporary directory, with a crash point armed through `FAILPOINTS` (see
+//! `src/kv/failpoints.rs`). The parent inserts documents over the wire until
+//! the child dies, at the crash point or, if it never gets there, by a kill.
+//! Then it reopens the store and checks what survived:
+//!
+//! * nothing survives that wasn't sent;
+//! * if write X was acknowledged before write Y was sent, and Y survived,
+//!   then X survived: the survivors are a prefix of the writes, in every
+//!   order the client could observe, with no hole;
+//! * at `AckLevel::Durable`, every acknowledged write survived.
+//!
+//! With one client that means the survivors are exactly writes `0..k`.
+//!
+//! The child is this test binary run again, with `INVAR_CRASH_CHILD` set,
+//! running only `crash_child`. Built only with the `failpoints` feature:
+//!
+//! ```sh
+//! cargo test --features failpoints --test crash
+//! ```
+#![cfg(feature = "failpoints")]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use bson::{doc, Bson, Document};
+use docdb::namespace::Namespace;
+use document::{Collection, ScanSpec};
+use kv::fjall::FjallDb;
+use kv::kv::{AckLevel, KeyValueStore, TxIsolation};
+use kv::slate::SlateDb;
+
+/// Set in the child: `<backend> <ack level> <directory>`.
+const CHILD: &str = "INVAR_CRASH_CHILD";
+const DB: &str = "crash";
+const COLLECTION: &str = "c";
+/// Each client's `_id`s start at `client * ID_STRIDE`.
+const ID_STRIDE: i64 = 1_000_000;
+
+#[derive(Clone, Copy, Debug)]
+enum Backend {
+    Fjall,
+    Slate,
+}
+
+impl Backend {
+    fn name(self) -> &'static str {
+        match self {
+            Backend::Fjall => "fjall",
+            Backend::Slate => "slate",
+        }
+    }
+
+    fn parse(s: &str) -> Self {
+        match s {
+            "fjall" => Backend::Fjall,
+            "slate" => Backend::Slate,
+            other => panic!("unknown backend {other}"),
+        }
+    }
+}
+
+async fn open(backend: Backend, dir: &Path) -> Arc<dyn KeyValueStore> {
+    match backend {
+        Backend::Fjall => Arc::new(FjallDb::open(dir.join("fjall")).expect("open fjall")),
+        Backend::Slate => Arc::new(
+            SlateDb::on_local_dir(dir)
+                .await
+                .expect("open slatedb on a local directory"),
+        ),
+    }
+}
+
+/// The child: serves docdb on the store until a crash point kills it. Does
+/// nothing in an ordinary test run.
+#[test]
+fn crash_child() {
+    let Ok(spec) = std::env::var(CHILD) else {
+        return;
+    };
+    let mut parts = spec.splitn(3, ' ');
+    let backend = Backend::parse(parts.next().unwrap());
+    let ack = match parts.next().unwrap() {
+        "durable" => AckLevel::Durable,
+        _ => AckLevel::Buffered,
+    };
+    let dir = std::path::PathBuf::from(parts.next().unwrap());
+
+    let _failpoints = kv::failpoints::fail::FailScenario::setup();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async move {
+        let store = open(backend, &dir).await;
+        store.set_ack_level(ack);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        println!("PORT {}", addr.port());
+        docdb::DocDbListener::new(addr, store)
+            .serve_on(listener)
+            .await
+            .unwrap();
+    });
+}
+
+/// Starts the child and returns it with the port it listens on.
+fn start_child(backend: Backend, ack: &str, dir: &Path, failpoints: &str) -> (Child, u16) {
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args(["crash_child", "--exact", "--nocapture", "--test-threads=1"])
+        .env(CHILD, format!("{} {ack} {}", backend.name(), dir.display()))
+        .env("FAILPOINTS", failpoints)
+        // Durable acknowledgements wait for a WAL flush; keep them short.
+        .env("SLATEDB_FLUSH_INTERVAL", "5ms")
+        .env("RUST_LOG", "error")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let mut lines = BufReader::new(stdout).lines();
+    let port = loop {
+        let line = lines
+            .next()
+            .expect("child exited before listening")
+            .unwrap();
+        // libtest's "test crash_child ... " comes first on the same line.
+        if let Some((_, port)) = line.split_once("PORT ") {
+            break port.trim().parse().unwrap();
+        }
+    };
+    // Keep draining stdout so the child never blocks on a full pipe.
+    std::thread::spawn(move || for _ in lines {});
+    (child, port)
+}
+
+/// A MongoDB wire protocol client that sends `OP_MSG`s, one at a time.
+struct Client {
+    stream: TcpStream,
+    next_id: i32,
+}
+
+impl Client {
+    fn connect(port: u16) -> Self {
+        let stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(30)))
+            .unwrap();
+        Client { stream, next_id: 1 }
+    }
+
+    /// Sends `body` and reads the reply, or fails if the connection drops.
+    fn command(&mut self, body: &Document) -> std::io::Result<Document> {
+        let mut bytes = Vec::new();
+        body.to_writer(&mut bytes).unwrap();
+        let mut msg = Vec::with_capacity(21 + bytes.len());
+        msg.extend_from_slice(&((21 + bytes.len()) as i32).to_le_bytes());
+        msg.extend_from_slice(&self.next_id.to_le_bytes());
+        msg.extend_from_slice(&0i32.to_le_bytes()); // responseTo
+        msg.extend_from_slice(&2013i32.to_le_bytes()); // OP_MSG
+        msg.extend_from_slice(&0u32.to_le_bytes()); // flagBits
+        msg.push(0); // a body section
+        msg.extend_from_slice(&bytes);
+        self.next_id += 1;
+        self.stream.write_all(&msg)?;
+
+        let mut len = [0u8; 4];
+        self.stream.read_exact(&mut len)?;
+        let mut rest = vec![0u8; i32::from_le_bytes(len) as usize - 4];
+        self.stream.read_exact(&mut rest)?;
+        // header (12 left), flagBits (4), section kind (1), then the body
+        Document::from_reader(&rest[17..]).map_err(std::io::Error::other)
+    }
+}
+
+/// One write, as the client saw it.
+#[derive(Debug, Clone, Copy)]
+struct Write_ {
+    sent_at: u64,
+    acked_at: Option<u64>,
+}
+
+/// Runs `clients` writers, each inserting up to `per_client` documents one at
+/// a time, until the connection drops. Returns every write sent, by `_id`.
+/// `acks` counts the acknowledgements, across clients.
+fn write_until_crash(
+    port: u16,
+    clients: i64,
+    per_client: i64,
+    acks: Arc<AtomicU64>,
+) -> BTreeMap<i64, Write_> {
+    let clock = Arc::new(AtomicU64::new(0));
+    // Every client connects before any writes, so none finds the child gone.
+    let connected: Vec<_> = (0..clients).map(|_| Client::connect(port)).collect();
+    let handles: Vec<_> = connected
+        .into_iter()
+        .zip(0..)
+        .map(|(mut client, c)| {
+            let clock = clock.clone();
+            let acks = acks.clone();
+            std::thread::spawn(move || {
+                let mut writes = BTreeMap::new();
+                for seq in 0..per_client {
+                    let id = c * ID_STRIDE + seq;
+                    let sent_at = clock.fetch_add(1, Ordering::SeqCst);
+                    writes.insert(
+                        id,
+                        Write_ {
+                            sent_at,
+                            acked_at: None,
+                        },
+                    );
+                    let reply = client.command(&doc! {
+                        "insert": COLLECTION,
+                        "documents": [{ "_id": id, "seq": seq }],
+                        "$db": DB,
+                    });
+                    match reply {
+                        Ok(r) if matches!(r.get_i32("n"), Ok(1)) => {
+                            let acked_at = clock.fetch_add(1, Ordering::SeqCst);
+                            writes.get_mut(&id).unwrap().acked_at = Some(acked_at);
+                            acks.fetch_add(1, Ordering::SeqCst);
+                        }
+                        // Refused (the store failed): not acknowledged; go on.
+                        Ok(_) => {}
+                        Err(_) => break,
+                    }
+                }
+                writes
+            })
+        })
+        .collect();
+    handles
+        .into_iter()
+        .flat_map(|h| h.join().unwrap())
+        .collect()
+}
+
+/// The `_id`s of every document in the collection.
+async fn survivors(backend: Backend, dir: &Path) -> BTreeSet<i64> {
+    let store = open(backend, dir).await;
+    let tx = store.begin(false, TxIsolation::Snapshot).await.unwrap();
+    let collection = Collection::open(Namespace::new(DB, COLLECTION).unwrap().keyspace());
+    let mut scan = collection
+        .scan(&*tx, ScanSpec { start_after: None })
+        .await
+        .unwrap();
+    let mut ids = BTreeSet::new();
+    while let Some(stored) = scan.next().await.unwrap() {
+        match stored.doc.get("_id") {
+            Some(Bson::Int64(id)) => ids.insert(*id),
+            other => panic!("unexpected _id {other:?}"),
+        };
+    }
+    scan.close().await.unwrap();
+    tx.discard();
+    store.close().await.unwrap();
+    ids
+}
+
+/// How a case crashes the child.
+#[derive(Clone, Debug)]
+enum Crash {
+    /// At the fail points armed by this `FAILPOINTS`.
+    At(String),
+    /// By SIGKILL, from outside, once this many writes have been acknowledged,
+    /// while the clients go on writing.
+    KillAfterAcks(u64),
+}
+
+/// One crash: starts the child, writes until it dies, and checks what
+/// survived.
+fn crash_once(backend: Backend, ack: &str, crash: &Crash, clients: i64, per_client: i64) {
+    let what = format!("{} ack={ack} {crash:?} clients={clients}", backend.name());
+    let dir = tempfile::tempdir().unwrap();
+    let failpoints = match crash {
+        Crash::At(failpoints) => failpoints.as_str(),
+        Crash::KillAfterAcks(_) => "",
+    };
+    let (child, port) = start_child(backend, ack, dir.path(), failpoints);
+    let child = Arc::new(Mutex::new(child));
+    let acks = Arc::new(AtomicU64::new(0));
+    let done = Arc::new(AtomicBool::new(false));
+    let killer = match *crash {
+        Crash::KillAfterAcks(n) => {
+            let (child, acks, done) = (child.clone(), acks.clone(), done.clone());
+            Some(std::thread::spawn(move || {
+                while acks.load(Ordering::SeqCst) < n && !done.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_micros(200));
+                }
+                let _ = child.lock().unwrap().kill();
+            }))
+        }
+        Crash::At(_) => None,
+    };
+    let writes = write_until_crash(port, clients, per_client, acks);
+    done.store(true, Ordering::SeqCst);
+    if let Some(killer) = killer {
+        killer.join().unwrap();
+    }
+    let status = {
+        let mut child = child.lock().unwrap();
+        // A crash point that was never reached: crash it here, once every
+        // write has been sent.
+        let _ = child.kill();
+        child.wait().unwrap()
+    };
+    assert!(!status.success(), "{what}: the child exited cleanly");
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let survived = rt.block_on(survivors(backend, dir.path()));
+
+    // Shown only if the case fails.
+    let acked = writes.values().filter(|w| w.acked_at.is_some()).count();
+    eprintln!(
+        "{what}: sent {}, acknowledged {acked}, survived {}",
+        writes.len(),
+        survived.len()
+    );
+    for id in &survived {
+        assert!(
+            writes.contains_key(id),
+            "{what}: {id} survived but was never sent"
+        );
+    }
+    for (id, y) in &writes {
+        if !survived.contains(id) {
+            continue;
+        }
+        for (x_id, x) in &writes {
+            if x.acked_at.is_some_and(|a| a < y.sent_at) {
+                assert!(
+                    survived.contains(x_id),
+                    "{what}: {id} survived, but {x_id}, acknowledged before {id} was sent, \
+                     was lost: a hole"
+                );
+            }
+        }
+    }
+    if ack == "durable" {
+        for (id, w) in &writes {
+            if w.acked_at.is_some() {
+                assert!(
+                    survived.contains(id),
+                    "{what}: {id} was acknowledged as durable but lost"
+                );
+            }
+        }
+    }
+    if clients == 1 {
+        let n = survived.len() as i64;
+        assert_eq!(
+            survived,
+            (0..n).collect::<BTreeSet<_>>(),
+            "{what}: survivors aren't a prefix"
+        );
+    }
+}
+
+/// Crash points, each on its Nth hit for a few values of N, and kills from
+/// outside.
+fn cases() -> Vec<Crash> {
+    let mut cases = vec![];
+    for point in [
+        "kv.commit.before",
+        "kv.commit.after",
+        "docdb.write.after_commit",
+    ] {
+        for hits in [0, 7, 40] {
+            cases.push(Crash::At(format!("{point}={hits}*off->return")));
+        }
+    }
+    for acks in [1, 25] {
+        cases.push(Crash::KillAfterAcks(acks));
+    }
+    cases
+}
+
+fn run(backend: Backend, extra: &[Crash]) {
+    for ack in ["buffered", "durable"] {
+        for crash in cases().iter().chain(extra) {
+            crash_once(backend, ack, crash, 1, 60);
+            crash_once(backend, ack, crash, 4, 30);
+        }
+    }
+}
+
+#[test]
+fn fjall_loses_only_the_most_recent_writes() {
+    if std::env::var(CHILD).is_ok() {
+        return;
+    }
+    run(Backend::Fjall, &[]);
+}
+
+#[test]
+fn slatedb_loses_only_the_most_recent_writes() {
+    if std::env::var(CHILD).is_ok() {
+        return;
+    }
+    // A WAL write that fails partway through the run, then a crash: on the
+    // 3rd WAL SST, and on the next commit after a few more writes.
+    let wal = [
+        Crash::At("write-wal-sst-io-error=2*off->return".to_string()),
+        Crash::At(
+            "write-wal-sst-io-error=2*off->return;kv.commit.before=20*off->return".to_string(),
+        ),
+    ];
+    run(Backend::Slate, &wal);
+}

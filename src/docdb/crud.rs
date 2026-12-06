@@ -576,7 +576,10 @@ pub async fn insert(ctx: &Context, cmd: Command<'_>) -> Result<Document, Command
             }
         };
         match tx.commit().await {
-            Ok(_) => return Ok(write_reply(n, errors)),
+            Ok(_) => {
+                kv::crash_point!("docdb.write.after_commit");
+                return Ok(write_reply(n, errors));
+            }
             Err(kv::kv::Error::Conflict) if attempt < ctx.conflict_retry_count => {
                 attempt += 1;
                 tracing::debug!(ns = %ns.full_name(), attempt, "write conflict, rerunning");
@@ -646,7 +649,10 @@ pub async fn delete(ctx: &Context, cmd: Command<'_>) -> Result<Document, Command
             }
         };
         match tx.commit().await {
-            Ok(_) => return Ok(write_reply(n, errors)),
+            Ok(_) => {
+                kv::crash_point!("docdb.write.after_commit");
+                return Ok(write_reply(n, errors));
+            }
             Err(kv::kv::Error::Conflict) if attempt < ctx.conflict_retry_count => {
                 attempt += 1;
                 tracing::debug!(ns = %ns.full_name(), attempt, "write conflict, rerunning");
@@ -797,6 +803,7 @@ pub async fn update(ctx: &Context, cmd: Command<'_>) -> Result<Document, Command
         };
         match tx.commit().await {
             Ok(_) => {
+                kv::crash_point!("docdb.write.after_commit");
                 let mut reply = doc! {
                     "n": outcome.matched as i32,
                     "nModified": outcome.modified as i32,
@@ -1148,6 +1155,7 @@ pub async fn find_and_modify(ctx: &Context, cmd: Command<'_>) -> Result<Document
         };
         match tx.commit().await {
             Ok(_) => {
+                kv::crash_point!("docdb.write.after_commit");
                 let value = match value {
                     Some(doc) => Bson::Document(match &projection {
                         Some(p) => p.apply(doc),

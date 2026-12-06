@@ -57,7 +57,7 @@ jobs:
           sed 's/^/  /' "$RUNNER_TEMP/changed"
           # Anything that can alter the built binary, the unit tests, the
           # integration tests, or how they are run.
-          if grep -qE '^(src/|test/|\.cargo/|Cargo\.toml$|Cargo\.lock$|build\.rs$|rust-toolchain(\.toml)?$|run-tests\.sh$|\.github/workflows/ci\.yml$)' "$RUNNER_TEMP/changed"; then
+          if grep -qE '^(src/|test/|tests/|\.cargo/|Cargo\.toml$|Cargo\.lock$|build\.rs$|rust-toolchain(\.toml)?$|run-tests\.sh$|\.github/workflows/ci\.yml$)' "$RUNNER_TEMP/changed"; then
             echo "relevant=true" >> "$GITHUB_OUTPUT"
           else
             echo "relevant=false" >> "$GITHUB_OUTPUT"
@@ -94,3 +94,6 @@ jobs:
         run: |
           cargo clippy
           ./run-tests.sh
+      - if: steps.changes.outputs.relevant == 'true'
+        name: Crash tests (fail points)
+        run: cargo test --features failpoints --test crash

@@ -20,6 +20,7 @@ use slatedb::config::{PutOptions, ScanOptions, Settings, Ttl};
 use slatedb::db_cache::foyer_hybrid::FoyerHybridCache;
 use slatedb::db_cache::{CachedEntry, DbCache};
 use slatedb::object_store::aws;
+use slatedb::object_store::local::LocalFileSystem;
 use slatedb::object_store::memory::InMemory;
 use slatedb::object_store::ObjectStore;
 use slatedb::{
@@ -226,6 +227,17 @@ impl SlateDb {
         Self::build("test-db".to_string(), store, None).await
     }
 
+    /// Open a store kept in a local directory instead of S3 (for tests that
+    /// must reopen a store after the process that wrote it died).
+    pub async fn on_local_dir(dir: &Path) -> Result<SlateDb, Error> {
+        let store: Arc<dyn ObjectStore> =
+            Arc::new(LocalFileSystem::new_with_prefix(dir).map_err(|e| {
+                tracing::error!(error = %e, "couldn't open local object store");
+                Error::Undefined
+            })?);
+        Self::build("db".to_string(), store, None).await
+    }
+
     async fn build(
         path: String,
         store: Arc<dyn ObjectStore>,
@@ -239,6 +251,10 @@ impl SlateDb {
             builder.with_metrics_recorder(Arc::new(MetricsRsRecorder) as Arc<dyn MetricsRecorder>);
         if let Some(c) = &cache {
             builder = builder.with_db_cache(c.clone(), db_cache_id(&path));
+        }
+        #[cfg(feature = "failpoints")]
+        {
+            builder = builder.with_fp_registry(crate::failpoints::slatedb_registry());
         }
 
         let db = builder.build().await.map_err(map_slate_error)?;
@@ -612,6 +628,7 @@ impl Tx for SlateTx {
     }
 
     async fn commit(self: Box<Self>) -> Result<Option<WriteHandle>, Error> {
+        crate::crash_point!("kv.commit.before");
         let seq = self
             .tx
             .commit()
@@ -619,6 +636,7 @@ impl Tx for SlateTx {
             .map_err(map_slate_error)?
             .map(|h| h.seqnum());
         acknowledge(&self.db, &self.acks, seq).await?;
+        crate::crash_point!("kv.commit.after");
         Ok(seq.map(write_handle))
     }
 
