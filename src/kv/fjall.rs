@@ -308,10 +308,12 @@ impl Tx for FjallTx {
     }
 
     async fn commit(self: Box<Self>) -> Result<Option<WriteHandle>, Error> {
+        crate::crash_point!("kv.commit.before");
         let tx = self.tx.into_inner().expect("fjall tx mutex poisoned");
         match tx.commit().map_err(map_fjall_error)? {
             Ok(()) if self.wrote.load(Ordering::Acquire) => {
                 FjallDb::acknowledge(&self.db, &self.acks)?;
+                crate::crash_point!("kv.commit.after");
                 Ok(None)
             }
             Ok(()) => Ok(None),

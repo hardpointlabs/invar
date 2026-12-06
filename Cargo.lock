@@ -704,6 +704,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "fail"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fe5e43d0f78a42ad591453aedb1d7ae631ce7ee445c7643691055a9ed8d3b01c"
+dependencies = [
+ "log",
+ "once_cell",
+ "rand 0.8.7",
+]
+
+[[package]]
 name = "fail-parallel"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1493,12 +1504,15 @@ dependencies = [
 name = "invar"
 version = "1.1.8"
 dependencies = [
+ "bson",
  "clap",
  "docdb",
+ "document",
  "humantime",
  "kv",
  "metrics-exporter-prometheus",
  "redis",
+ "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -1617,6 +1631,8 @@ name = "kv"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "fail",
+ "fail-parallel",
  "fjall",
  "foyer",
  "futures",
