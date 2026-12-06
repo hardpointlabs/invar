@@ -352,7 +352,7 @@ fn in_range(op: CmpOp, value: Option<&Bson>, operand: &Bson) -> bool {
 }
 
 /// Equality of two values, recursing into documents and arrays.
-fn values_equal(a: &Bson, b: &Bson) -> bool {
+pub(crate) fn values_equal(a: &Bson, b: &Bson) -> bool {
     match (a, b) {
         (Bson::Document(x), Bson::Document(y)) => {
             x.len() == y.len()

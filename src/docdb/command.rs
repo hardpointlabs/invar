@@ -16,6 +16,7 @@ use document::{CatalogGates, Collection, InsertionNumbers, StoreInsertionNumbers
 use kv::kv::KeyValueStore;
 
 use crate::admin;
+use crate::aggregate;
 use crate::crud;
 use crate::cursor::CursorRegistry;
 use crate::error::{CommandError, ErrorCode};
@@ -116,6 +117,8 @@ async fn execute(
     match name {
         "hello" | "isMaster" | "ismaster" => Ok(hello(conn, name, cmd.body)),
         "ping" => Ok(doc! { "ok": 1 }),
+        "aggregate" => aggregate::aggregate(ctx, cmd).await,
+        "distinct" => crud::distinct(ctx, cmd).await,
         "find" => crud::find(ctx, cmd).await,
         "getMore" => crud::get_more(ctx, cmd).await,
         "killCursors" => crud::kill_cursors(ctx, cmd).await,

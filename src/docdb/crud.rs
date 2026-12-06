@@ -1,5 +1,7 @@
-//! `find`, `getMore`, `killCursors`, `insert`, `update`, `delete` and
-//! `findAndModify` (`mongo/papertrail/research/05-core-command-specifications.md`).
+//! `find`, `distinct`, `getMore`, `killCursors`, `insert`, `update`,
+//! `delete` and `findAndModify`
+//! (`mongo/papertrail/research/05-core-command-specifications.md`; `distinct`
+//! per the aggregate/distinct RFC).
 //!
 //! # Reads
 //!
@@ -48,7 +50,7 @@
 //! ([`Context::gates`]) for its whole run, reruns included, so no index is
 //! built or dropped under it.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 
 use bson::{doc, Bson, Document};
 use document::{
@@ -59,11 +61,12 @@ use kv::kv::{Tx, TxIsolation};
 use crate::command::{Command, Context, MAX_WRITE_BATCH_SIZE};
 use crate::cursor::{CursorSource, CursorState, Passed, ReadCursor, Resume};
 use crate::error::{index_error, write_error, CommandError, ErrorCode};
-use crate::filter::Filter;
+use crate::expr::group_key;
+use crate::filter::{FieldPath, Filter};
 use crate::namespace::{encode_id, prepare_insert, Namespace};
 use crate::plan::{self, Access, Branch, Hint, IndexPlan, Plan};
 use crate::projection::{project_all, Projection};
-use crate::sort::SortSpec;
+use crate::sort::{compare_values, SortSpec};
 use crate::update::Update;
 use crate::wire::MAX_BSON_OBJECT_SIZE;
 
@@ -174,7 +177,7 @@ pub(crate) async fn plan_find(
 /// indexes. `None` if the read can only be empty: a hint that names no
 /// index, on a collection that doesn't exist, isn't an error (as on
 /// DocumentDB). On a collection that does, it is [`plan::hint_not_found`].
-async fn plan_read(
+pub(crate) async fn plan_read(
     tx: &dyn Tx,
     collection: &Collection,
     filter: &Filter,
@@ -190,7 +193,12 @@ async fn plan_read(
 }
 
 pub async fn find(ctx: &Context, cmd: Command<'_>) -> Result<Document, CommandError> {
-    let find = FindCommand::parse(cmd)?;
+    run_find(ctx, FindCommand::parse(cmd)?).await
+}
+
+/// Runs a parsed `find` (or an `aggregate` that is one): its first batch,
+/// and a cursor if more may follow.
+pub(crate) async fn run_find(ctx: &Context, find: FindCommand) -> Result<Document, CommandError> {
     let ns = find.ns.clone();
     let collection = ctx.collection(&ns);
     let tx = ctx.store.begin(false, TxIsolation::Snapshot).await?;
@@ -286,6 +294,90 @@ pub async fn find(ctx: &Context, cmd: Command<'_>) -> Result<Document, CommandEr
         _ => 0,
     };
     Ok(cursor_reply(id, &ns, "firstBatch", docs))
+}
+
+/// `distinct`: the values at `key` in the documents `query` matches, each
+/// once by `$eq` (the first seen kept), in sort order. An array at `key`
+/// contributes its elements. The reply must fit in one BSON document.
+pub async fn distinct(ctx: &Context, cmd: Command<'_>) -> Result<Document, CommandError> {
+    let body = cmd.body;
+    let ns = Namespace::new(cmd.db, string_field(body, "distinct")?)?;
+    if is_set(body.get("collation")) {
+        return Err(bad_value("distinct option 'collation' is not supported"));
+    }
+    let key = match body.get("key") {
+        None => return Err(bad_value("'key' is required")),
+        Some(Bson::String(k)) if k.is_empty() => return Err(bad_value("'key' must not be empty")),
+        Some(Bson::String(k)) => {
+            FieldPath::parse(k).map_err(|e| bad_value(format!("'key' {k}: {e}")))?
+        }
+        Some(_) => return Err(type_mismatch("'key' must be a string")),
+    };
+    let filter = match body.get("query") {
+        None | Some(Bson::Null) => Filter::all(),
+        Some(Bson::Document(d)) => Filter::parse(d)?,
+        Some(_) => return Err(type_mismatch("'query' must be a document")),
+    };
+    let hint = body.get("hint").map(Hint::parse).transpose()?;
+
+    let collection = ctx.collection(&ns);
+    let tx = ctx.store.begin(false, TxIsolation::Snapshot).await?;
+    let read = async {
+        let mut values = vec![];
+        let Some(plan) = plan_read(&*tx, &collection, &filter, None, hint.as_ref()).await? else {
+            return Ok(values);
+        };
+        let mut seen = HashSet::new();
+        // A lower bound on the reply's `values` array: each element takes
+        // at least its type byte and a two-byte name besides its value.
+        let mut bytes = 0;
+        let mut stats = ReadStats::default();
+        read_matches(
+            &*tx,
+            &collection,
+            &plan.access,
+            &filter,
+            &[],
+            None,
+            &mut stats,
+            |stored, _| {
+                let mut add = |value: &Bson| {
+                    if seen.insert(group_key(value)?) {
+                        bytes += value_len(value) - 4;
+                        if bytes > MAX_BSON_OBJECT_SIZE {
+                            return Err(distinct_too_large());
+                        }
+                        values.push(value.clone());
+                    }
+                    Ok(())
+                };
+                match key.resolve(&stored.doc) {
+                    Some(Bson::Array(items)) => items.iter().try_for_each(add)?,
+                    Some(value) => add(value)?,
+                    None => {}
+                }
+                Ok(true)
+            },
+        )
+        .await?;
+        log_read(&ns, &plan.access, &stats, "distinct");
+        Ok::<_, CommandError>(values)
+    };
+    let read = read.await;
+    tx.discard();
+    let mut values = read?;
+    values.sort_by(compare_values);
+    let reply = doc! { "values": values, "ok": 1 };
+    if encoded_len(&reply) > MAX_BSON_OBJECT_SIZE {
+        return Err(distinct_too_large());
+    }
+    Ok(reply)
+}
+
+fn distinct_too_large() -> CommandError {
+    bad_value(format!(
+        "distinct's values add up to more than the {MAX_BSON_OBJECT_SIZE} bytes a reply can hold"
+    ))
 }
 
 /// A `find`'s first read: a batch, or every match sorted in memory.
@@ -1586,7 +1678,7 @@ impl<'a> Leaf<'a> {
 /// `passed` returned already, calling `each` with each and its position
 /// until it returns false.
 #[allow(clippy::too_many_arguments)]
-async fn read_matches(
+pub(crate) async fn read_matches(
     tx: &dyn Tx,
     collection: &Collection,
     access: &Access,
@@ -1675,7 +1767,7 @@ async fn read_batch(
 /// applied. Documents that tie in the sort stay in id order. Fails if the
 /// matches add up to more than [`MAX_SORT_BYTES`].
 #[allow(clippy::too_many_arguments)]
-async fn read_sorted(
+pub(crate) async fn read_sorted(
     tx: &dyn Tx,
     collection: &Collection,
     access: &Access,
@@ -1796,7 +1888,7 @@ pub(crate) fn describe(access: &Access) -> String {
 
 /// Logs a planned read and what it did (query planning RFC,
 /// "Observability").
-fn log_read(ns: &Namespace, access: &Access, stats: &ReadStats, command: &str) {
+pub(crate) fn log_read(ns: &Namespace, access: &Access, stats: &ReadStats, command: &str) {
     tracing::debug!(
         ns = %ns.full_name(),
         command,
@@ -1811,7 +1903,7 @@ fn log_read(ns: &Namespace, access: &Access, stats: &ReadStats, command: &str) {
 /// Takes up to `max_docs` (unbounded if `None`) documents off the front of
 /// `buffer`, stopping before the batch would pass [`MAX_BATCH_BYTES`] (but
 /// always taking at least one).
-fn take_batch(buffer: &mut VecDeque<Document>, max_docs: Option<u64>) -> Vec<Document> {
+pub(crate) fn take_batch(buffer: &mut VecDeque<Document>, max_docs: Option<u64>) -> Vec<Document> {
     let mut docs = vec![];
     let mut bytes = 0;
     while let Some(doc) = buffer.front() {
@@ -1880,7 +1972,10 @@ fn statements<'a>(cmd: Command<'a>, field: &str) -> Result<Vec<&'a Document>, Co
 }
 
 /// A projection option (`find`'s `projection`, `findAndModify`'s `fields`).
-fn parse_projection(value: Option<&Bson>, field: &str) -> Result<Option<Projection>, CommandError> {
+pub(crate) fn parse_projection(
+    value: Option<&Bson>,
+    field: &str,
+) -> Result<Option<Projection>, CommandError> {
     match value {
         None | Some(Bson::Null) => Ok(None),
         Some(Bson::Document(d)) => Projection::parse(d),
@@ -1916,7 +2011,7 @@ pub(crate) fn bool_field(
 }
 
 /// An integral number field (any numeric type with an integral value).
-fn integer(body: &Document, field: &str) -> Result<Option<i64>, CommandError> {
+pub(crate) fn integer(body: &Document, field: &str) -> Result<Option<i64>, CommandError> {
     match body.get(field) {
         None => Ok(None),
         Some(Bson::Int32(i)) => Ok(Some(*i as i64)),
@@ -1934,7 +2029,7 @@ fn non_negative(body: &Document, field: &str) -> Result<Option<u64>, CommandErro
 }
 
 /// Whether an option is present with an effect: not null, false or empty.
-fn is_set(value: Option<&Bson>) -> bool {
+pub(crate) fn is_set(value: Option<&Bson>) -> bool {
     match value {
         None | Some(Bson::Null) | Some(Bson::Boolean(false)) => false,
         Some(Bson::Document(d)) => !d.is_empty(),
@@ -1949,7 +2044,13 @@ fn min_some(a: Option<u64>, b: Option<u64>) -> Option<u64> {
     }
 }
 
-fn encoded_len(doc: &Document) -> usize {
+/// A value's encoded size as the one field of a document with an empty
+/// name: its own size, plus 7.
+pub(crate) fn value_len(value: &Bson) -> usize {
+    encoded_len(&doc! { "": value.clone() })
+}
+
+pub(crate) fn encoded_len(doc: &Document) -> usize {
     let mut out = Vec::new();
     doc.to_writer(&mut out)
         .map(|()| out.len())
@@ -1958,6 +2059,10 @@ fn encoded_len(doc: &Document) -> usize {
 
 pub(crate) fn bad_value(message: impl Into<String>) -> CommandError {
     CommandError::new(ErrorCode::BadValue, message)
+}
+
+pub(crate) fn type_mismatch(message: impl Into<String>) -> CommandError {
+    CommandError::new(ErrorCode::TypeMismatch, message)
 }
 
 #[cfg(test)]
