@@ -3,10 +3,12 @@
 //! [`CommandError::to_document`].
 //!
 //! Supported so far: the handshake (`hello`, and its legacy names `isMaster`
-//! and `ismaster`), `ping`, and `find`, `getMore`, `killCursors`, `insert`,
-//! `update`, `delete` and `findAndModify` (see [`crate::crud`]), `explain` of a `find` (see
-//! [`crate::explain`]), `listDatabases`, `listCollections`,
-//! `drop` and `dropDatabase` (see [`crate::admin`]), and `createIndexes`, `listIndexes` and `dropIndexes` (see
+//! and `ismaster`), `ping`, and `find`, `distinct`, `getMore`, `killCursors`,
+//! `insert`, `update`, `delete` and `findAndModify` (see [`crate::crud`]),
+//! `aggregate` (see [`crate::aggregate`]), `explain` of a `find` (see
+//! [`crate::explain`]), `listDatabases`, `listCollections`, `create`,
+//! `drop`, `dropDatabase` and `buildInfo` (see [`crate::admin`]), and
+//! `createIndexes`, `listIndexes` and `dropIndexes` (see
 //! [`crate::indexes`]). Anything else is `CommandNotFound`.
 
 use std::sync::Arc;
@@ -117,6 +119,8 @@ async fn execute(
     match name {
         "hello" | "isMaster" | "ismaster" => Ok(hello(conn, name, cmd.body)),
         "ping" => Ok(doc! { "ok": 1 }),
+        // The Node driver's helpers send the lower-case spelling.
+        "buildInfo" | "buildinfo" => Ok(admin::build_info()),
         "aggregate" => aggregate::aggregate(ctx, cmd).await,
         "distinct" => crud::distinct(ctx, cmd).await,
         "find" => crud::find(ctx, cmd).await,
@@ -129,6 +133,7 @@ async fn execute(
         "explain" => explain::explain(ctx, cmd).await,
         "listDatabases" => admin::list_databases(ctx, cmd).await,
         "listCollections" => admin::list_collections(ctx, cmd).await,
+        "create" => admin::create(ctx, cmd).await,
         "drop" => admin::drop_collection(ctx, cmd).await,
         "dropDatabase" => admin::drop_database(ctx, cmd).await,
         "createIndexes" => indexes::create_indexes(ctx, cmd).await,

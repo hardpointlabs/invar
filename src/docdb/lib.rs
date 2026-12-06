@@ -11,7 +11,8 @@
 //!   `update`, `delete` and `findAndModify`.
 //! * [`aggregate`]: `aggregate` pipelines.
 //! * [`expr`]: the expressions pipeline stages take.
-//! * [`admin`]: listing and dropping databases and collections.
+//! * [`admin`]: listing, creating and dropping databases and collections,
+//!   and `buildInfo`.
 //! * [`indexes`]: creating, listing and dropping indexes.
 //! * [`filter`]: query filters.
 //! * [`plan`]: which access path (index or not) a read uses.
