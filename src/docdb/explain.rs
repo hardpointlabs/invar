@@ -27,7 +27,7 @@
 use std::time::Instant;
 
 use bson::{doc, Bson, Document};
-use document::{Collection, Direction, IndexBounds, IndexDefinition, Interval, ScanDirection};
+use document::{Direction, IndexBounds, IndexDefinition, Interval, ScanDirection};
 use kv::kv::TxIsolation;
 
 use crate::command::{Command, Context};
@@ -66,7 +66,7 @@ pub async fn explain(ctx: &Context, cmd: Command<'_>) -> Result<Document, Comman
         sequences: &[],
     })?;
 
-    let collection = Collection::open(find.ns.keyspace());
+    let collection = ctx.collection(&find.ns);
     let tx = ctx.store.begin(false, TxIsolation::Snapshot).await?;
     let explained = async {
         // A hint that names no index, on a collection that doesn't exist,

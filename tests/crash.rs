@@ -10,9 +10,15 @@
 //! * if write X was acknowledged before write Y was sent, and Y survived,
 //!   then X survived: the survivors are a prefix of the writes, in every
 //!   order the client could observe, with no hole;
-//! * at `AckLevel::Durable`, every acknowledged write survived.
+//! * at `AckLevel::Durable`, every acknowledged write survived;
+//! * insertion numbers: none is 0 or repeats, each client's increase with
+//!   the order it inserted in, the counter's high-water mark is above them
+//!   all, and a new insert takes a number above them all.
 //!
 //! With one client that means the survivors are exactly writes `0..k`.
+//!
+//! Every case sets `document.insertion.block_size` small, so that the
+//! insertion number counter reserves a block every few inserts.
 //!
 //! The child is this test binary run again, with `INVAR_CRASH_CHILD` set,
 //! running only `crash_child`. Built only with the `failpoints` feature:
@@ -33,7 +39,7 @@ use std::time::Duration;
 
 use bson::{doc, Bson, Document};
 use docdb::namespace::Namespace;
-use document::{Collection, ScanSpec};
+use document::{Collection, NoInsertionNumbers, ScanSpec, StoreInsertionNumbers};
 use kv::fjall::FjallDb;
 use kv::kv::{AckLevel, KeyValueStore, TxIsolation};
 use kv::slate::SlateDb;
@@ -42,6 +48,8 @@ use kv::slate::SlateDb;
 const CHILD: &str = "INVAR_CRASH_CHILD";
 const DB: &str = "crash";
 const COLLECTION: &str = "c";
+/// Reserve insertion numbers 5 at a time, rather than 4096.
+const BLOCK_SIZE: &str = "document.insertion.block_size=return(5)";
 /// Each client's `_id`s start at `client * ID_STRIDE`.
 const ID_STRIDE: i64 = 1_000_000;
 
@@ -241,26 +249,60 @@ fn write_until_crash(
         .collect()
 }
 
-/// The `_id`s of every document in the collection.
-async fn survivors(backend: Backend, dir: &Path) -> BTreeSet<i64> {
+/// What a reopened store holds.
+struct Recovered {
+    /// The insertion number of every document in the collection, by `_id`.
+    survivors: BTreeMap<i64, u64>,
+    /// The insertion number counter's high-water mark, if it has one.
+    mark: Option<u64>,
+    /// The insertion number a new insert takes, after reopening.
+    next_insert: u64,
+}
+
+async fn recover(backend: Backend, dir: &Path) -> Recovered {
     let store = open(backend, dir).await;
+    let keyspace = Namespace::new(DB, COLLECTION).unwrap().keyspace();
     let tx = store.begin(false, TxIsolation::Snapshot).await.unwrap();
-    let collection = Collection::open(Namespace::new(DB, COLLECTION).unwrap().keyspace());
+    let collection = Collection::open(keyspace.clone(), Arc::new(NoInsertionNumbers));
     let mut scan = collection
         .scan(&*tx, ScanSpec { start_after: None })
         .await
         .unwrap();
-    let mut ids = BTreeSet::new();
+    let mut survivors = BTreeMap::new();
     while let Some(stored) = scan.next().await.unwrap() {
         match stored.doc.get("_id") {
-            Some(Bson::Int64(id)) => ids.insert(*id),
+            Some(Bson::Int64(id)) => survivors.insert(*id, stored.insertion),
             other => panic!("unexpected _id {other:?}"),
         };
     }
     scan.close().await.unwrap();
+    let mark = match tx.get(docdb::namespace::INSERTION_COUNTER_KEY).await {
+        Ok(item) => Some(document::insertion::decode_mark(item.value()).unwrap()),
+        Err(kv::kv::Error::KeyNotFound) => None,
+        Err(e) => panic!("{e}"),
+    };
     tx.discard();
+
+    // As docdb numbers inserts.
+    let numbers = StoreInsertionNumbers::new(
+        store.clone(),
+        docdb::namespace::INSERTION_COUNTER_KEY.to_vec(),
+    );
+    let collection = Collection::open(keyspace, Arc::new(numbers));
+    let tx = store.begin(true, TxIsolation::Snapshot).await.unwrap();
+    let id = document::DocumentId::from(&b"after the crash"[..]);
+    let next_insert = collection
+        .insert(&*tx, &id, doc! {})
+        .await
+        .unwrap()
+        .insertion;
+    tx.commit().await.unwrap();
     store.close().await.unwrap();
-    ids
+    Recovered {
+        survivors,
+        mark,
+        next_insert,
+    }
 }
 
 /// How a case crashes the child.
@@ -279,10 +321,10 @@ fn crash_once(backend: Backend, ack: &str, crash: &Crash, clients: i64, per_clie
     let what = format!("{} ack={ack} {crash:?} clients={clients}", backend.name());
     let dir = tempfile::tempdir().unwrap();
     let failpoints = match crash {
-        Crash::At(failpoints) => failpoints.as_str(),
-        Crash::KillAfterAcks(_) => "",
+        Crash::At(failpoints) => format!("{BLOCK_SIZE};{failpoints}"),
+        Crash::KillAfterAcks(_) => BLOCK_SIZE.to_string(),
     };
-    let (child, port) = start_child(backend, ack, dir.path(), failpoints);
+    let (child, port) = start_child(backend, ack, dir.path(), &failpoints);
     let child = Arc::new(Mutex::new(child));
     let acks = Arc::new(AtomicU64::new(0));
     let done = Arc::new(AtomicBool::new(false));
@@ -313,14 +355,17 @@ fn crash_once(backend: Backend, ack: &str, crash: &Crash, clients: i64, per_clie
     assert!(!status.success(), "{what}: the child exited cleanly");
 
     let rt = tokio::runtime::Runtime::new().unwrap();
-    let survived = rt.block_on(survivors(backend, dir.path()));
+    let recovered = rt.block_on(recover(backend, dir.path()));
+    let survived: BTreeSet<i64> = recovered.survivors.keys().copied().collect();
 
     // Shown only if the case fails.
     let acked = writes.values().filter(|w| w.acked_at.is_some()).count();
     eprintln!(
-        "{what}: sent {}, acknowledged {acked}, survived {}",
+        "{what}: sent {}, acknowledged {acked}, survived {}, high-water mark {:?}, next insert {}",
         writes.len(),
-        survived.len()
+        survived.len(),
+        recovered.mark,
+        recovered.next_insert
     );
     for id in &survived {
         assert!(
@@ -360,6 +405,37 @@ fn crash_once(backend: Backend, ack: &str, crash: &Crash, clients: i64, per_clie
             "{what}: survivors aren't a prefix"
         );
     }
+
+    // Insertion numbers.
+    let numbers = &recovered.survivors;
+    let mut seen = BTreeSet::new();
+    for (id, &n) in numbers {
+        assert!(n > 0, "{what}: {id} has insertion number 0");
+        assert!(seen.insert(n), "{what}: insertion number {n} repeats");
+    }
+    // Each client inserts one document at a time, so asks for its numbers
+    // in `_id` order.
+    for client in 0..clients {
+        let ids = client * ID_STRIDE..(client + 1) * ID_STRIDE;
+        let in_id_order: Vec<u64> = numbers.range(ids).map(|(_, &n)| n).collect();
+        assert!(
+            in_id_order.windows(2).all(|w| w[0] < w[1]),
+            "{what}: client {client}'s insertion numbers don't increase: {in_id_order:?}"
+        );
+    }
+    if let Some(&max) = seen.last() {
+        let mark = recovered.mark.unwrap_or(0);
+        assert!(
+            mark > max,
+            "{what}: the counter's high-water mark {mark} isn't above {max}"
+        );
+    }
+    let highest = seen.last().copied().unwrap_or(0);
+    assert!(
+        recovered.next_insert > highest,
+        "{what}: a new insert took {}, not above {highest}",
+        recovered.next_insert
+    );
 }
 
 /// Crash points, each on its Nth hit for a few values of N, and kills from
@@ -370,10 +446,17 @@ fn cases() -> Vec<Crash> {
         "kv.commit.before",
         "kv.commit.after",
         "docdb.write.after_commit",
+        "document.insertion.next.after",
     ] {
         for hits in [0, 7, 40] {
             cases.push(Crash::At(format!("{point}={hits}*off->return")));
         }
+    }
+    // A reservation every 5 inserts: the first, the 4th and the 9th.
+    for hits in [0, 3, 8] {
+        cases.push(Crash::At(format!(
+            "document.insertion.reserve.after_commit={hits}*off->return"
+        )));
     }
     for acks in [1, 25] {
         cases.push(Crash::KillAfterAcks(acks));

@@ -127,6 +127,10 @@ It lives in one key under a key class of docdb's own: outside `'D'` (namespaces)
 prefixes. `list_databases`, which walks `'D'`, never sees it. The key holds the high-water mark: every
 number handed out so far is below it.
 
+As built, the key is `'S' ++ "insertion"` (`S` for store-wide state). The block logic below is the
+`document` crate's `StoreInsertionNumbers`, which works on any key the host gives it: docdb owns the key
+and the one counter per store, and the crate's own tests cover the allocator on both backends.
+
 **Blocks.** The allocator keeps `next` and `limit` in memory, behind a mutex:
 
 1. If `next < limit`, return `next` and increment it.
@@ -191,6 +195,10 @@ process can do. Invar's points:
 | `document.insertion.reserve.after_commit` | the allocator, after a reservation commits, before its numbers are handed out | a block reserved but never used: a gap, never a repeat |
 | `document.insertion.next.after` | the allocator, after handing out a number, before the data transaction commits | a number taken but never written |
 | `docdb.write.after_commit` | a docdb write command, after its transaction commits, before the reply | a write applied whose client never heard back |
+
+One more point is a setting rather than a crash: `document.insertion.block_size=return(<n>)` makes a
+reservation take `n` numbers instead of 4096, so a crash test of a few dozen inserts crosses many blocks.
+Without the feature it is never set.
 
 SlateDB's `write-wal-sst-io-error` fails the writing of a WAL SST. With a count, such as `3*off->return`,
 it fails the 4th WAL flush. Combined with a crash point on the next commit, it gives a WAL write that
