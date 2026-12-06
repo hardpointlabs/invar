@@ -12,10 +12,15 @@ clap = { version = "4", features = ["derive", "env"] }
 kv = { path = "src/kv" }
 redis = { path = "src/redis" }
 humantime = "2"
+percent-encoding = { version = "2.3", optional = true }
 metrics-exporter-prometheus = "0.18"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "io-util", "time", "sync", "signal"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"]}
+
+[features]
+# Fault injection for testing (kv::failpoints, the admin /failpoints API). Never enable in a release build.
+failpoints = ["kv/failpoints", "redis/failpoints", "dep:percent-encoding"]
 
 [lints.rust]
 linker_messages = "allow"

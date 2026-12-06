@@ -45,6 +45,24 @@ cargo test --workspace       # Rust unit tests
 
 Run `cargo clippy` and make sure it's clean for any code you touch.
 
+**Failpoints:** builds with the `failpoints` feature can inject faults at the
+key-value store boundary, inside SlateDB's commit and durability paths, at the top
+of command dispatch, around the commit, and in Lua `redis.call`. The full list of
+names and how `return(...)` is interpreted (`return(abort)` aborts the process on
+the spot; `return(conflict)`, `return(timeout)` and friends inject that store error)
+live in `src/kv/failpoints.rs`. Never ship a build with this feature.
+```
+cargo build --release --features failpoints
+FAILPOINTS='kv.tx.commit.after=1*return(abort)' ./target/release/invar --backend fjall
+# or at runtime, with --admin-addr 127.0.0.1:6391:
+curl -X PUT '127.0.0.1:6391/failpoints/redis.commit.before?10%25return'
+curl 127.0.0.1:6391/failpoints
+curl -X DELETE 127.0.0.1:6391/failpoints/redis.commit.before
+```
+```
+cargo test --workspace --features failpoints --test failpoints   # fault-injection tests
+```
+
 For a deeper look at project structure and the on-disk key layout, see the
 [Building Invar](https://docs.hardpoint.dev) architecture page. [AGENTS.md](AGENTS.md)
 remains the source of truth if anything here drifts out of date.

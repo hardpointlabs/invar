@@ -383,6 +383,14 @@ async fn handle_connection<S: ClientStream>(
                         }
                     };
 
+                    // Failpoint at the top of command dispatch: a `return`
+                    // replies with an error instead of running the command.
+                    if let Some(arg) = kv::failpoints::hit("redis.command") {
+                        let msg = kv::failpoints::describe("redis.command", arg.as_deref());
+                        framed.send(RespValue::Error(format!("ERR {msg}").into())).await?;
+                        continue;
+                    }
+
                     // Handle subscribe-family commands that initiate subscribe mode.
                     // If we are inside a MULTI block, all subscribe-family commands
                     // must be rejected immediately (dirtying the transaction), so

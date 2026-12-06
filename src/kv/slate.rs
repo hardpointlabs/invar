@@ -183,7 +183,12 @@ impl DurableFlusher {
                     return;
                 }
                 if acks.last_seq.load(Ordering::Acquire) > durable {
-                    if let Err(e) = db.flush().await {
+                    // Failpoint: a `return` fails this flush without running it.
+                    let flushed = match crate::failpoints::check("slate.durable_flush") {
+                        Ok(()) => db.flush().await.map_err(|e| e.to_string()),
+                        Err(e) => Err(e.to_string()),
+                    };
+                    if let Err(e) = flushed {
                         tracing::warn!(error = %e, "durable acknowledgement flush failed");
                     }
                 }
@@ -385,6 +390,14 @@ impl SlateFollower {
 /// store closes before then: [`Error::Fenced`] if another writer fenced it,
 /// [`Error::DbClosed`] otherwise. Shared by `WAIT` and durable commits.
 async fn wait_durable(db: &Db, sn: u64, limit: Option<Duration>) -> Result<bool, Error> {
+    // Failpoint: `return(timeout)` reports the write as not durable in time,
+    // any other `return` fails the wait with the error it names.
+    if let Some(arg) = crate::failpoints::hit("slate.wait_durable") {
+        return match arg.as_deref() {
+            Some("timeout") => Ok(false),
+            other => Err(crate::failpoints::error_for(other)),
+        };
+    }
     let mut rx = db.subscribe();
     let wait = async {
         let status = rx
@@ -632,6 +645,9 @@ impl Tx for SlateTx {
             .await
             .map_err(map_slate_error)?
             .map(|h| h.seqnum());
+        // Failpoint: the write is applied in memory but not yet acknowledged
+        // (nor, at the default ack level, durable).
+        crate::failpoints::check("slate.commit.applied")?;
         acknowledge(&self.db, &self.acks, seq).await?;
         Ok(seq.map(write_handle))
     }

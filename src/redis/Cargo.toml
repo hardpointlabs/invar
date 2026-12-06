@@ -32,6 +32,14 @@ http-body-util = "0.1.5"
 base64 = "0.23.1"
 percent-encoding = "2.3.2"
 
+[features]
+# Fault injection for testing: see kv::failpoints. Never enable in a release build.
+failpoints = ["kv/failpoints"]
+
+[[test]]
+name = "failpoints"
+required-features = ["failpoints"]
+
 [dev-dependencies]
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "time"] }

@@ -123,6 +123,10 @@ fn admin_route(
     promote: &mpsc::Sender<()>,
 ) -> (&'static str, String) {
     let (method, path) = method_and_path(request_line);
+    #[cfg(feature = "failpoints")]
+    if path == "/failpoints" || path.starts_with("/failpoints/") {
+        return failpoint_route(method, request_line);
+    }
     if path != "/promote" {
         return ("404 Not Found", String::new());
     }
@@ -140,6 +144,49 @@ fn admin_route(
             state.set(Role::Follower);
             ("503 Service Unavailable", "promotion unavailable\n".into())
         }
+    }
+}
+
+/// The admin listener's failpoint routes, in builds with the `failpoints`
+/// feature (see `kv::failpoints`):
+///
+/// * `GET /failpoints` lists the configured failpoints, one `name=actions` per line.
+/// * `PUT /failpoints/<name>?<actions>` configures one. `actions` is `fail`
+///   syntax, percent-encoded, for example `return(abort)` or `50%25return(conflict)`.
+/// * `DELETE /failpoints/<name>` turns one off.
+#[cfg(feature = "failpoints")]
+fn failpoint_route(method: &str, request_line: &str) -> (&'static str, String) {
+    let target = request_line.split_whitespace().nth(1).unwrap_or("");
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    let decode =
+        |s: &str| percent_encoding::percent_decode_str(s).decode_utf8_lossy().into_owned();
+    let name = decode(path.trim_start_matches("/failpoints").trim_start_matches('/'));
+    let actions = decode(query);
+    match (method, name.is_empty()) {
+        ("GET", true) => {
+            let body = kv::failpoints::list()
+                .into_iter()
+                .map(|(name, actions)| format!("{name}={actions}\n"))
+                .collect();
+            ("200 OK", body)
+        }
+        ("PUT", false) if actions.is_empty() => {
+            ("400 Bad Request", "missing actions: PUT /failpoints/<name>?<actions>\n".into())
+        }
+        ("PUT", false) => match kv::failpoints::configure(&name, &actions) {
+            Ok(()) => {
+                tracing::warn!(%name, %actions, "failpoint configured");
+                ("200 OK", "ok\n".into())
+            }
+            Err(e) => ("400 Bad Request", format!("{e}\n")),
+        },
+        ("DELETE", false) => {
+            kv::failpoints::remove(&name);
+            tracing::warn!(%name, "failpoint removed");
+            ("200 OK", "ok\n".into())
+        }
+        ("GET" | "PUT" | "DELETE", _) => ("404 Not Found", String::new()),
+        _ => ("405 Method Not Allowed", String::new()),
     }
 }
 
@@ -398,6 +445,16 @@ async fn main() {
         std::process::exit(2);
     }
 
+    #[cfg(feature = "failpoints")]
+    let _failpoints = {
+        let scenario = kv::failpoints::setup_from_env();
+        tracing::warn!(
+            configured = ?kv::failpoints::list(),
+            "built with failpoints: fault injection is enabled"
+        );
+        scenario
+    };
+
     // Installed before anything slow happens, so an early SIGTERM is handled
     // gracefully rather than killing the process.
     let mut shutdown = Box::pin(shutdown_signal());
@@ -478,12 +535,12 @@ async fn main() {
             };
             let watched = db.clone();
             (
-                Arc::new(db),
+                into_redis_store(db),
                 Box::pin(async move { watched.fenced().await }),
             )
         }
         Backend::Memory => (
-            Arc::new(
+            into_redis_store(
                 SlateDb::in_memory()
                     .await
                     .inspect_err(|e| tracing::error!(error = %e, "operation failed"))
@@ -497,7 +554,7 @@ async fn main() {
                 .clone()
                 .expect("path is required for the Fjall backend");
             (
-                Arc::new(
+                into_redis_store(
                     FjallDb::open(path)
                         .inspect_err(|e| tracing::error!(error = %e, "operation failed"))
                         .expect("failed to open Fjall store"),
@@ -587,11 +644,54 @@ async fn main() {
     println!("done")
 }
 
+/// Hands the opened backend to the Redis layer, behind the failpoint layer
+/// in builds with the `failpoints` feature.
+fn into_redis_store<S: kv::kv::KeyValueStore>(store: S) -> Arc<dyn RedisStore> {
+    #[cfg(feature = "failpoints")]
+    let store = kv::failpoints::FailpointStore::new(store);
+    Arc::new(store)
+}
+
 async fn stop_servers(admin: Option<MetricsServer>, metrics: Option<MetricsServer>) {
     if let Some(server) = admin {
         server.stop().await;
     }
     if let Some(server) = metrics {
         server.stop().await;
+    }
+}
+
+#[cfg(all(test, feature = "failpoints"))]
+mod failpoint_route_tests {
+    use super::failpoint_route;
+
+    #[test]
+    fn configures_lists_and_removes_failpoints() {
+        let _scenario = kv::failpoints::setup_from_env();
+
+        let put = "PUT /failpoints/kv.tx.commit.after?50%25return(abort) HTTP/1.1";
+        assert_eq!(failpoint_route("PUT", put), ("200 OK", "ok\n".into()));
+        let (status, body) = failpoint_route("GET", "GET /failpoints HTTP/1.1");
+        assert_eq!(status, "200 OK");
+        assert_eq!(body, "kv.tx.commit.after=50%return(abort)\n");
+
+        let delete = "DELETE /failpoints/kv.tx.commit.after HTTP/1.1";
+        assert_eq!(failpoint_route("DELETE", delete), ("200 OK", "ok\n".into()));
+        assert_eq!(
+            failpoint_route("GET", "GET /failpoints HTTP/1.1"),
+            ("200 OK", String::new())
+        );
+    }
+
+    #[test]
+    fn rejects_missing_or_malformed_actions() {
+        let _scenario = kv::failpoints::setup_from_env();
+
+        let (status, _) = failpoint_route("PUT", "PUT /failpoints/kv.begin HTTP/1.1");
+        assert_eq!(status, "400 Bad Request");
+        let (status, _) = failpoint_route("PUT", "PUT /failpoints/kv.begin?nonsense HTTP/1.1");
+        assert_eq!(status, "400 Bad Request");
+        let (status, _) = failpoint_route("POST", "POST /failpoints HTTP/1.1");
+        assert_eq!(status, "405 Method Not Allowed");
     }
 }

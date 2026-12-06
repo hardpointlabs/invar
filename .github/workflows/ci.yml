@@ -94,3 +94,9 @@ jobs:
         run: |
           cargo clippy
           ./run-tests.sh
+      - if: steps.changes.outputs.relevant == 'true'
+        name: Failpoints build and tests
+        run: |
+          cargo clippy --workspace --all-targets --features failpoints
+          cargo test --workspace --features failpoints --test failpoints
+          cargo test -p invar --features failpoints --bin invar

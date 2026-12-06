@@ -654,6 +654,19 @@ impl Session {
                 outcomes.push(outcome);
             }
 
+            // Failpoint: every op has run, nothing is committed. A `return`
+            // discards the transaction and replies with an error.
+            if let Some(arg) = kv::failpoints::hit("redis.commit.before") {
+                release_claims(&self.queue, &outcomes);
+                self.queue.clear();
+                if batch {
+                    self.watched_keys.clear();
+                }
+                tx.discard();
+                let msg = kv::failpoints::describe("redis.commit.before", arg.as_deref());
+                return vec![RespValue::Error(format!("ERR {msg}").into())];
+            }
+
             // Re-check the watched keys and mark every key touched by a
             // mutating op as being written, so that no EXEC can validate
             // against a write that is visible but not yet versioned.
@@ -743,6 +756,14 @@ impl Session {
             // Redis clears the WATCH set after every EXEC (or DISCARD), whether
             // the transaction committed or not.
             self.watched_keys.clear();
+        }
+        // Failpoint: the transaction has committed and its side effects (such
+        // as waking blocked readers) have run, but nothing is sent yet. A
+        // `return` replaces the replies with an error: the outcome the client
+        // sees is not the one that happened.
+        if let Some(arg) = kv::failpoints::hit("redis.commit.after") {
+            let msg = kv::failpoints::describe("redis.commit.after", arg.as_deref());
+            return vec![RespValue::Error(format!("ERR {msg}").into())];
         }
         replies
     }

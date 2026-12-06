@@ -8,6 +8,7 @@ path = "lib.rs"
 
 [dependencies]
 async-trait = "0.1"
+fail = { version = "0.5", optional = true }
 fjall = "3.1"
 foyer = "0.22"
 futures = "0.3"
@@ -19,6 +20,14 @@ thiserror = "2.0.20"
 tokio = { version = "1", features = ["rt", "time"] }
 tracing = "0.1.44"
 rustix = { version = "1", features = ["fs"] }
+
+[features]
+# Fault injection for testing: see failpoints.rs. Never enable in a release build.
+failpoints = ["dep:fail", "fail/failpoints"]
+
+[[test]]
+name = "failpoints"
+required-features = ["failpoints"]
 
 [dev-dependencies]
 tempfile = "3"

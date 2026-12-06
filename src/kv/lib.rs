@@ -1,3 +1,4 @@
+pub mod failpoints;
 pub mod fjall;
 pub mod kv;
 pub mod metrics;

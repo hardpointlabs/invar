@@ -197,6 +197,15 @@ fn execute_redis_call<'gc>(
     }
     stack.clear();
 
+    // Failpoint: before this `redis.call`/`redis.pcall` runs its command. A
+    // `return` raises the error a failed command would.
+    if let Some(arg) = kv::failpoints::hit("redis.script.call") {
+        let msg = kv::failpoints::describe("redis.script.call", arg.as_deref());
+        return Err(PicError::from(Value::String(
+            ctx.intern(format!("ERR {msg}").as_bytes()),
+        )));
+    }
+
     // Create a temporary session for key derivation
     let session = Session::new(script_ctx.store.clone(), script_ctx.registry.clone());
     // Note: We don't set current_db on the session because dispatch_command
