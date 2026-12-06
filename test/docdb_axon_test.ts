@@ -10,7 +10,7 @@
 // compare their results with a scan of the records.
 //
 // Each test uses a database of its own, so tests don't see each other's data.
-import { Db, Long, MongoClient, MongoServerError } from "mongodb";
+import { Db, Long, MongoClient, MongoServerError, ObjectId } from "mongodb";
 import { assert, assertEquals, assertRejects } from "@std/assert";
 
 const URI = "mongodb://localhost:27017/?directConnection=true&serverSelectionTimeoutMS=5000";
@@ -116,8 +116,8 @@ function ixscan(plan: Doc): Doc {
   return s;
 }
 
-/** How many documents a collection holds. Not `countDocuments`: the driver
- * sends that as an `aggregate`, which docdb doesn't implement. */
+/** How many documents a collection holds, read with `find`: `countDocuments`
+ * (an `aggregate`) is tested with the dead-letter queue, as Axon sends it. */
 async function count(db: Db, collection: string): Promise<number> {
   return (await db.collection<Doc>(collection).find({}).toArray()).length;
 }
@@ -461,4 +461,251 @@ test("sagas are found by an association, an element of their associations array"
   const deleted = await sagas.findOneAndDelete({ sagaIdentifier: "saga-4" });
   assertEquals(deleted?.sagaIdentifier, "saga-4");
   assertEquals(await count(db, "sagas"), 5);
+});
+
+// MongoSequencedDeadLetterQueue (aggregate/distinct RFC, "Testing"): the
+// commands its harness run sent, in the shapes captured. Letters are stored
+// with `processingStarted: null` until claimed; a claim `$set`s it to
+// `{seconds, nanoseconds}`, and lapses `CLAIM_SECONDS` later.
+
+const NOW = 1_800_000_000;
+const CLAIM_SECONDS = 10;
+const GROUP = "flaky";
+
+const letterId = (n: number) => new ObjectId(n.toString(16).padStart(24, "0"));
+
+/** A letter, as Axon enqueues it. */
+function letter(sequence: string, index: number, id: number, lastTouched: number, processingStarted?: Doc): Doc {
+  return {
+    _id: letterId(id),
+    processingGroup: GROUP,
+    sequenceIdentifier: sequence,
+    index,
+    message: { aggregateIdentifier: sequence, serializedPayload: `{"index":${index}}` },
+    enqueuedAt: { seconds: NOW - 1000, nanoseconds: 0 },
+    lastTouched: { seconds: lastTouched, nanoseconds: 0 },
+    ...(processingStarted !== undefined && { processingStarted }),
+    causeType: "java.lang.IllegalStateException",
+    causeMessage: "flaky",
+    diagnostics: "{}",
+  };
+}
+
+/** The queue: Axon's three indexes, and letters enqueued one at a time, each
+ * sequence in `index` order (the order Axon enqueues them), the sequences
+ * interleaved. Within a sequence, `_id`s run against `index` order, so the
+ * head (index 0) never has the lowest `_id`, and the letters behind it would
+ * change the answer if taken for it. */
+async function deadLetterQueue(db: Db) {
+  for (
+    const [key, name, unique] of [
+      [{ processingGroup: 1 }, "processingGroupIdentifierIndex", false],
+      [{ processingGroup: 1, sequenceIdentifier: 1 }, "processingGroupAndSequenceIdentifierIndex", false],
+      [{ processingGroup: 1, sequenceIdentifier: 1, index: 1 }, "uniqueDeadLetterEntryIndex", true],
+    ]
+  ) {
+    await db.command({ createIndexes: "deadletters", indexes: [{ key, name, ...(unique && { unique }) }] });
+  }
+  const lock = (seconds: number, nanoseconds = 0) => ({ seconds, nanoseconds });
+  // [sequence, index, _id, lastTouched, processingStarted (undefined: the field is absent)]
+  const letters: [string, number, number, number, Doc][] = [
+    // s1: unclaimed.
+    ["s1", 0, 40, NOW - 50, null],
+    ["s1", 1, 30, NOW - 55, null],
+    ["s1", 2, 20, NOW - 56, null],
+    ["s1", 3, 10, NOW - 200, null],
+    // s2: claimed 5 seconds ago, still locked. The letter behind it isn't.
+    ["s2", 0, 41, NOW - 20, lock(NOW - 5)],
+    ["s2", 1, 11, NOW - 21, null],
+    // s3: its claim has lapsed.
+    ["s3", 0, 42, NOW - 70, lock(NOW - 60)],
+    ["s3", 1, 12, NOW - 75, null],
+    ["s3", 2, 2, NOW - 80, null],
+    // s4: a letter without the field at all.
+    ["s4", 0, 43, NOW - 30, undefined],
+    ["s4", 1, 13, NOW - 300, lock(NOW - 1)],
+    // s5 and s6: claimed in the second the claim lapses, before and after
+    // the nanosecond it lapses at.
+    ["s5", 0, 44, NOW - 40, lock(NOW - CLAIM_SECONDS, 100)],
+    ["s5", 1, 14, NOW - 41, null],
+    ["s6", 0, 45, NOW - 45, lock(NOW - CLAIM_SECONDS, 900)],
+    ["s6", 1, 15, NOW - 400, null],
+  ];
+  const queue = db.collection<Doc>("deadletters");
+  const byIndex = [...letters].sort((a, b) => a[1] - b[1]);
+  for (const [sequence, index, id, lastTouched, started] of byIndex) {
+    await queue.insertOne(letter(sequence, index, id, lastTouched, started));
+  }
+  // Another processing group's letter, which would sort first.
+  await queue.insertOne({ ...letter("s1", 0, 99, NOW - 1000, null), processingGroup: "other" });
+}
+
+const sequenceFilter = (sequence: string, ...more: Doc[]) => ({
+  $and: [{ processingGroup: GROUP }, { sequenceIdentifier: sequence }, ...more],
+});
+
+/** The claim, as `claimableSequences`' filter: no claim, or one that lapsed
+ * before `seconds`.`nanoseconds`. */
+const unclaimed = (seconds: number, nanoseconds: number) => ({
+  $or: [
+    { "processingStarted.seconds": { $exists: false } },
+    { "processingStarted.seconds": { $lt: seconds } },
+    { $and: [{ "processingStarted.seconds": seconds }, { "processingStarted.nanoseconds": { $lt: nanoseconds } }] },
+  ],
+});
+
+/** The first letter of each sequence that isn't claimed, oldest touched
+ * first: `firstNotLockedFilter`'s pipeline. */
+const firstNotLocked = (seconds: number, nanoseconds: number) => [
+  { $match: { processingGroup: GROUP } },
+  {
+    $group: {
+      _id: "$sequenceIdentifier",
+      index: { $first: { lastTouched: "$lastTouched", processingStarted: "$processingStarted", _id: "$_id" } },
+    },
+  },
+  { $replaceRoot: { newRoot: "$index" } },
+  { $match: unclaimed(seconds, nanoseconds) },
+  { $sort: { "lastTouched.seconds": 1, "lastTouched.nanoseconds": 1 } },
+  { $project: { _id: 1 } },
+];
+
+/** The heads `firstNotLocked` returns, by `_id` number, checked against the
+ * same pipeline over a scan of the records and through each index Axon's
+ * `$match` could use. */
+async function heads(db: Db, seconds: number, nanoseconds: number): Promise<number[]> {
+  const run = async (hint?: Doc) => {
+    const reply = await db.command({
+      aggregate: "deadletters",
+      pipeline: firstNotLocked(seconds, nanoseconds),
+      cursor: {},
+      ...(hint && { hint }),
+    });
+    return reply.cursor.firstBatch.map((d: Doc) => parseInt(d._id.toHexString(), 16));
+  };
+  const planned = await run();
+  for (const hint of [{ $natural: 1 }, "processingGroupIdentifierIndex", "uniqueDeadLetterEntryIndex"]) {
+    assertEquals(await run(hint), planned, `hint ${JSON.stringify(hint)}`);
+  }
+  return planned;
+}
+
+/** `sequenceSize` and `contains`: the Java driver's `countDocuments`. */
+async function sequenceSize(db: Db, sequence: string): Promise<number> {
+  const reply = await db.command({
+    aggregate: "deadletters",
+    pipeline: [{ $match: sequenceFilter(sequence) }, { $group: { _id: 1, n: { $sum: 1 } } }],
+    cursor: {},
+  });
+  // No letters, no group: the driver reads an empty batch as 0.
+  return reply.cursor.firstBatch[0]?.n ?? 0;
+}
+
+test("dead letters: sequences are counted and listed from the indexes", async (db) => {
+  await deadLetterQueue(db);
+  assertEquals(await sequenceSize(db, "s1"), 4);
+  assertEquals(await sequenceSize(db, "s4"), 2);
+  assertEquals(await sequenceSize(db, "none"), 0);
+  // The count's $match is the find prefix, planned as this find.
+  const [countPlan, countStats] = await explain(db, "deadletters", { filter: sequenceFilter("s1") });
+  assert(stages(countPlan).startsWith("FETCH <- IXSCAN("), stages(countPlan));
+  assertEquals(countStats.totalDocsExamined, 4);
+
+  // deadLetters and amountOfSequences: distinct sequences of the group.
+  const distinct = await db.command({
+    distinct: "deadletters",
+    key: "sequenceIdentifier",
+    query: { processingGroup: GROUP },
+  });
+  assertEquals(distinct.values, ["s1", "s2", "s3", "s4", "s5", "s6"]);
+  const other = await db.command({
+    distinct: "deadletters",
+    key: "sequenceIdentifier",
+    query: { processingGroup: "other" },
+  });
+  assertEquals(other.values, ["s1"]);
+  const [distinctPlan] = await explain(db, "deadletters", { filter: { processingGroup: GROUP } });
+  assert(stages(distinctPlan).startsWith("FETCH <- IXSCAN("), stages(distinctPlan));
+});
+
+test("dead letters: claiming takes each unclaimed sequence's head, the first enqueued", async (db) => {
+  await deadLetterQueue(db);
+  const limit = NOW - CLAIM_SECONDS;
+  // s3's claim lapsed, s1 has none, s5's lapsed in the same second, s4's
+  // head has no field; s2 and s6 are locked. Oldest touched first.
+  assertEquals(await heads(db, limit, 500), [42, 40, 44, 43]);
+  // Once every claim made before now has lapsed: s2 and s6 too.
+  assertEquals(await heads(db, NOW, 0), [42, 40, 45, 44, 43, 41]);
+
+  // claimDeadLetter: claim s3's head, under the same condition.
+  const claim = (sequence: string, index: number, at: number) =>
+    db.command({
+      update: "deadletters",
+      updates: [{
+        q: sequenceFilter(sequence, { index }, unclaimed(limit, 500)),
+        u: { $set: { processingStarted: { seconds: at, nanoseconds: 0 } } },
+      }],
+    });
+  assertEquals((await claim("s3", 0, NOW)).nModified, 1);
+  // Claimed: no one else can claim it, and s3 is no longer offered.
+  assertEquals((await claim("s3", 0, NOW)).n, 0);
+  assertEquals(await heads(db, limit, 500), [40, 44, 43]);
+
+  // The claimed letter, read back.
+  const claimed = await db.command({
+    find: "deadletters",
+    filter: sequenceFilter("s3", { index: 0 }),
+    limit: 1,
+    singleBatch: true,
+  });
+  assertEquals(claimed.cursor.firstBatch[0]._id, letterId(42));
+
+  // processLetterAndFollowing: the letter after it, by index.
+  const next = await db.command({
+    find: "deadletters",
+    filter: sequenceFilter("s3", { index: { $gt: 0 } }),
+    sort: { index: 1 },
+    limit: 1,
+    singleBatch: true,
+  });
+  assertEquals(next.cursor.firstBatch[0].index, 1);
+
+  // evict: handled, so deleted. s3's head is now its index 1.
+  const evicted = await db.command({
+    delete: "deadletters",
+    deletes: [{ q: sequenceFilter("s3", { index: 0 }), limit: 1 }],
+  });
+  assertEquals(evicted.n, 1);
+  assertEquals(await heads(db, limit, 500), [12, 40, 44, 43]);
+
+  // requeue: s1's head failed again. Replaced, touched now and unclaimed, it
+  // is still s1's head, now touched last.
+  const requeued = await db.command({
+    findAndModify: "deadletters",
+    query: sequenceFilter("s1", { index: 0 }),
+    new: false,
+    update: { ...letter("s1", 0, 40, NOW, null), causeMessage: "flaky again" },
+  });
+  assertEquals(requeued.value.causeMessage, "flaky");
+  assertEquals(await heads(db, limit, 500), [12, 44, 43, 40]);
+
+  // enqueue: a new letter goes after the sequence's last, found by index.
+  const last = await db.command({
+    find: "deadletters",
+    filter: sequenceFilter("s4"),
+    sort: { index: -1 },
+    limit: 1,
+    singleBatch: true,
+  });
+  assertEquals(last.cursor.firstBatch[0].index, 1);
+  await db.collection<Doc>("deadletters").insertOne(letter("s4", 2, 1, NOW - 500, null));
+  assertEquals(await sequenceSize(db, "s4"), 3);
+  assertEquals(await heads(db, limit, 500), [12, 44, 43, 40]);
+
+  // A second letter at an index the sequence has fails on the unique index.
+  const err = await assertRejects(
+    () => db.collection<Doc>("deadletters").insertOne(letter("s4", 2, 3, NOW, null)),
+    MongoServerError,
+  );
+  assertEquals(err.code, 11000);
 });
