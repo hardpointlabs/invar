@@ -1,0 +1,2748 @@
+[
+  {
+    "id": "C01",
+    "about": "create a new collection",
+    "command": {
+      "create": "a"
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "C01-list",
+    "about": "listCollections entry for a",
+    "command": {
+      "listCollections": {
+        "$numberInt": "1"
+      },
+      "filter": {
+        "name": "a"
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "create_exp.$cmd.ListCollections",
+        "firstBatch": [
+          {
+            "name": "a",
+            "type": "collection",
+            "options": {},
+            "info": {
+              "readOnly": false,
+              "uuid": {
+                "$binary": {
+                  "base64": "Z0P3i1uHRgWPLnrU706SGg==",
+                  "subType": "04"
+                }
+              }
+            },
+            "idIndex": {
+              "v": {
+                "$numberInt": "2"
+              },
+              "name": "_id_",
+              "key": {
+                "_id": {
+                  "$numberInt": "1"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "C01-find",
+    "about": "find on the new, empty collection",
+    "command": {
+      "find": "a",
+      "filter": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "create_exp.a",
+        "firstBatch": []
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "C01-indexes",
+    "about": "listIndexes on the new collection",
+    "command": {
+      "listIndexes": "a"
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "create_exp.a",
+        "firstBatch": [
+          {
+            "v": {
+              "$numberInt": "2"
+            },
+            "key": {
+              "_id": {
+                "$numberInt": "1"
+              }
+            },
+            "name": "_id_"
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "C02",
+    "about": "create the same collection again",
+    "command": {
+      "create": "a"
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "C03-insert",
+    "about": "insert into b, creating it",
+    "command": {
+      "insert": "b",
+      "documents": [
+        {
+          "_id": {
+            "$numberInt": "1"
+          }
+        }
+      ]
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "C03",
+    "about": "create a collection an insert made",
+    "command": {
+      "create": "b"
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "C04-createIndexes",
+    "about": "createIndexes on c, creating it",
+    "command": {
+      "createIndexes": "c",
+      "indexes": [
+        {
+          "key": {
+            "x": {
+              "$numberInt": "1"
+            }
+          },
+          "name": "x_1"
+        }
+      ]
+    },
+    "reply": {
+      "raw": {
+        "defaultShard": {
+          "numIndexesBefore": {
+            "$numberInt": "1"
+          },
+          "numIndexesAfter": {
+            "$numberInt": "2"
+          },
+          "createdCollectionAutomatically": true,
+          "ok": {
+            "$numberInt": "1"
+          }
+        }
+      },
+      "ok": {
+        "$numberInt": "1"
+      }
+    }
+  },
+  {
+    "id": "C04",
+    "about": "create a collection createIndexes made",
+    "command": {
+      "create": "c"
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "C05",
+    "about": "create in a database that doesn't exist",
+    "command": {
+      "create": "n"
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "C05-listDatabases",
+    "about": "listDatabases after C05",
+    "command": {
+      "listDatabases": {
+        "$numberInt": "1"
+      },
+      "nameOnly": true
+    },
+    "reply": {
+      "databases": [
+        {
+          "name": "aggregate_exp"
+        },
+        {
+          "name": "axon"
+        },
+        {
+          "name": "create_exp_new"
+        },
+        {
+          "name": "create_exp"
+        }
+      ],
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "C06-insert",
+    "about": "insert into a after create",
+    "command": {
+      "insert": "a",
+      "documents": [
+        {
+          "_id": {
+            "$numberInt": "1"
+          },
+          "v": {
+            "$numberInt": "1"
+          }
+        }
+      ]
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "C06-find",
+    "about": "find on a after the insert",
+    "command": {
+      "find": "a",
+      "filter": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "create_exp.a",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            },
+            "v": {
+              "$numberInt": "1"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "C07-drop",
+    "about": "drop a",
+    "command": {
+      "drop": "a"
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "dropped": "a"
+    }
+  },
+  {
+    "id": "C07",
+    "about": "create a again after dropping it",
+    "command": {
+      "create": "a"
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "C07-find",
+    "about": "find on the recreated a",
+    "command": {
+      "find": "a",
+      "filter": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "create_exp.a",
+        "firstBatch": []
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "N01",
+    "about": "create: 1 (not a string)",
+    "command": {
+      "create": {
+        "$numberInt": "1"
+      }
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "14"
+        },
+        "codeName": "TypeMismatch",
+        "errmsg": "The BSON field 'create.create' has an incorrect type 'int'; it should be of type 'string'."
+      }
+    }
+  },
+  {
+    "id": "N02",
+    "about": "create: an empty name",
+    "command": {
+      "create": ""
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "73"
+        },
+        "codeName": "InvalidNamespace",
+        "errmsg": "The specified namespace is invalid: 'create_exp'."
+      }
+    }
+  },
+  {
+    "id": "N03",
+    "about": "a name with $",
+    "command": {
+      "create": "x$y"
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "73"
+        },
+        "codeName": "InvalidNamespace",
+        "errmsg": "Collection name provided is invalid: x$y"
+      }
+    }
+  },
+  {
+    "id": "N04",
+    "about": "a name starting with system.",
+    "command": {
+      "create": "system.foo"
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "73"
+        },
+        "codeName": "InvalidNamespace",
+        "errmsg": "System namespace provided is invalid: create_exp.system.foo"
+      }
+    }
+  },
+  {
+    "id": "N05",
+    "about": "a name with a dot",
+    "command": {
+      "create": "x.y"
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "N06",
+    "about": "a name starting with a dot",
+    "command": {
+      "create": ".x"
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "73"
+        },
+        "codeName": "InvalidNamespace",
+        "errmsg": "Collection names must not begin with the '.' character: .x"
+      }
+    }
+  },
+  {
+    "id": "N07",
+    "about": "a name with a null byte",
+    "command": {
+      "create": "x\u0000y"
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "73"
+        },
+        "codeName": "InvalidNamespace",
+        "errmsg": "namespaces cannot have embedded null characters"
+      }
+    }
+  },
+  {
+    "id": "N08",
+    "about": "a 200-character name",
+    "command": {
+      "create": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn"
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "N09",
+    "about": "a 300-character name",
+    "command": {
+      "create": "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn"
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "73"
+        },
+        "codeName": "InvalidNamespace",
+        "errmsg": "Full namespace must not exceed 235 bytes."
+      }
+    }
+  },
+  {
+    "id": "N10",
+    "about": "create: null",
+    "command": {
+      "create": null
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "14"
+        },
+        "codeName": "TypeMismatch",
+        "errmsg": "The BSON field 'create.create' has an incorrect type 'null'; it should be of type 'string'."
+      }
+    }
+  },
+  {
+    "id": "N11",
+    "about": "a name with a space and unicode",
+    "command": {
+      "create": "a b é"
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "N11-list",
+    "about": "listCollections entry for a b é",
+    "command": {
+      "listCollections": {
+        "$numberInt": "1"
+      },
+      "filter": {
+        "name": "a b é"
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "create_exp.$cmd.ListCollections",
+        "firstBatch": [
+          {
+            "name": "a b é",
+            "type": "collection",
+            "options": {},
+            "info": {
+              "readOnly": false,
+              "uuid": {
+                "$binary": {
+                  "base64": "bACtQbA1QKSfiVcNkXvDmg==",
+                  "subType": "04"
+                }
+              }
+            },
+            "idIndex": {
+              "v": {
+                "$numberInt": "2"
+              },
+              "name": "_id_",
+              "key": {
+                "_id": {
+                  "$numberInt": "1"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "O01",
+    "about": "capped with size",
+    "command": {
+      "create": "o01",
+      "capped": true,
+      "size": {
+        "$numberInt": "4096"
+      }
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "115"
+        },
+        "codeName": "CommandNotSupported",
+        "errmsg": "Capped collections not supported yet"
+      }
+    }
+  },
+  {
+    "id": "O01-list",
+    "about": "listCollections entry for o01",
+    "command": {
+      "listCollections": {
+        "$numberInt": "1"
+      },
+      "filter": {
+        "name": "o01"
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "create_exp.$cmd.ListCollections",
+        "firstBatch": []
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "O02",
+    "about": "capped without size",
+    "command": {
+      "create": "o02",
+      "capped": true
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "115"
+        },
+        "codeName": "CommandNotSupported",
+        "errmsg": "Capped collections not supported yet"
+      }
+    }
+  },
+  {
+    "id": "O02-list",
+    "about": "listCollections entry for o02",
+    "command": {
+      "listCollections": {
+        "$numberInt": "1"
+      },
+      "filter": {
+        "name": "o02"
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "create_exp.$cmd.ListCollections",
+        "firstBatch": []
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "O03",
+    "about": "capped: false",
+    "command": {
+      "create": "o03",
+      "capped": false
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "O03-list",
+    "about": "listCollections entry for o03",
+    "command": {
+      "listCollections": {
+        "$numberInt": "1"
+      },
+      "filter": {
+        "name": "o03"
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "create_exp.$cmd.ListCollections",
+        "firstBatch": [
+          {
+            "name": "o03",
+            "type": "collection",
+            "options": {},
+            "info": {
+              "readOnly": false,
+              "uuid": {
+                "$binary": {
+                  "base64": "mKpuqlfyTyO7U66Pmcnicw==",
+                  "subType": "04"
+                }
+              }
+            },
+            "idIndex": {
+              "v": {
+                "$numberInt": "2"
+              },
+              "name": "_id_",
+              "key": {
+                "_id": {
+                  "$numberInt": "1"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "O04",
+    "about": "size without capped",
+    "command": {
+      "create": "o04",
+      "size": {
+        "$numberInt": "4096"
+      }
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "O04-list",
+    "about": "listCollections entry for o04",
+    "command": {
+      "listCollections": {
+        "$numberInt": "1"
+      },
+      "filter": {
+        "name": "o04"
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "create_exp.$cmd.ListCollections",
+        "firstBatch": [
+          {
+            "name": "o04",
+            "type": "collection",
+            "options": {},
+            "info": {
+              "readOnly": false,
+              "uuid": {
+                "$binary": {
+                  "base64": "JrnTUEIETPiHm3ce2PNrww==",
+                  "subType": "04"
+                }
+              }
+            },
+            "idIndex": {
+              "v": {
+                "$numberInt": "2"
+              },
+              "name": "_id_",
+              "key": {
+                "_id": {
+                  "$numberInt": "1"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "O05",
+    "about": "max with capped and size",
+    "command": {
+      "create": "o05",
+      "capped": true,
+      "size": {
+        "$numberInt": "4096"
+      },
+      "max": {
+        "$numberInt": "10"
+      }
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "115"
+        },
+        "codeName": "CommandNotSupported",
+        "errmsg": "Capped collections not supported yet"
+      }
+    }
+  },
+  {
+    "id": "O05-list",
+    "about": "listCollections entry for o05",
+    "command": {
+      "listCollections": {
+        "$numberInt": "1"
+      },
+      "filter": {
+        "name": "o05"
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "create_exp.$cmd.ListCollections",
+        "firstBatch": []
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "O06",
+    "about": "validator",
+    "command": {
+      "create": "o06",
+      "validator": {
+        "x": {
+          "$type": "int"
+        }
+      }
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "O06-list",
+    "about": "listCollections entry for o06",
+    "command": {
+      "listCollections": {
+        "$numberInt": "1"
+      },
+      "filter": {
+        "name": "o06"
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "create_exp.$cmd.ListCollections",
+        "firstBatch": [
+          {
+            "name": "o06",
+            "type": "collection",
+            "options": {
+              "validator": {
+                "x": {
+                  "$type": "int"
+                }
+              },
+              "validationLevel": "strict",
+              "validationAction": "error"
+            },
+            "info": {
+              "readOnly": false,
+              "uuid": {
+                "$binary": {
+                  "base64": "AsVmIfbCR0OynLOdQ2MweQ==",
+                  "subType": "04"
+                }
+              }
+            },
+            "idIndex": {
+              "v": {
+                "$numberInt": "2"
+              },
+              "name": "_id_",
+              "key": {
+                "_id": {
+                  "$numberInt": "1"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "O06-insert",
+    "about": "insert a document the validator refuses",
+    "command": {
+      "insert": "o06",
+      "documents": [
+        {
+          "x": "s"
+        }
+      ]
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "0"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "writeErrors": [
+        {
+          "index": {
+            "$numberInt": "0"
+          },
+          "code": {
+            "$numberInt": "121"
+          },
+          "errmsg": "Document failed validation"
+        }
+      ]
+    }
+  },
+  {
+    "id": "O07",
+    "about": "validator {}",
+    "command": {
+      "create": "o07",
+      "validator": {}
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "O07-list",
+    "about": "listCollections entry for o07",
+    "command": {
+      "listCollections": {
+        "$numberInt": "1"
+      },
+      "filter": {
+        "name": "o07"
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "create_exp.$cmd.ListCollections",
+        "firstBatch": [
+          {
+            "name": "o07",
+            "type": "collection",
+            "options": {
+              "validator": {},
+              "validationLevel": "strict",
+              "validationAction": "error"
+            },
+            "info": {
+              "readOnly": false,
+              "uuid": {
+                "$binary": {
+                  "base64": "ZLKxxaLWQjSG48Dhfw1z2g==",
+                  "subType": "04"
+                }
+              }
+            },
+            "idIndex": {
+              "v": {
+                "$numberInt": "2"
+              },
+              "name": "_id_",
+              "key": {
+                "_id": {
+                  "$numberInt": "1"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "O08",
+    "about": "validationLevel and validationAction alone",
+    "command": {
+      "create": "o08",
+      "validationLevel": "strict",
+      "validationAction": "error"
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "O08-list",
+    "about": "listCollections entry for o08",
+    "command": {
+      "listCollections": {
+        "$numberInt": "1"
+      },
+      "filter": {
+        "name": "o08"
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "create_exp.$cmd.ListCollections",
+        "firstBatch": [
+          {
+            "name": "o08",
+            "type": "collection",
+            "options": {
+              "validationLevel": "strict",
+              "validationAction": "error"
+            },
+            "info": {
+              "readOnly": false,
+              "uuid": {
+                "$binary": {
+                  "base64": "5mrNBLGaRjmzZTPHUrnNFA==",
+                  "subType": "04"
+                }
+              }
+            },
+            "idIndex": {
+              "v": {
+                "$numberInt": "2"
+              },
+              "name": "_id_",
+              "key": {
+                "_id": {
+                  "$numberInt": "1"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "O09",
+    "about": "validationLevel off",
+    "command": {
+      "create": "o09",
+      "validationLevel": "off"
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "O09-list",
+    "about": "listCollections entry for o09",
+    "command": {
+      "listCollections": {
+        "$numberInt": "1"
+      },
+      "filter": {
+        "name": "o09"
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "create_exp.$cmd.ListCollections",
+        "firstBatch": [
+          {
+            "name": "o09",
+            "type": "collection",
+            "options": {
+              "validationLevel": "off",
+              "validationAction": "error"
+            },
+            "info": {
+              "readOnly": false,
+              "uuid": {
+                "$binary": {
+                  "base64": "NpN2bUDMSiukBdXmXvAR1g==",
+                  "subType": "04"
+                }
+              }
+            },
+            "idIndex": {
+              "v": {
+                "$numberInt": "2"
+              },
+              "name": "_id_",
+              "key": {
+                "_id": {
+                  "$numberInt": "1"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "O10",
+    "about": "storageEngine {}",
+    "command": {
+      "create": "o10",
+      "storageEngine": {}
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "O10-list",
+    "about": "listCollections entry for o10",
+    "command": {
+      "listCollections": {
+        "$numberInt": "1"
+      },
+      "filter": {
+        "name": "o10"
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "create_exp.$cmd.ListCollections",
+        "firstBatch": [
+          {
+            "name": "o10",
+            "type": "collection",
+            "options": {},
+            "info": {
+              "readOnly": false,
+              "uuid": {
+                "$binary": {
+                  "base64": "Fm+7ldi4TH+K5BvX06NBPw==",
+                  "subType": "04"
+                }
+              }
+            },
+            "idIndex": {
+              "v": {
+                "$numberInt": "2"
+              },
+              "name": "_id_",
+              "key": {
+                "_id": {
+                  "$numberInt": "1"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "O11",
+    "about": "indexOptionDefaults {}",
+    "command": {
+      "create": "o11",
+      "indexOptionDefaults": {}
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "O11-list",
+    "about": "listCollections entry for o11",
+    "command": {
+      "listCollections": {
+        "$numberInt": "1"
+      },
+      "filter": {
+        "name": "o11"
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "create_exp.$cmd.ListCollections",
+        "firstBatch": [
+          {
+            "name": "o11",
+            "type": "collection",
+            "options": {},
+            "info": {
+              "readOnly": false,
+              "uuid": {
+                "$binary": {
+                  "base64": "a232P3PaSL+EPRZUeJ17eA==",
+                  "subType": "04"
+                }
+              }
+            },
+            "idIndex": {
+              "v": {
+                "$numberInt": "2"
+              },
+              "name": "_id_",
+              "key": {
+                "_id": {
+                  "$numberInt": "1"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "O12",
+    "about": "a view: viewOn and pipeline",
+    "command": {
+      "create": "o12",
+      "viewOn": "b",
+      "pipeline": [
+        {
+          "$match": {}
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "O12-list",
+    "about": "listCollections entry for o12",
+    "command": {
+      "listCollections": {
+        "$numberInt": "1"
+      },
+      "filter": {
+        "name": "o12"
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "create_exp.$cmd.ListCollections",
+        "firstBatch": [
+          {
+            "name": "o12",
+            "type": "view",
+            "options": {
+              "viewOn": "b",
+              "pipeline": [
+                {
+                  "$match": {}
+                }
+              ]
+            },
+            "info": {
+              "readOnly": true
+            },
+            "idIndex": null
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "O12-find",
+    "about": "find on the view",
+    "command": {
+      "find": "o12",
+      "filter": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "create_exp.o12",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "O12-insert",
+    "about": "insert into the view",
+    "command": {
+      "insert": "o12",
+      "documents": [
+        {
+          "_id": {
+            "$numberInt": "2"
+          }
+        }
+      ]
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "166"
+        },
+        "codeName": "CommandNotSupportedOnView",
+        "errmsg": "The namespace create_exp.o12 refers to a view object rather than a collection"
+      }
+    }
+  },
+  {
+    "id": "O13",
+    "about": "viewOn without pipeline",
+    "command": {
+      "create": "o13",
+      "viewOn": "b"
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "O13-list",
+    "about": "listCollections entry for o13",
+    "command": {
+      "listCollections": {
+        "$numberInt": "1"
+      },
+      "filter": {
+        "name": "o13"
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "create_exp.$cmd.ListCollections",
+        "firstBatch": [
+          {
+            "name": "o13",
+            "type": "view",
+            "options": {
+              "viewOn": "b"
+            },
+            "info": {
+              "readOnly": true
+            },
+            "idIndex": null
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "O14",
+    "about": "pipeline without viewOn",
+    "command": {
+      "create": "o14",
+      "pipeline": []
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "72"
+        },
+        "codeName": "InvalidOptions",
+        "errmsg": "'viewOn' needs to be specified."
+      }
+    }
+  },
+  {
+    "id": "O14-list",
+    "about": "listCollections entry for o14",
+    "command": {
+      "listCollections": {
+        "$numberInt": "1"
+      },
+      "filter": {
+        "name": "o14"
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "create_exp.$cmd.ListCollections",
+        "firstBatch": []
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "O15",
+    "about": "collation",
+    "command": {
+      "create": "o15",
+      "collation": {
+        "locale": "en"
+      }
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "115"
+        },
+        "codeName": "CommandNotSupported",
+        "errmsg": "Collation is currently not supported"
+      }
+    }
+  },
+  {
+    "id": "O15-list",
+    "about": "listCollections entry for o15",
+    "command": {
+      "listCollections": {
+        "$numberInt": "1"
+      },
+      "filter": {
+        "name": "o15"
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "create_exp.$cmd.ListCollections",
+        "firstBatch": []
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "O16",
+    "about": "collation simple",
+    "command": {
+      "create": "o16",
+      "collation": {
+        "locale": "simple"
+      }
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "115"
+        },
+        "codeName": "CommandNotSupported",
+        "errmsg": "Collation is currently not supported"
+      }
+    }
+  },
+  {
+    "id": "O16-list",
+    "about": "listCollections entry for o16",
+    "command": {
+      "listCollections": {
+        "$numberInt": "1"
+      },
+      "filter": {
+        "name": "o16"
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "create_exp.$cmd.ListCollections",
+        "firstBatch": []
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "O17",
+    "about": "timeseries",
+    "command": {
+      "create": "o17",
+      "timeseries": {
+        "timeField": "t"
+      }
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "115"
+        },
+        "codeName": "CommandNotSupported",
+        "errmsg": "Time series data collections are currently not supported"
+      }
+    }
+  },
+  {
+    "id": "O17-list",
+    "about": "listCollections entry for o17",
+    "command": {
+      "listCollections": {
+        "$numberInt": "1"
+      },
+      "filter": {
+        "name": "o17"
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "create_exp.$cmd.ListCollections",
+        "firstBatch": []
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "O18",
+    "about": "expireAfterSeconds alone",
+    "command": {
+      "create": "o18",
+      "expireAfterSeconds": {
+        "$numberInt": "60"
+      }
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "O18-list",
+    "about": "listCollections entry for o18",
+    "command": {
+      "listCollections": {
+        "$numberInt": "1"
+      },
+      "filter": {
+        "name": "o18"
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "create_exp.$cmd.ListCollections",
+        "firstBatch": [
+          {
+            "name": "o18",
+            "type": "collection",
+            "options": {},
+            "info": {
+              "readOnly": false,
+              "uuid": {
+                "$binary": {
+                  "base64": "Iz8upSSKQYOs6mPcf+8AGA==",
+                  "subType": "04"
+                }
+              }
+            },
+            "idIndex": {
+              "v": {
+                "$numberInt": "2"
+              },
+              "name": "_id_",
+              "key": {
+                "_id": {
+                  "$numberInt": "1"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "O19",
+    "about": "clusteredIndex",
+    "command": {
+      "create": "o19",
+      "clusteredIndex": {
+        "key": {
+          "_id": {
+            "$numberInt": "1"
+          }
+        },
+        "unique": true
+      }
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "115"
+        },
+        "codeName": "CommandNotSupported",
+        "errmsg": "clusteredIndex not supported yet"
+      }
+    }
+  },
+  {
+    "id": "O19-list",
+    "about": "listCollections entry for o19",
+    "command": {
+      "listCollections": {
+        "$numberInt": "1"
+      },
+      "filter": {
+        "name": "o19"
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "create_exp.$cmd.ListCollections",
+        "firstBatch": []
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "O20",
+    "about": "changeStreamPreAndPostImages",
+    "command": {
+      "create": "o20",
+      "changeStreamPreAndPostImages": {
+        "enabled": true
+      }
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "115"
+        },
+        "codeName": "CommandNotSupported",
+        "errmsg": "changeStreamPreAndPostImages is currently unsupported"
+      }
+    }
+  },
+  {
+    "id": "O20-list",
+    "about": "listCollections entry for o20",
+    "command": {
+      "listCollections": {
+        "$numberInt": "1"
+      },
+      "filter": {
+        "name": "o20"
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "create_exp.$cmd.ListCollections",
+        "firstBatch": []
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "O21",
+    "about": "encryptedFields",
+    "command": {
+      "create": "o21",
+      "encryptedFields": {
+        "fields": []
+      }
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "115"
+        },
+        "codeName": "CommandNotSupported",
+        "errmsg": "encryptedFields not supported yet"
+      }
+    }
+  },
+  {
+    "id": "O21-list",
+    "about": "listCollections entry for o21",
+    "command": {
+      "listCollections": {
+        "$numberInt": "1"
+      },
+      "filter": {
+        "name": "o21"
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "create_exp.$cmd.ListCollections",
+        "firstBatch": []
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "O22",
+    "about": "writeConcern",
+    "command": {
+      "create": "o22",
+      "writeConcern": {
+        "w": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "O22-list",
+    "about": "listCollections entry for o22",
+    "command": {
+      "listCollections": {
+        "$numberInt": "1"
+      },
+      "filter": {
+        "name": "o22"
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "create_exp.$cmd.ListCollections",
+        "firstBatch": [
+          {
+            "name": "o22",
+            "type": "collection",
+            "options": {},
+            "info": {
+              "readOnly": false,
+              "uuid": {
+                "$binary": {
+                  "base64": "/kWYgscvTBO2hrwN8JQw1w==",
+                  "subType": "04"
+                }
+              }
+            },
+            "idIndex": {
+              "v": {
+                "$numberInt": "2"
+              },
+              "name": "_id_",
+              "key": {
+                "_id": {
+                  "$numberInt": "1"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "O23",
+    "about": "comment",
+    "command": {
+      "create": "o23",
+      "comment": "hello"
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "O23-list",
+    "about": "listCollections entry for o23",
+    "command": {
+      "listCollections": {
+        "$numberInt": "1"
+      },
+      "filter": {
+        "name": "o23"
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "create_exp.$cmd.ListCollections",
+        "firstBatch": [
+          {
+            "name": "o23",
+            "type": "collection",
+            "options": {},
+            "info": {
+              "readOnly": false,
+              "uuid": {
+                "$binary": {
+                  "base64": "Ap5Nbc5UQ722X4Lp89nigQ==",
+                  "subType": "04"
+                }
+              }
+            },
+            "idIndex": {
+              "v": {
+                "$numberInt": "2"
+              },
+              "name": "_id_",
+              "key": {
+                "_id": {
+                  "$numberInt": "1"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "O24",
+    "about": "an unknown field",
+    "command": {
+      "create": "o24",
+      "bogus": {
+        "$numberInt": "1"
+      }
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "40415"
+        },
+        "codeName": "UnknownBsonField",
+        "errmsg": "BSON field 'create.bogus' is an unknown field"
+      }
+    }
+  },
+  {
+    "id": "O24-list",
+    "about": "listCollections entry for o24",
+    "command": {
+      "listCollections": {
+        "$numberInt": "1"
+      },
+      "filter": {
+        "name": "o24"
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "create_exp.$cmd.ListCollections",
+        "firstBatch": []
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "O25",
+    "about": "capped: 'yes' (wrong type)",
+    "command": {
+      "create": "o25",
+      "capped": "yes"
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "14"
+        },
+        "codeName": "TypeMismatch",
+        "errmsg": "The BSON field 'create.capped' has an incorrect type 'string'; it should be one of the following valid types: [bool, long, int, decimal, double]"
+      }
+    }
+  },
+  {
+    "id": "O25-list",
+    "about": "listCollections entry for o25",
+    "command": {
+      "listCollections": {
+        "$numberInt": "1"
+      },
+      "filter": {
+        "name": "o25"
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "create_exp.$cmd.ListCollections",
+        "firstBatch": []
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "O26",
+    "about": "validator: 1 (wrong type)",
+    "command": {
+      "create": "o26",
+      "validator": {
+        "$numberInt": "1"
+      }
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "14"
+        },
+        "codeName": "TypeMismatch",
+        "errmsg": "The BSON field 'create.validator' has an incorrect type 'int'; it should be of type 'object'."
+      }
+    }
+  },
+  {
+    "id": "O26-list",
+    "about": "listCollections entry for o26",
+    "command": {
+      "listCollections": {
+        "$numberInt": "1"
+      },
+      "filter": {
+        "name": "o26"
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "create_exp.$cmd.ListCollections",
+        "firstBatch": []
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "O27",
+    "about": "idIndex",
+    "command": {
+      "create": "o27",
+      "idIndex": {
+        "key": {
+          "_id": {
+            "$numberInt": "1"
+          }
+        },
+        "name": "_id_"
+      }
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "O27-list",
+    "about": "listCollections entry for o27",
+    "command": {
+      "listCollections": {
+        "$numberInt": "1"
+      },
+      "filter": {
+        "name": "o27"
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "create_exp.$cmd.ListCollections",
+        "firstBatch": [
+          {
+            "name": "o27",
+            "type": "collection",
+            "options": {},
+            "info": {
+              "readOnly": false,
+              "uuid": {
+                "$binary": {
+                  "base64": "A6b42Cs5Q2mAGeL3ZjJaZg==",
+                  "subType": "04"
+                }
+              }
+            },
+            "idIndex": {
+              "v": {
+                "$numberInt": "2"
+              },
+              "name": "_id_",
+              "key": {
+                "_id": {
+                  "$numberInt": "1"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "O28",
+    "about": "autoIndexId false",
+    "command": {
+      "create": "o28",
+      "autoIndexId": false
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "72"
+        },
+        "codeName": "InvalidOptions",
+        "errmsg": "'autoIndexId' must be true"
+      }
+    }
+  },
+  {
+    "id": "O28-list",
+    "about": "listCollections entry for o28",
+    "command": {
+      "listCollections": {
+        "$numberInt": "1"
+      },
+      "filter": {
+        "name": "o28"
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "create_exp.$cmd.ListCollections",
+        "firstBatch": []
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "O29",
+    "about": "flags",
+    "command": {
+      "create": "o29",
+      "flags": {
+        "$numberInt": "1"
+      }
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "O29-list",
+    "about": "listCollections entry for o29",
+    "command": {
+      "listCollections": {
+        "$numberInt": "1"
+      },
+      "filter": {
+        "name": "o29"
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "create_exp.$cmd.ListCollections",
+        "firstBatch": [
+          {
+            "name": "o29",
+            "type": "collection",
+            "options": {},
+            "info": {
+              "readOnly": false,
+              "uuid": {
+                "$binary": {
+                  "base64": "w2G5RgmcRfavXyXWFlmajQ==",
+                  "subType": "04"
+                }
+              }
+            },
+            "idIndex": {
+              "v": {
+                "$numberInt": "2"
+              },
+              "name": "_id_",
+              "key": {
+                "_id": {
+                  "$numberInt": "1"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "O30",
+    "about": "maxTimeMS",
+    "command": {
+      "create": "o30",
+      "maxTimeMS": {
+        "$numberInt": "1000"
+      }
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "O30-list",
+    "about": "listCollections entry for o30",
+    "command": {
+      "listCollections": {
+        "$numberInt": "1"
+      },
+      "filter": {
+        "name": "o30"
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "create_exp.$cmd.ListCollections",
+        "firstBatch": [
+          {
+            "name": "o30",
+            "type": "collection",
+            "options": {},
+            "info": {
+              "readOnly": false,
+              "uuid": {
+                "$binary": {
+                  "base64": "i5B3LBHuQg+IN6pWaJ3jvg==",
+                  "subType": "04"
+                }
+              }
+            },
+            "idIndex": {
+              "v": {
+                "$numberInt": "2"
+              },
+              "name": "_id_",
+              "key": {
+                "_id": {
+                  "$numberInt": "1"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "E01",
+    "about": "create the existing a with capped",
+    "command": {
+      "create": "a",
+      "capped": true,
+      "size": {
+        "$numberInt": "4096"
+      }
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "115"
+        },
+        "codeName": "CommandNotSupported",
+        "errmsg": "Capped collections not supported yet"
+      }
+    }
+  },
+  {
+    "id": "E02",
+    "about": "create the existing o01 (capped) with the same options",
+    "command": {
+      "create": "o01",
+      "capped": true,
+      "size": {
+        "$numberInt": "4096"
+      }
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "115"
+        },
+        "codeName": "CommandNotSupported",
+        "errmsg": "Capped collections not supported yet"
+      }
+    }
+  },
+  {
+    "id": "E03",
+    "about": "create the existing o01 (capped) without options",
+    "command": {
+      "create": "o01"
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "E04",
+    "about": "create the existing a with a validator",
+    "command": {
+      "create": "a",
+      "validator": {}
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "48"
+        },
+        "codeName": "NamespaceExists",
+        "errmsg": "Namespace create_exp.a already exists but with different configuration options: { }"
+      }
+    }
+  },
+  {
+    "id": "E05",
+    "about": "create over the view o12",
+    "command": {
+      "create": "o12"
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "48"
+        },
+        "codeName": "NamespaceExists",
+        "errmsg": "Namespace create_exp.o12 already exists but with different configuration options: { \"viewOn\" : \"b\", \"pipeline\" : [ { \"$match\" : {  } } ] }"
+      }
+    }
+  },
+  {
+    "id": "D01",
+    "about": "createCollection('d1')",
+    "sent": [
+      {
+        "create": "d1"
+      }
+    ],
+    "value": {
+      "collectionName": "d1"
+    }
+  },
+  {
+    "id": "D02",
+    "about": "createCollection('d1') again",
+    "sent": [
+      {
+        "create": "d1"
+      }
+    ],
+    "value": {
+      "collectionName": "d1"
+    }
+  },
+  {
+    "id": "D03",
+    "about": "createCollection('d3', {capped: true, size: 4096})",
+    "sent": [
+      {
+        "create": "d3",
+        "capped": true,
+        "size": {
+          "$numberInt": "4096"
+        }
+      }
+    ],
+    "value": {
+      "error": {
+        "code": {
+          "$numberInt": "115"
+        },
+        "codeName": "CommandNotSupported",
+        "errmsg": "Capped collections not supported yet"
+      }
+    }
+  },
+  {
+    "id": "B01",
+    "about": "buildInfo on admin",
+    "command": {
+      "buildInfo": {
+        "$numberInt": "1"
+      }
+    },
+    "reply": {
+      "version": "7.0.0",
+      "versionArray": [
+        {
+          "$numberInt": "7"
+        },
+        {
+          "$numberInt": "0"
+        },
+        {
+          "$numberInt": "0"
+        },
+        {
+          "$numberInt": "0"
+        }
+      ],
+      "bits": {
+        "$numberInt": "64"
+      },
+      "maxBsonObjectSize": {
+        "$numberInt": "16777216"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "B02",
+    "about": "buildInfo on another database",
+    "command": {
+      "buildInfo": {
+        "$numberInt": "1"
+      }
+    },
+    "reply": {
+      "version": "7.0.0",
+      "versionArray": [
+        {
+          "$numberInt": "7"
+        },
+        {
+          "$numberInt": "0"
+        },
+        {
+          "$numberInt": "0"
+        },
+        {
+          "$numberInt": "0"
+        }
+      ],
+      "bits": {
+        "$numberInt": "64"
+      },
+      "maxBsonObjectSize": {
+        "$numberInt": "16777216"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "B03",
+    "about": "buildinfo, lower case",
+    "command": {
+      "buildinfo": {
+        "$numberInt": "1"
+      }
+    },
+    "reply": {
+      "version": "7.0.0",
+      "versionArray": [
+        {
+          "$numberInt": "7"
+        },
+        {
+          "$numberInt": "0"
+        },
+        {
+          "$numberInt": "0"
+        },
+        {
+          "$numberInt": "0"
+        }
+      ],
+      "bits": {
+        "$numberInt": "64"
+      },
+      "maxBsonObjectSize": {
+        "$numberInt": "16777216"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "B04",
+    "about": "buildInfo: 0",
+    "command": {
+      "buildInfo": {
+        "$numberInt": "0"
+      }
+    },
+    "reply": {
+      "version": "7.0.0",
+      "versionArray": [
+        {
+          "$numberInt": "7"
+        },
+        {
+          "$numberInt": "0"
+        },
+        {
+          "$numberInt": "0"
+        },
+        {
+          "$numberInt": "0"
+        }
+      ],
+      "bits": {
+        "$numberInt": "64"
+      },
+      "maxBsonObjectSize": {
+        "$numberInt": "16777216"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "B05",
+    "about": "buildInfo with an unknown field",
+    "command": {
+      "buildInfo": {
+        "$numberInt": "1"
+      },
+      "bogus": {
+        "$numberInt": "1"
+      }
+    },
+    "reply": {
+      "version": "7.0.0",
+      "versionArray": [
+        {
+          "$numberInt": "7"
+        },
+        {
+          "$numberInt": "0"
+        },
+        {
+          "$numberInt": "0"
+        },
+        {
+          "$numberInt": "0"
+        }
+      ],
+      "bits": {
+        "$numberInt": "64"
+      },
+      "maxBsonObjectSize": {
+        "$numberInt": "16777216"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "B06",
+    "about": "buildInfo: 'x'",
+    "command": {
+      "buildInfo": "x"
+    },
+    "reply": {
+      "version": "7.0.0",
+      "versionArray": [
+        {
+          "$numberInt": "7"
+        },
+        {
+          "$numberInt": "0"
+        },
+        {
+          "$numberInt": "0"
+        },
+        {
+          "$numberInt": "0"
+        }
+      ],
+      "bits": {
+        "$numberInt": "64"
+      },
+      "maxBsonObjectSize": {
+        "$numberInt": "16777216"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "B07",
+    "about": "hello, for its version fields",
+    "command": {
+      "hello": {
+        "$numberInt": "1"
+      }
+    },
+    "reply": {
+      "isWritablePrimary": true,
+      "msg": "isdbgrid",
+      "maxBsonObjectSize": {
+        "$numberInt": "16777216"
+      },
+      "maxMessageSizeBytes": {
+        "$numberInt": "48000000"
+      },
+      "maxWriteBatchSize": {
+        "$numberInt": "25000"
+      },
+      "localTime": {
+        "$numberLong": "1796590810155"
+      },
+      "logicalSessionTimeoutMinutes": {
+        "$numberInt": "30"
+      },
+      "minWireVersion": {
+        "$numberInt": "0"
+      },
+      "maxWireVersion": {
+        "$numberInt": "21"
+      },
+      "readOnly": false,
+      "connectionId": {
+        "$numberInt": "857450664"
+      },
+      "saslSupportedMechs": [
+        "SCRAM-SHA-256"
+      ],
+      "internal": {
+        "documentdb_versions": [
+          "1.2-0",
+          "1.2.0"
+        ],
+        "kind": ""
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "B08",
+    "about": "admin().buildInfo()",
+    "sent": [
+      {
+        "buildinfo": {
+          "$numberInt": "1"
+        }
+      }
+    ],
+    "value": {
+      "version": "7.0.0",
+      "versionArray": [
+        {
+          "$numberInt": "7"
+        },
+        {
+          "$numberInt": "0"
+        },
+        {
+          "$numberInt": "0"
+        },
+        {
+          "$numberInt": "0"
+        }
+      ],
+      "bits": {
+        "$numberInt": "64"
+      },
+      "maxBsonObjectSize": {
+        "$numberInt": "16777216"
+      },
+      "ok": {
+        "$numberInt": "1"
+      }
+    }
+  },
+  {
+    "id": "B09",
+    "about": "admin().serverInfo()",
+    "sent": [
+      {
+        "buildinfo": {
+          "$numberInt": "1"
+        }
+      }
+    ],
+    "value": {
+      "version": "7.0.0",
+      "versionArray": [
+        {
+          "$numberInt": "7"
+        },
+        {
+          "$numberInt": "0"
+        },
+        {
+          "$numberInt": "0"
+        },
+        {
+          "$numberInt": "0"
+        }
+      ],
+      "bits": {
+        "$numberInt": "64"
+      },
+      "maxBsonObjectSize": {
+        "$numberInt": "16777216"
+      },
+      "ok": {
+        "$numberInt": "1"
+      }
+    }
+  }
+]
