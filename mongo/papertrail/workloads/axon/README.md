@@ -30,8 +30,11 @@ between them. It wires Axon up with `MongoEventStorageEngine` (snapshots every 2
 4. calls the storage engine directly: `lastSequenceNumberFor`, `readEvents` from a sequence number,
    `readSnapshot`, `createTailToken` and `createHeadToken`.
 
-With `-DdeadLetters=true` it adds a third processing group, `flaky`, whose handler fails on some events,
-with a `MongoSequencedDeadLetterQueue`.
+With `-DdeadLetters=true` it adds a third processing group, `flaky`, with a
+`MongoSequencedDeadLetterQueue`. Its handler fails the first time it sees every fifth deposit into
+`account-1`, so that event and the rest of the account's events are enqueued. After the processors catch
+up, the harness asks the queue for its sizes, reads every letter, and retries letters until the queue is
+empty: each retry runs until the next event the handler hasn't seen yet fails.
 
 The log has one JSON line per command: the command without `lsid`, `$db`, `$clusterTime`,
 `$readPreference` and `apiVersion`, and a summary of the reply (`ok`, `n`, `nModified`, errors, the batch

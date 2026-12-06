@@ -135,17 +135,23 @@ public class Main {
         public void on(Deposited e) { PROJECTED.incrementAndGet(); }
     }
 
-    /** Fails on every fifth deposit of account-1, so those land in the dead-letter queue. */
+    /**
+     * Fails the first time it sees every fifth deposit of account-1, so those (and the rest of account-1's
+     * sequence) land in the dead-letter queue, and succeeds when the queue retries them.
+     */
     @org.axonframework.config.ProcessingGroup("flaky")
     public static class Flaky {
         @EventHandler
         public void on(Deposited e, @org.axonframework.eventhandling.SequenceNumber long seq) {
-            if (e.id().equals("account-1") && seq % 5 == 0) throw new IllegalStateException("flaky " + seq);
+            if (e.id().equals("account-1") && seq % 5 == 0 && FAILED.add(seq)) {
+                throw new IllegalStateException("flaky " + seq);
+            }
             FLAKY.incrementAndGet();
         }
     }
 
     static final AtomicInteger FLAKY = new AtomicInteger();
+    static final java.util.Set<Long> FAILED = java.util.concurrent.ConcurrentHashMap.newKeySet();
     static final java.util.Map<String, String> TARGETS = new java.util.concurrent.ConcurrentHashMap<>();
     static final AtomicInteger PROJECTED = new AtomicInteger();
     static final AtomicInteger HANDLED_SAGA_ENDS = new AtomicInteger();
@@ -277,6 +283,23 @@ public class Main {
             }
             TimeUnit.SECONDS.sleep(3);
             System.out.println("flaky handled=" + FLAKY.get());
+
+            if (Boolean.getBoolean("deadLetters")) {
+                var queue = config.eventProcessingConfiguration().deadLetterQueue("flaky").orElseThrow();
+                System.out.println("dead letters: sequences=" + queue.amountOfSequences()
+                        + " account-1=" + queue.sequenceSize("account-1"));
+                queue.deadLetters().forEach(sequence -> sequence.forEach(letter -> { }));
+                var processor = config.eventProcessingConfiguration().sequencedDeadLetterProcessor("flaky")
+                        .orElseThrow();
+                // Each retry fails again at the next fifth deposit, which the handler hasn't seen yet.
+                int attempts = 0, succeeded = 0;
+                while (attempts < 30 && queue.amountOfSequences() > 0) {
+                    attempts++;
+                    if (processor.processAny()) succeeded++;
+                }
+                System.out.println("dead letters: attempts=" + attempts + " succeeded=" + succeeded
+                        + " flaky handled=" + FLAKY.get() + " sequences left=" + queue.amountOfSequences());
+            }
             System.out.println("projected=" + PROJECTED.get() + " sagaEnds=" + HANDLED_SAGA_ENDS.get());
 
             // Direct reads the engine offers.
