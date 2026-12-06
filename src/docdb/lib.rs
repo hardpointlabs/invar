@@ -6,9 +6,11 @@
 //!
 //! * [`wire`]: message framing, parsing and encoding.
 //! * [`command`]: command dispatch: the handshake, `ping`, and the commands
-//!   in [`crud`].
-//! * [`crud`]: `find`, `getMore`, `killCursors`, `insert`, `update`,
-//!   `delete` and `findAndModify`.
+//!   in [`crud`] and [`aggregate`].
+//! * [`crud`]: `find`, `distinct`, `getMore`, `killCursors`, `insert`,
+//!   `update`, `delete` and `findAndModify`.
+//! * [`aggregate`]: `aggregate` pipelines.
+//! * [`expr`]: the expressions pipeline stages take.
 //! * [`admin`]: listing and dropping databases and collections.
 //! * [`indexes`]: creating, listing and dropping indexes.
 //! * [`filter`]: query filters.
@@ -23,11 +25,13 @@
 //! * [`error`]: command errors as the client sees them.
 
 pub mod admin;
+pub mod aggregate;
 pub mod command;
 pub mod crud;
 pub mod cursor;
 pub mod error;
 pub mod explain;
+pub mod expr;
 pub mod filter;
 pub mod indexes;
 pub mod listener;

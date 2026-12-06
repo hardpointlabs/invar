@@ -155,7 +155,7 @@ fn rank(v: &Bson) -> u8 {
 }
 
 /// A total order over BSON values.
-fn compare_values(a: &Bson, b: &Bson) -> Ordering {
+pub(crate) fn compare_values(a: &Bson, b: &Bson) -> Ordering {
     let (ra, rb) = (rank(a), rank(b));
     if ra != rb {
         return ra.cmp(&rb);
