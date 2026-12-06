@@ -196,13 +196,7 @@ impl RedisListener {
         match self.addr.clone() {
             ListenAddr::Tcp(addr) => {
                 let listener = TcpListener::bind(addr).await?;
-                let actual = listener.local_addr()?;
-                crate::server::set_addr(actual);
-                tracing::info!("Redis RESP listener on {actual}");
-                loop {
-                    let (socket, _peer) = listener.accept().await?;
-                    self.spawn_conn(socket);
-                }
+                self.serve_on(listener).await
             }
             ListenAddr::Unix(path) => {
                 remove_stale_socket(&path).await?;
@@ -214,6 +208,18 @@ impl RedisListener {
                     self.spawn_conn(socket);
                 }
             }
+        }
+    }
+
+    /// Accepts connections forever on an already-bound TCP listener. Each
+    /// connection is handled on its own Tokio task.
+    async fn serve_on(self, listener: TcpListener) -> std::io::Result<()> {
+        let actual = listener.local_addr()?;
+        crate::server::set_addr(actual);
+        tracing::info!("Redis RESP listener on {actual}");
+        loop {
+            let (socket, _peer) = listener.accept().await?;
+            self.spawn_conn(socket);
         }
     }
 
@@ -774,6 +780,15 @@ mod tests {
         panic!("listener never came up on {addr}");
     }
 
+    /// Binds a free port and keeps it bound, for `serve_on`. Binding,
+    /// dropping and rebinding a port lets a test running alongside take it
+    /// in between, and then talk to the wrong listener.
+    async fn bind_free_port() -> (TcpListener, std::net::SocketAddr) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        (listener, addr)
+    }
+
     fn test_store() -> Arc<dyn RedisStore> {
         crate::testutil::test_store()
     }
@@ -800,12 +815,8 @@ mod tests {
 
     #[tokio::test]
     async fn serves_ping_set_get_and_multi() {
-        // Reserve a free port, then hand it to the listener.
-        let probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = probe.local_addr().unwrap();
-        drop(probe);
-
-        let handle = tokio::spawn(RedisListener::new(addr, test_store()).serve());
+        let (listener, addr) = bind_free_port().await;
+        let handle = tokio::spawn(RedisListener::new(addr, test_store()).serve_on(listener));
 
         let mut client = connect_retry(addr).await;
         client
@@ -936,12 +947,8 @@ mod tests {
         std::net::SocketAddr,
         tokio::task::JoinHandle<std::io::Result<()>>,
     ) {
-        let probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = probe.local_addr().unwrap();
-        drop(probe);
-        let handle = tokio::spawn(RedisListener::new(addr, test_store()).serve());
-        // Brief pause to let the listener start accepting.
-        tokio::time::sleep(Duration::from_millis(5)).await;
+        let (listener, addr) = bind_free_port().await;
+        let handle = tokio::spawn(RedisListener::new(addr, test_store()).serve_on(listener));
         (addr, handle)
     }
 
@@ -1581,10 +1588,8 @@ mod tests {
 
     /// Starts a listener on a free port and returns a raw client socket.
     async fn raw_client() -> tokio::net::TcpStream {
-        let probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = probe.local_addr().unwrap();
-        drop(probe);
-        tokio::spawn(RedisListener::new(addr, test_store()).serve());
+        let (listener, addr) = bind_free_port().await;
+        tokio::spawn(RedisListener::new(addr, test_store()).serve_on(listener));
         connect_retry(addr).await
     }
 
@@ -1731,10 +1736,8 @@ mod tests {
     /// connection: no subscriptions left and no pending close.
     #[tokio::test]
     async fn reset_in_subscribe_mode_keeps_connection_open() {
-        let probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = probe.local_addr().unwrap();
-        drop(probe);
-        tokio::spawn(RedisListener::new(addr, test_store()).serve());
+        let (listener, addr) = bind_free_port().await;
+        tokio::spawn(RedisListener::new(addr, test_store()).serve_on(listener));
 
         let mut sub = Framed::new(connect_retry(addr).await, RespDecoder::new());
         sub.send(array_cmd(&[b"SUBSCRIBE", b"ch"])).await.unwrap();
@@ -1769,10 +1772,8 @@ mod tests {
         Framed<tokio::net::TcpStream, RespDecoder>,
         Framed<tokio::net::TcpStream, RespDecoder>,
     ) {
-        let probe = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = probe.local_addr().unwrap();
-        drop(probe);
-        tokio::spawn(RedisListener::new(addr, test_store()).serve());
+        let (listener, addr) = bind_free_port().await;
+        tokio::spawn(RedisListener::new(addr, test_store()).serve_on(listener));
         let mut sub = Framed::new(connect_retry(addr).await, RespDecoder::new());
         sub.send(array_cmd(&[b"HELLO", b"3"])).await.unwrap();
         next_reply(&mut sub).await;
