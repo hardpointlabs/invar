@@ -1,0 +1,9067 @@
+[
+  {
+    "id": "F01",
+    "about": "a.b: 1",
+    "command": {
+      "find": "p",
+      "filter": {
+        "a.b": {
+          "$numberInt": "1"
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.p",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "2"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "3"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "13"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "16"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "17"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "F02",
+    "about": "a.b: 2",
+    "command": {
+      "find": "p",
+      "filter": {
+        "a.b": {
+          "$numberInt": "2"
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.p",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "14"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "16"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "F03",
+    "about": "a.b: 5",
+    "command": {
+      "find": "p",
+      "filter": {
+        "a.b": {
+          "$numberInt": "5"
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.p",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "3"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "F04",
+    "about": "a.b: 3 (inside an array inside an array)",
+    "command": {
+      "find": "p",
+      "filter": {
+        "a.b": {
+          "$numberInt": "3"
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.p",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "3"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "F05",
+    "about": "a.b: [1, 3] (a whole array, found through an array)",
+    "command": {
+      "find": "p",
+      "filter": {
+        "a.b": [
+          {
+            "$numberInt": "1"
+          },
+          {
+            "$numberInt": "3"
+          }
+        ]
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.p",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "3"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "F06",
+    "about": "a.b: 7 (through an array of arrays)",
+    "command": {
+      "find": "p",
+      "filter": {
+        "a.b": {
+          "$numberInt": "7"
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.p",
+        "firstBatch": []
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "F07",
+    "about": "a.b: 4 (an array at the end, no array on the way)",
+    "command": {
+      "find": "p",
+      "filter": {
+        "a.b": {
+          "$numberInt": "4"
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.p",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "9"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "F08",
+    "about": "a.b: null",
+    "command": {
+      "find": "p",
+      "filter": {
+        "a.b": null
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.p",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "5"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "6"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "11"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "12"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "15"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "18"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "F09",
+    "about": "a.b: {$exists: true}",
+    "command": {
+      "find": "p",
+      "filter": {
+        "a.b": {
+          "$exists": true
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.p",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "2"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "3"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "6"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "9"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "10"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "13"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "14"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "16"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "17"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "19"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "F10",
+    "about": "a.b: {$exists: false}",
+    "command": {
+      "find": "p",
+      "filter": {
+        "a.b": {
+          "$exists": false
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.p",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "4"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "5"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "7"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "8"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "11"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "12"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "15"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "18"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "F11",
+    "about": "a.b: {$ne: 1}",
+    "command": {
+      "find": "p",
+      "filter": {
+        "a.b": {
+          "$ne": {
+            "$numberInt": "1"
+          }
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.p",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "4"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "5"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "6"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "7"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "8"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "9"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "10"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "11"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "12"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "14"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "15"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "18"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "19"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "F12",
+    "about": "a.b: {$nin: [1, 2]}",
+    "command": {
+      "find": "p",
+      "filter": {
+        "a.b": {
+          "$nin": [
+            {
+              "$numberInt": "1"
+            },
+            {
+              "$numberInt": "2"
+            }
+          ]
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.p",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "4"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "5"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "6"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "7"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "8"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "9"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "10"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "11"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "12"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "15"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "18"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "19"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "F13",
+    "about": "a.b: {$not: {$gt: 1}}",
+    "command": {
+      "find": "p",
+      "filter": {
+        "a.b": {
+          "$not": {
+            "$gt": {
+              "$numberInt": "1"
+            }
+          }
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.p",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "2"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "4"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "5"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "6"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "7"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "8"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "10"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "11"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "12"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "13"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "15"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "17"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "18"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "19"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "F14",
+    "about": "a.b: {$gt: 1}",
+    "command": {
+      "find": "p",
+      "filter": {
+        "a.b": {
+          "$gt": {
+            "$numberInt": "1"
+          }
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.p",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "3"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "9"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "14"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "16"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "F15",
+    "about": "a.b: {$gt: 1, $lt: 3} (no single element in range)",
+    "command": {
+      "find": "p",
+      "filter": {
+        "a.b": {
+          "$gt": {
+            "$numberInt": "1"
+          },
+          "$lt": {
+            "$numberInt": "3"
+          }
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.p",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "3"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "14"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "16"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "F16",
+    "about": "a.b: {$in: [5, null]}",
+    "command": {
+      "find": "p",
+      "filter": {
+        "a.b": {
+          "$in": [
+            {
+              "$numberInt": "5"
+            },
+            null
+          ]
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.p",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "3"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "5"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "6"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "11"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "12"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "15"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "18"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "F17",
+    "about": "a.b: {$ne: null}",
+    "command": {
+      "find": "p",
+      "filter": {
+        "a.b": {
+          "$ne": null
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.p",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "2"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "3"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "4"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "7"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "8"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "9"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "10"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "13"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "14"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "16"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "17"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "19"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "F18",
+    "about": "a.b.c: 1",
+    "command": {
+      "find": "p",
+      "filter": {
+        "a.b.c": {
+          "$numberInt": "1"
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.p",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "10"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "F19",
+    "about": "a.b: {c: 1} (a document element)",
+    "command": {
+      "find": "p",
+      "filter": {
+        "a.b": {
+          "c": {
+            "$numberInt": "1"
+          }
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.p",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "10"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "F20",
+    "about": "a.b: 1 and a.c: 1 (two paths, different elements)",
+    "command": {
+      "find": "p",
+      "filter": {
+        "a.b": {
+          "$numberInt": "1"
+        },
+        "a.c": {
+          "$numberInt": "1"
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.p",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "16"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "F21",
+    "about": "a.b: 1 and a.c: 2 (the same element)",
+    "command": {
+      "find": "p",
+      "filter": {
+        "a.b": {
+          "$numberInt": "1"
+        },
+        "a.c": {
+          "$numberInt": "2"
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.p",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "16"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "F22",
+    "about": "a.b: 'x'",
+    "command": {
+      "find": "p",
+      "filter": {
+        "a.b": "x"
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.p",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "14"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "F23",
+    "about": "a.b: {$lt: 'z'} (strings only)",
+    "command": {
+      "find": "p",
+      "filter": {
+        "a.b": {
+          "$lt": "z"
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.p",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "14"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "F24",
+    "about": "a.b: {$exists: true, $ne: null}",
+    "command": {
+      "find": "p",
+      "filter": {
+        "a.b": {
+          "$exists": true,
+          "$ne": null
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.p",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "2"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "3"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "9"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "10"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "13"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "14"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "16"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "17"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "19"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "F25",
+    "about": "a: {b: 1} (an element equal to a document)",
+    "command": {
+      "find": "p",
+      "filter": {
+        "a": {
+          "b": {
+            "$numberInt": "1"
+          }
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.p",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "2"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "13"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "17"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "F27",
+    "about": "a.b: 8 (two array levels below the implicit step)",
+    "command": {
+      "find": "p",
+      "filter": {
+        "a.b": {
+          "$numberInt": "8"
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.p",
+        "firstBatch": []
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "F28",
+    "about": "a.b: [8]",
+    "command": {
+      "find": "p",
+      "filter": {
+        "a.b": [
+          {
+            "$numberInt": "8"
+          }
+        ]
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.p",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "19"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "F26",
+    "about": "a.b: {$gte: 1, $lte: 1}",
+    "command": {
+      "find": "p",
+      "filter": {
+        "a.b": {
+          "$gte": {
+            "$numberInt": "1"
+          },
+          "$lte": {
+            "$numberInt": "1"
+          }
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.p",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "2"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "3"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "13"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "16"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "17"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "N01",
+    "about": "a.0: {b: 1}",
+    "command": {
+      "find": "p",
+      "filter": {
+        "a.0": {
+          "b": {
+            "$numberInt": "1"
+          }
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.p",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "13"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "17"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "N02",
+    "about": "a.0.b: 1",
+    "command": {
+      "find": "p",
+      "filter": {
+        "a.0.b": {
+          "$numberInt": "1"
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.p",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "3"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "13"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "16"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "17"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "N03",
+    "about": "a.1.b: 2",
+    "command": {
+      "find": "p",
+      "filter": {
+        "a.1.b": {
+          "$numberInt": "2"
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.p",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "14"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "16"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "N04",
+    "about": "a.5.b: {$exists: true}",
+    "command": {
+      "find": "p",
+      "filter": {
+        "a.5.b": {
+          "$exists": true
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.p",
+        "firstBatch": []
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "N05",
+    "about": "a.0: 1 (array of scalars)",
+    "command": {
+      "find": "p",
+      "filter": {
+        "a.0": {
+          "$numberInt": "1"
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.p",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "4"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "N06",
+    "about": "a.0.b: 9 (a field named '0')",
+    "command": {
+      "find": "p",
+      "filter": {
+        "a.0.b": {
+          "$numberInt": "9"
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.p",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "15"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "N07",
+    "about": "a.0.b: {$exists: false}",
+    "command": {
+      "find": "p",
+      "filter": {
+        "a.0.b": {
+          "$exists": false
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.p",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "2"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "4"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "5"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "7"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "9"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "11"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "12"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "18"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "N08",
+    "about": "a.0.b: 3 (array inside the element)",
+    "command": {
+      "find": "p",
+      "filter": {
+        "a.0.b": {
+          "$numberInt": "3"
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.p",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "3"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "N09",
+    "about": "a.0.0.b: 7 (array of arrays)",
+    "command": {
+      "find": "p",
+      "filter": {
+        "a.0.0.b": {
+          "$numberInt": "7"
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.p",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "8"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "N10",
+    "about": "a.00.b: 1 (a leading zero)",
+    "command": {
+      "find": "p",
+      "filter": {
+        "a.00.b": {
+          "$numberInt": "1"
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.p",
+        "firstBatch": []
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "N11",
+    "about": "a.-1.b: 1",
+    "command": {
+      "find": "p",
+      "filter": {
+        "a.-1.b": {
+          "$numberInt": "1"
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.p",
+        "firstBatch": []
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "N12",
+    "about": "a.0.b: null",
+    "command": {
+      "find": "p",
+      "filter": {
+        "a.0.b": null
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.p",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "2"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "3"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "5"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "6"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "9"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "10"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "11"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "12"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "13"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "14"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "16"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "17"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "18"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "19"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "N14",
+    "about": "a.5.b: null (an index past the end)",
+    "command": {
+      "find": "p",
+      "filter": {
+        "a.5.b": null
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.p",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "2"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "3"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "5"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "6"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "9"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "10"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "11"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "12"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "13"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "14"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "15"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "16"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "17"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "18"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "19"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "N15",
+    "about": "a.0: {$exists: true}",
+    "command": {
+      "find": "p",
+      "filter": {
+        "a.0": {
+          "$exists": true
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.p",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "3"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "4"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "5"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "6"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "8"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "10"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "13"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "14"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "15"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "16"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "17"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "19"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "N13",
+    "about": "a.b.0: 1 (a numeric segment after the implicit step)",
+    "command": {
+      "find": "p",
+      "filter": {
+        "a.b.0": {
+          "$numberInt": "1"
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.p",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "3"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "O01",
+    "about": "sort a.b ascending",
+    "command": {
+      "find": "p",
+      "filter": {},
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "a.b": {
+          "$numberInt": "1"
+        },
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.p",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "4"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "5"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "6"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "7"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "8"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "11"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "12"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "15"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "17"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "18"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "2"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "3"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "13"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "16"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "14"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "9"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "10"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "19"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "O02",
+    "about": "sort a.b descending",
+    "command": {
+      "find": "p",
+      "filter": {},
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "a.b": {
+          "$numberInt": "-1"
+        },
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.p",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "19"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "10"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "14"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "9"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "3"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "16"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "2"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "13"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "17"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "4"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "5"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "6"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "7"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "8"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "11"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "12"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "15"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "18"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "O03",
+    "about": "sort a.0.b ascending",
+    "command": {
+      "find": "p",
+      "filter": {},
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "a.0.b": {
+          "$numberInt": "1"
+        },
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.p",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "2"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "3"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "4"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "5"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "6"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "7"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "9"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "11"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "12"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "18"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "19"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "13"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "16"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "17"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "8"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "15"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "14"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "10"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "O04",
+    "about": "sort a.b ascending, with a.b: {$gt: 1}",
+    "command": {
+      "find": "p",
+      "filter": {
+        "a.b": {
+          "$gt": {
+            "$numberInt": "1"
+          }
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "a.b": {
+          "$numberInt": "1"
+        },
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.p",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "3"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "16"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "14"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "9"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "O05",
+    "about": "collection s, sort {\"a.0.b\":1,\"_id\":1}",
+    "command": {
+      "find": "s",
+      "filter": {},
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "a.0.b": {
+          "$numberInt": "1"
+        },
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.s",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "4"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "5"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "2"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "3"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "O06",
+    "about": "collection s, sort {\"a.0.b\":-1,\"_id\":1}",
+    "command": {
+      "find": "s",
+      "filter": {},
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "a.0.b": {
+          "$numberInt": "-1"
+        },
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.s",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "3"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "2"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "5"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "4"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "O07",
+    "about": "collection s, sort {\"a.b\":1,\"_id\":1}",
+    "command": {
+      "find": "s",
+      "filter": {},
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "a.b": {
+          "$numberInt": "1"
+        },
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.s",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "4"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "5"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "2"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "3"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "O08",
+    "about": "collection s, sort {\"a.b\":-1,\"_id\":1}",
+    "command": {
+      "find": "s",
+      "filter": {},
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "a.b": {
+          "$numberInt": "-1"
+        },
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.s",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "4"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "5"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "3"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "2"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "P01",
+    "about": "projection a.b: 1",
+    "command": {
+      "find": "p",
+      "filter": {
+        "_id": {
+          "$in": [
+            {
+              "$numberInt": "1"
+            },
+            {
+              "$numberInt": "3"
+            },
+            {
+              "$numberInt": "4"
+            },
+            {
+              "$numberInt": "5"
+            },
+            {
+              "$numberInt": "17"
+            }
+          ]
+        }
+      },
+      "projection": {
+        "a.b": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.p",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            },
+            "a": [
+              {
+                "b": {
+                  "$numberInt": "1"
+                }
+              },
+              {
+                "b": {
+                  "$numberInt": "2"
+                }
+              }
+            ]
+          },
+          {
+            "_id": {
+              "$numberInt": "3"
+            },
+            "a": [
+              {
+                "b": [
+                  {
+                    "$numberInt": "1"
+                  },
+                  {
+                    "$numberInt": "3"
+                  }
+                ]
+              },
+              {
+                "b": {
+                  "$numberInt": "5"
+                }
+              }
+            ]
+          },
+          {
+            "_id": {
+              "$numberInt": "4"
+            },
+            "a": []
+          },
+          {
+            "_id": {
+              "$numberInt": "5"
+            },
+            "a": [
+              {}
+            ]
+          },
+          {
+            "_id": {
+              "$numberInt": "17"
+            },
+            "a": [
+              {
+                "b": {
+                  "$numberInt": "1"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "P02",
+    "about": "projection a.b: 0",
+    "command": {
+      "find": "p",
+      "filter": {
+        "_id": {
+          "$in": [
+            {
+              "$numberInt": "1"
+            },
+            {
+              "$numberInt": "17"
+            }
+          ]
+        }
+      },
+      "projection": {
+        "a.b": {
+          "$numberInt": "0"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.p",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            },
+            "a": [
+              {},
+              {}
+            ]
+          },
+          {
+            "_id": {
+              "$numberInt": "17"
+            },
+            "a": [
+              {},
+              {
+                "$numberInt": "5"
+              },
+              null
+            ]
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "P03",
+    "about": "projection a.0.b: 1",
+    "command": {
+      "find": "p",
+      "filter": {
+        "_id": {
+          "$in": [
+            {
+              "$numberInt": "1"
+            },
+            {
+              "$numberInt": "15"
+            }
+          ]
+        }
+      },
+      "projection": {
+        "a.0.b": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.p",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            },
+            "a": [
+              {},
+              {}
+            ]
+          },
+          {
+            "_id": {
+              "$numberInt": "15"
+            },
+            "a": {
+              "0": {
+                "b": {
+                  "$numberInt": "9"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "D01",
+    "about": "distinct a.b",
+    "command": {
+      "distinct": "p",
+      "key": "a.b"
+    },
+    "reply": {
+      "values": [
+        null,
+        {
+          "$numberInt": "1"
+        },
+        {
+          "$numberInt": "2"
+        },
+        {
+          "$numberInt": "3"
+        },
+        {
+          "$numberInt": "4"
+        },
+        {
+          "$numberInt": "5"
+        },
+        {
+          "$numberInt": "6"
+        },
+        "x",
+        {
+          "c": {
+            "$numberInt": "1"
+          }
+        },
+        {
+          "c": {
+            "$numberInt": "2"
+          }
+        },
+        [
+          {
+            "$numberInt": "8"
+          }
+        ]
+      ],
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "D02",
+    "about": "distinct a.0.b",
+    "command": {
+      "distinct": "p",
+      "key": "a.0.b"
+    },
+    "reply": {
+      "values": [
+        null,
+        {
+          "$numberInt": "1"
+        },
+        {
+          "$numberInt": "3"
+        },
+        {
+          "$numberInt": "7"
+        },
+        {
+          "$numberInt": "9"
+        },
+        "x",
+        {
+          "c": {
+            "$numberInt": "1"
+          }
+        },
+        [
+          {
+            "$numberInt": "8"
+          }
+        ]
+      ],
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "D03",
+    "about": "distinct a.b.c",
+    "command": {
+      "distinct": "p",
+      "key": "a.b.c"
+    },
+    "reply": {
+      "values": [
+        {
+          "$numberInt": "1"
+        },
+        {
+          "$numberInt": "2"
+        }
+      ],
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "D04",
+    "about": "distinct a.b where no document has a.b",
+    "command": {
+      "distinct": "dm",
+      "key": "a.b"
+    },
+    "reply": {
+      "values": [],
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "G01",
+    "about": "$group _id: $a.b",
+    "command": {
+      "aggregate": "p",
+      "pipeline": [
+        {
+          "$group": {
+            "_id": "$a.b",
+            "ids": {
+              "$push": "$_id"
+            }
+          }
+        },
+        {
+          "$sort": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.p",
+        "firstBatch": [
+          {
+            "_id": [
+              null
+            ],
+            "ids": [
+              {
+                "$numberInt": "6"
+              }
+            ]
+          },
+          {
+            "_id": null,
+            "ids": [
+              {
+                "$numberInt": "11"
+              },
+              {
+                "$numberInt": "15"
+              }
+            ]
+          },
+          {
+            "ids": [
+              {
+                "$numberInt": "12"
+              },
+              {
+                "$numberInt": "18"
+              }
+            ]
+          },
+          {
+            "_id": [],
+            "ids": [
+              {
+                "$numberInt": "7"
+              },
+              {
+                "$numberInt": "4"
+              },
+              {
+                "$numberInt": "5"
+              },
+              {
+                "$numberInt": "8"
+              }
+            ]
+          },
+          {
+            "_id": [
+              {
+                "$numberInt": "1"
+              },
+              {
+                "$numberInt": "1"
+              }
+            ],
+            "ids": [
+              {
+                "$numberInt": "13"
+              }
+            ]
+          },
+          {
+            "_id": {
+              "$numberInt": "1"
+            },
+            "ids": [
+              {
+                "$numberInt": "2"
+              }
+            ]
+          },
+          {
+            "_id": [
+              {
+                "$numberInt": "1"
+              }
+            ],
+            "ids": [
+              {
+                "$numberInt": "17"
+              }
+            ]
+          },
+          {
+            "_id": [
+              {
+                "$numberInt": "1"
+              },
+              {
+                "$numberInt": "2"
+              }
+            ],
+            "ids": [
+              {
+                "$numberInt": "16"
+              },
+              {
+                "$numberInt": "1"
+              }
+            ]
+          },
+          {
+            "_id": [
+              "x",
+              {
+                "$numberInt": "2"
+              }
+            ],
+            "ids": [
+              {
+                "$numberInt": "14"
+              }
+            ]
+          },
+          {
+            "_id": [
+              {
+                "$numberInt": "4"
+              },
+              {
+                "$numberInt": "6"
+              }
+            ],
+            "ids": [
+              {
+                "$numberInt": "9"
+              }
+            ]
+          },
+          {
+            "_id": [
+              [
+                {
+                  "$numberInt": "1"
+                },
+                {
+                  "$numberInt": "3"
+                }
+              ],
+              {
+                "$numberInt": "5"
+              }
+            ],
+            "ids": [
+              {
+                "$numberInt": "3"
+              }
+            ]
+          },
+          {
+            "_id": [
+              {
+                "c": {
+                  "$numberInt": "1"
+                }
+              },
+              {
+                "c": {
+                  "$numberInt": "2"
+                }
+              }
+            ],
+            "ids": [
+              {
+                "$numberInt": "10"
+              }
+            ]
+          },
+          {
+            "_id": [
+              [
+                [
+                  {
+                    "$numberInt": "8"
+                  }
+                ]
+              ]
+            ],
+            "ids": [
+              {
+                "$numberInt": "19"
+              }
+            ]
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "G02",
+    "about": "$project x: $a.b, y: $a.0.b (expression values)",
+    "command": {
+      "aggregate": "p",
+      "pipeline": [
+        {
+          "$sort": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          }
+        },
+        {
+          "$project": {
+            "x": "$a.b",
+            "y": "$a.0.b"
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.p",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            },
+            "x": [
+              {
+                "$numberInt": "1"
+              },
+              {
+                "$numberInt": "2"
+              }
+            ],
+            "y": []
+          },
+          {
+            "_id": {
+              "$numberInt": "2"
+            },
+            "x": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "3"
+            },
+            "x": [
+              [
+                {
+                  "$numberInt": "1"
+                },
+                {
+                  "$numberInt": "3"
+                }
+              ],
+              {
+                "$numberInt": "5"
+              }
+            ],
+            "y": []
+          },
+          {
+            "_id": {
+              "$numberInt": "4"
+            },
+            "x": [],
+            "y": []
+          },
+          {
+            "_id": {
+              "$numberInt": "5"
+            },
+            "x": [],
+            "y": []
+          },
+          {
+            "_id": {
+              "$numberInt": "6"
+            },
+            "x": [
+              null
+            ],
+            "y": []
+          },
+          {
+            "_id": {
+              "$numberInt": "7"
+            },
+            "x": [],
+            "y": []
+          },
+          {
+            "_id": {
+              "$numberInt": "8"
+            },
+            "x": [],
+            "y": []
+          },
+          {
+            "_id": {
+              "$numberInt": "9"
+            },
+            "x": [
+              {
+                "$numberInt": "4"
+              },
+              {
+                "$numberInt": "6"
+              }
+            ]
+          },
+          {
+            "_id": {
+              "$numberInt": "10"
+            },
+            "x": [
+              {
+                "c": {
+                  "$numberInt": "1"
+                }
+              },
+              {
+                "c": {
+                  "$numberInt": "2"
+                }
+              }
+            ],
+            "y": []
+          },
+          {
+            "_id": {
+              "$numberInt": "11"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "12"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "13"
+            },
+            "x": [
+              {
+                "$numberInt": "1"
+              },
+              {
+                "$numberInt": "1"
+              }
+            ],
+            "y": []
+          },
+          {
+            "_id": {
+              "$numberInt": "14"
+            },
+            "x": [
+              "x",
+              {
+                "$numberInt": "2"
+              }
+            ],
+            "y": []
+          },
+          {
+            "_id": {
+              "$numberInt": "15"
+            },
+            "y": {
+              "$numberInt": "9"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "16"
+            },
+            "x": [
+              {
+                "$numberInt": "1"
+              },
+              {
+                "$numberInt": "2"
+              }
+            ],
+            "y": []
+          },
+          {
+            "_id": {
+              "$numberInt": "17"
+            },
+            "x": [
+              {
+                "$numberInt": "1"
+              }
+            ],
+            "y": []
+          },
+          {
+            "_id": {
+              "$numberInt": "18"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "19"
+            },
+            "x": [
+              [
+                [
+                  {
+                    "$numberInt": "8"
+                  }
+                ]
+              ]
+            ],
+            "y": []
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "G03",
+    "about": "$sum of $a.b",
+    "command": {
+      "aggregate": "p",
+      "pipeline": [
+        {
+          "$match": {
+            "_id": {
+              "$in": [
+                {
+                  "$numberInt": "1"
+                },
+                {
+                  "$numberInt": "2"
+                },
+                {
+                  "$numberInt": "3"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "$group": {
+            "_id": "$_id",
+            "s": {
+              "$sum": "$a.b"
+            }
+          }
+        },
+        {
+          "$sort": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.p",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            },
+            "s": {
+              "$numberInt": "0"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "2"
+            },
+            "s": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "3"
+            },
+            "s": {
+              "$numberInt": "0"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "G04",
+    "about": "$replaceRoot newRoot $a.0 (a numeric segment in an expression)",
+    "command": {
+      "aggregate": "p",
+      "pipeline": [
+        {
+          "$match": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          }
+        },
+        {
+          "$replaceRoot": {
+            "newRoot": "$a.0"
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "40228"
+        },
+        "codeName": "Location40228",
+        "errmsg": "The expression 'newRoot' must produce an object value, but instead it yielded: [  ]. The type of this resulting value is: 'array'."
+      }
+    }
+  },
+  {
+    "id": "F29",
+    "about": "collection e, {\"a.b.c\":1}",
+    "command": {
+      "find": "e",
+      "filter": {
+        "a.b.c": {
+          "$numberInt": "1"
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.e",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "2"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "F30",
+    "about": "collection e, {\"a.b.c\":3}",
+    "command": {
+      "find": "e",
+      "filter": {
+        "a.b.c": {
+          "$numberInt": "3"
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.e",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "F31",
+    "about": "collection e, {\"a.b.c\":null}",
+    "command": {
+      "find": "e",
+      "filter": {
+        "a.b.c": null
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.e",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "3"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "F32",
+    "about": "collection e, {\"a.b.c\":{\"$exists\":false}}",
+    "command": {
+      "find": "e",
+      "filter": {
+        "a.b.c": {
+          "$exists": false
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.e",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "3"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "D05",
+    "about": "distinct a.b.c on e",
+    "command": {
+      "distinct": "e",
+      "key": "a.b.c"
+    },
+    "reply": {
+      "values": [
+        {
+          "$numberInt": "1"
+        },
+        {
+          "$numberInt": "2"
+        },
+        {
+          "$numberInt": "3"
+        }
+      ],
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "G05",
+    "about": "$project x: $a.b.c through two arrays",
+    "command": {
+      "aggregate": "e",
+      "pipeline": [
+        {
+          "$sort": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          }
+        },
+        {
+          "$project": {
+            "x": "$a.b.c"
+          }
+        }
+      ],
+      "cursor": {}
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.e",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            },
+            "x": [
+              [
+                {
+                  "$numberInt": "1"
+                },
+                {
+                  "$numberInt": "2"
+                }
+              ],
+              {
+                "$numberInt": "3"
+              }
+            ]
+          },
+          {
+            "_id": {
+              "$numberInt": "2"
+            },
+            "x": [
+              {
+                "$numberInt": "1"
+              }
+            ]
+          },
+          {
+            "_id": {
+              "$numberInt": "3"
+            },
+            "x": []
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "P04",
+    "about": "projection a.b: 1 on p's 2, 8, 9, 12, 15, 18",
+    "command": {
+      "find": "p",
+      "filter": {
+        "_id": {
+          "$in": [
+            {
+              "$numberInt": "2"
+            },
+            {
+              "$numberInt": "8"
+            },
+            {
+              "$numberInt": "9"
+            },
+            {
+              "$numberInt": "12"
+            },
+            {
+              "$numberInt": "15"
+            },
+            {
+              "$numberInt": "18"
+            }
+          ]
+        }
+      },
+      "projection": {
+        "a.b": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.p",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "2"
+            },
+            "a": {
+              "b": {
+                "$numberInt": "1"
+              }
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "8"
+            },
+            "a": [
+              [
+                {
+                  "b": {
+                    "$numberInt": "7"
+                  }
+                }
+              ]
+            ]
+          },
+          {
+            "_id": {
+              "$numberInt": "9"
+            },
+            "a": {
+              "b": [
+                {
+                  "$numberInt": "4"
+                },
+                {
+                  "$numberInt": "6"
+                }
+              ]
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "12"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "15"
+            },
+            "a": {}
+          },
+          {
+            "_id": {
+              "$numberInt": "18"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "P05",
+    "about": "projection a.b: 0 on p's 2, 8, 12, 18",
+    "command": {
+      "find": "p",
+      "filter": {
+        "_id": {
+          "$in": [
+            {
+              "$numberInt": "2"
+            },
+            {
+              "$numberInt": "8"
+            },
+            {
+              "$numberInt": "12"
+            },
+            {
+              "$numberInt": "18"
+            }
+          ]
+        }
+      },
+      "projection": {
+        "a.b": {
+          "$numberInt": "0"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.p",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "2"
+            },
+            "a": {}
+          },
+          {
+            "_id": {
+              "$numberInt": "8"
+            },
+            "a": [
+              [
+                {}
+              ]
+            ]
+          },
+          {
+            "_id": {
+              "$numberInt": "12"
+            },
+            "a": null
+          },
+          {
+            "_id": {
+              "$numberInt": "18"
+            },
+            "a": {
+              "$numberInt": "5"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "P06",
+    "about": "projection a.b.c: 1 on e",
+    "command": {
+      "find": "e",
+      "filter": {},
+      "projection": {
+        "a.b.c": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.e",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            },
+            "a": [
+              {
+                "b": [
+                  {
+                    "c": {
+                      "$numberInt": "1"
+                    }
+                  },
+                  {
+                    "c": {
+                      "$numberInt": "2"
+                    }
+                  }
+                ]
+              },
+              {
+                "b": {
+                  "c": {
+                    "$numberInt": "3"
+                  }
+                }
+              },
+              {}
+            ]
+          },
+          {
+            "_id": {
+              "$numberInt": "2"
+            },
+            "a": {
+              "b": [
+                {
+                  "c": {
+                    "$numberInt": "1"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "3"
+            },
+            "a": [
+              [
+                {}
+              ],
+              {}
+            ]
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "P07",
+    "about": "projection a.b.c: 0 on e",
+    "command": {
+      "find": "e",
+      "filter": {},
+      "projection": {
+        "a.b.c": {
+          "$numberInt": "0"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.e",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            },
+            "a": [
+              {
+                "b": [
+                  {},
+                  {}
+                ]
+              },
+              {
+                "b": {}
+              },
+              {
+                "b": {
+                  "$numberInt": "4"
+                }
+              }
+            ]
+          },
+          {
+            "_id": {
+              "$numberInt": "2"
+            },
+            "a": {
+              "b": [
+                {},
+                {
+                  "$numberInt": "5"
+                }
+              ]
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "3"
+            },
+            "a": [
+              [
+                {
+                  "b": {
+                    "$numberInt": "7"
+                  }
+                }
+              ],
+              {
+                "b": {
+                  "$numberInt": "8"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "P08",
+    "about": "projection a: 1, a.b: 1 (a path and its prefix)",
+    "command": {
+      "find": "p",
+      "filter": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "projection": {
+        "a": {
+          "$numberInt": "1"
+        },
+        "a.b": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "31249"
+        },
+        "codeName": "Location31249",
+        "errmsg": "Collision detected in specified path a.b remaining portion b"
+      }
+    }
+  },
+  {
+    "id": "P09",
+    "about": "projection a.b: 1, a.c: 1",
+    "command": {
+      "find": "p",
+      "filter": {
+        "_id": {
+          "$numberInt": "16"
+        }
+      },
+      "projection": {
+        "a.b": {
+          "$numberInt": "1"
+        },
+        "a.c": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.p",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "16"
+            },
+            "a": [
+              {
+                "b": {
+                  "$numberInt": "1"
+                },
+                "c": {
+                  "$numberInt": "2"
+                }
+              },
+              {
+                "b": {
+                  "$numberInt": "2"
+                },
+                "c": {
+                  "$numberInt": "1"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "I01",
+    "about": "createIndex a.b over the documents",
+    "command": {
+      "createIndexes": "pi",
+      "indexes": [
+        {
+          "key": {
+            "a.b": {
+              "$numberInt": "1"
+            }
+          },
+          "name": "ab"
+        }
+      ]
+    },
+    "reply": {
+      "raw": {
+        "defaultShard": {
+          "numIndexesBefore": {
+            "$numberInt": "1"
+          },
+          "numIndexesAfter": {
+            "$numberInt": "2"
+          },
+          "createdCollectionAutomatically": false,
+          "ok": {
+            "$numberInt": "1"
+          }
+        }
+      },
+      "ok": {
+        "$numberInt": "1"
+      }
+    }
+  },
+  {
+    "id": "I02",
+    "about": "find {\"a.b\":1} hinted to ab",
+    "command": {
+      "find": "pi",
+      "filter": {
+        "a.b": {
+          "$numberInt": "1"
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "hint": "ab"
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.pi",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "2"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "3"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "13"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "16"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "17"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "I02-explain",
+    "about": "explain of I02",
+    "command": {
+      "explain": {
+        "find": "pi",
+        "filter": {
+          "a.b": {
+            "$numberInt": "1"
+          }
+        },
+        "hint": "ab"
+      },
+      "verbosity": "queryPlanner"
+    },
+    "reply": {
+      "explainVersion": {
+        "$numberDouble": "2.0"
+      },
+      "currentDateTime": {
+        "$date": {
+          "$numberLong": "1796602354923"
+        }
+      },
+      "command": "db.runCommand({explain: { 'find': 'pi', 'filter': { 'a.b': 1 }, 'hint': 'ab' }})",
+      "queryPlanner": {
+        "namespace": "array_paths_exp.pi",
+        "winningPlan": {
+          "stage": "FETCH",
+          "ns": "array_paths_exp.pi",
+          "startupCost": {
+            "$numberDouble": "0.0"
+          },
+          "totalCost": {
+            "$numberDouble": "0.0"
+          },
+          "estimatedTotalKeysExamined": {
+            "$numberInt": "1"
+          },
+          "inputStage": {
+            "stage": "IXSCAN",
+            "ns": "array_paths_exp.pi",
+            "indexName": "ab",
+            "direction": "Forward",
+            "indexUsage": {
+              "indexKeyString": "{\"a.b\": 1}",
+              "isMultiKey": true,
+              "bounds": [
+                "[\"a.b\": [1, 1]]"
+              ]
+            },
+            "startupCost": {
+              "$numberDouble": "0.0"
+            },
+            "totalCost": {
+              "$numberDouble": "0.0"
+            },
+            "indexFilterSet": [
+              {
+                "a.b": {
+                  "$eq": {
+                    "$numberInt": "1"
+                  }
+                }
+              }
+            ],
+            "estimatedTotalKeysExamined": {
+              "$numberInt": "1"
+            }
+          }
+        },
+        "indexCosts": [
+          {
+            "namespace": "array_paths_exp.pi",
+            "costs": [
+              {
+                "indexName": "_id_",
+                "indexKeyString": "{\"_id\": 1}",
+                "startupCost": {
+                  "$numberDouble": "0.138"
+                },
+                "totalCost": {
+                  "$numberDouble": "4.145"
+                },
+                "selectivity": {
+                  "$numberDouble": "0.052631579"
+                },
+                "estimatedPercentIndexPagesLoaded": {
+                  "$numberDouble": "50.0"
+                },
+                "estimatedTotalIndexEntries": {
+                  "$numberInt": "19"
+                },
+                "boundarySelectivity": {
+                  "$numberDouble": "0.052631579"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "I03",
+    "about": "find {\"a.b\":{\"$gt\":1,\"$lt\":3}} hinted to ab",
+    "command": {
+      "find": "pi",
+      "filter": {
+        "a.b": {
+          "$gt": {
+            "$numberInt": "1"
+          },
+          "$lt": {
+            "$numberInt": "3"
+          }
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "hint": "ab"
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.pi",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "3"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "14"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "16"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "I03-explain",
+    "about": "explain of I03",
+    "command": {
+      "explain": {
+        "find": "pi",
+        "filter": {
+          "a.b": {
+            "$gt": {
+              "$numberInt": "1"
+            },
+            "$lt": {
+              "$numberInt": "3"
+            }
+          }
+        },
+        "hint": "ab"
+      },
+      "verbosity": "queryPlanner"
+    },
+    "reply": {
+      "explainVersion": {
+        "$numberDouble": "2.0"
+      },
+      "currentDateTime": {
+        "$date": {
+          "$numberLong": "1796602354939"
+        }
+      },
+      "command": "db.runCommand({explain: { 'find': 'pi', 'filter': { 'a.b': { '$gt': 1, '$lt': 3 } }, 'hint': 'ab' }})",
+      "queryPlanner": {
+        "namespace": "array_paths_exp.pi",
+        "winningPlan": {
+          "stage": "FETCH",
+          "ns": "array_paths_exp.pi",
+          "startupCost": {
+            "$numberDouble": "0.0"
+          },
+          "totalCost": {
+            "$numberDouble": "0.0"
+          },
+          "estimatedTotalKeysExamined": {
+            "$numberInt": "1"
+          },
+          "inputStage": {
+            "stage": "IXSCAN",
+            "ns": "array_paths_exp.pi",
+            "indexName": "ab",
+            "direction": "Forward",
+            "indexUsage": {
+              "indexKeyString": "{\"a.b\": 1}",
+              "isMultiKey": true,
+              "bounds": [
+                "[\"a.b\": (1, Infinity]]",
+                "[\"a.b\": [-Infinity, 3)]"
+              ]
+            },
+            "startupCost": {
+              "$numberDouble": "0.0"
+            },
+            "totalCost": {
+              "$numberDouble": "0.0"
+            },
+            "indexFilterSet": [
+              {
+                "a.b": {
+                  "$gt": {
+                    "$numberInt": "1"
+                  }
+                }
+              },
+              {
+                "a.b": {
+                  "$lt": {
+                    "$numberInt": "3"
+                  }
+                }
+              }
+            ],
+            "estimatedTotalKeysExamined": {
+              "$numberInt": "1"
+            }
+          }
+        },
+        "indexCosts": [
+          {
+            "namespace": "array_paths_exp.pi",
+            "costs": [
+              {
+                "indexName": "_id_",
+                "indexKeyString": "{\"_id\": 1}",
+                "startupCost": {
+                  "$numberDouble": "0.138"
+                },
+                "totalCost": {
+                  "$numberDouble": "4.145"
+                },
+                "selectivity": {
+                  "$numberDouble": "0.052631579"
+                },
+                "estimatedPercentIndexPagesLoaded": {
+                  "$numberDouble": "50.0"
+                },
+                "estimatedTotalIndexEntries": {
+                  "$numberInt": "19"
+                },
+                "boundarySelectivity": {
+                  "$numberDouble": "0.052631579"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "I04",
+    "about": "find {\"a.b\":null} hinted to ab",
+    "command": {
+      "find": "pi",
+      "filter": {
+        "a.b": null
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "hint": "ab"
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.pi",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "5"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "6"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "11"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "12"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "15"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "18"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "I04-explain",
+    "about": "explain of I04",
+    "command": {
+      "explain": {
+        "find": "pi",
+        "filter": {
+          "a.b": null
+        },
+        "hint": "ab"
+      },
+      "verbosity": "queryPlanner"
+    },
+    "reply": {
+      "explainVersion": {
+        "$numberDouble": "2.0"
+      },
+      "currentDateTime": {
+        "$date": {
+          "$numberLong": "1796602354953"
+        }
+      },
+      "command": "db.runCommand({explain: { 'find': 'pi', 'filter': { 'a.b': null }, 'hint': 'ab' }})",
+      "queryPlanner": {
+        "namespace": "array_paths_exp.pi",
+        "winningPlan": {
+          "stage": "FETCH",
+          "ns": "array_paths_exp.pi",
+          "startupCost": {
+            "$numberDouble": "0.0"
+          },
+          "totalCost": {
+            "$numberDouble": "0.0"
+          },
+          "estimatedTotalKeysExamined": {
+            "$numberInt": "1"
+          },
+          "inputStage": {
+            "stage": "IXSCAN",
+            "ns": "array_paths_exp.pi",
+            "indexName": "ab",
+            "direction": "Forward",
+            "indexUsage": {
+              "indexKeyString": "{\"a.b\": 1}",
+              "isMultiKey": true,
+              "bounds": [
+                "[\"a.b\": (MinKey, null]]"
+              ]
+            },
+            "startupCost": {
+              "$numberDouble": "0.0"
+            },
+            "totalCost": {
+              "$numberDouble": "0.0"
+            },
+            "indexFilterSet": [
+              {
+                "a.b": {
+                  "$eq": null
+                }
+              }
+            ],
+            "estimatedTotalKeysExamined": {
+              "$numberInt": "1"
+            }
+          }
+        },
+        "indexCosts": [
+          {
+            "namespace": "array_paths_exp.pi",
+            "costs": [
+              {
+                "indexName": "_id_",
+                "indexKeyString": "{\"_id\": 1}",
+                "startupCost": {
+                  "$numberDouble": "0.138"
+                },
+                "totalCost": {
+                  "$numberDouble": "4.145"
+                },
+                "selectivity": {
+                  "$numberDouble": "0.052631579"
+                },
+                "estimatedPercentIndexPagesLoaded": {
+                  "$numberDouble": "50.0"
+                },
+                "estimatedTotalIndexEntries": {
+                  "$numberInt": "19"
+                },
+                "boundarySelectivity": {
+                  "$numberDouble": "0.052631579"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "I05",
+    "about": "find {\"a.b\":7} hinted to ab",
+    "command": {
+      "find": "pi",
+      "filter": {
+        "a.b": {
+          "$numberInt": "7"
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "hint": "ab"
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.pi",
+        "firstBatch": []
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "I05-explain",
+    "about": "explain of I05",
+    "command": {
+      "explain": {
+        "find": "pi",
+        "filter": {
+          "a.b": {
+            "$numberInt": "7"
+          }
+        },
+        "hint": "ab"
+      },
+      "verbosity": "queryPlanner"
+    },
+    "reply": {
+      "explainVersion": {
+        "$numberDouble": "2.0"
+      },
+      "currentDateTime": {
+        "$date": {
+          "$numberLong": "1796602354966"
+        }
+      },
+      "command": "db.runCommand({explain: { 'find': 'pi', 'filter': { 'a.b': 7 }, 'hint': 'ab' }})",
+      "queryPlanner": {
+        "namespace": "array_paths_exp.pi",
+        "winningPlan": {
+          "stage": "FETCH",
+          "ns": "array_paths_exp.pi",
+          "startupCost": {
+            "$numberDouble": "0.0"
+          },
+          "totalCost": {
+            "$numberDouble": "0.0"
+          },
+          "estimatedTotalKeysExamined": {
+            "$numberInt": "1"
+          },
+          "inputStage": {
+            "stage": "IXSCAN",
+            "ns": "array_paths_exp.pi",
+            "indexName": "ab",
+            "direction": "Forward",
+            "indexUsage": {
+              "indexKeyString": "{\"a.b\": 1}",
+              "isMultiKey": true,
+              "bounds": [
+                "[\"a.b\": [7, 7]]"
+              ]
+            },
+            "startupCost": {
+              "$numberDouble": "0.0"
+            },
+            "totalCost": {
+              "$numberDouble": "0.0"
+            },
+            "indexFilterSet": [
+              {
+                "a.b": {
+                  "$eq": {
+                    "$numberInt": "7"
+                  }
+                }
+              }
+            ],
+            "estimatedTotalKeysExamined": {
+              "$numberInt": "1"
+            }
+          }
+        },
+        "indexCosts": [
+          {
+            "namespace": "array_paths_exp.pi",
+            "costs": [
+              {
+                "indexName": "_id_",
+                "indexKeyString": "{\"_id\": 1}",
+                "startupCost": {
+                  "$numberDouble": "0.138"
+                },
+                "totalCost": {
+                  "$numberDouble": "4.145"
+                },
+                "selectivity": {
+                  "$numberDouble": "0.052631579"
+                },
+                "estimatedPercentIndexPagesLoaded": {
+                  "$numberDouble": "50.0"
+                },
+                "estimatedTotalIndexEntries": {
+                  "$numberInt": "19"
+                },
+                "boundarySelectivity": {
+                  "$numberDouble": "0.052631579"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "I06",
+    "about": "find {\"a.b\":[1,3]} hinted to ab",
+    "command": {
+      "find": "pi",
+      "filter": {
+        "a.b": [
+          {
+            "$numberInt": "1"
+          },
+          {
+            "$numberInt": "3"
+          }
+        ]
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "hint": "ab"
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.pi",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "3"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "I06-explain",
+    "about": "explain of I06",
+    "command": {
+      "explain": {
+        "find": "pi",
+        "filter": {
+          "a.b": [
+            {
+              "$numberInt": "1"
+            },
+            {
+              "$numberInt": "3"
+            }
+          ]
+        },
+        "hint": "ab"
+      },
+      "verbosity": "queryPlanner"
+    },
+    "reply": {
+      "explainVersion": {
+        "$numberDouble": "2.0"
+      },
+      "currentDateTime": {
+        "$date": {
+          "$numberLong": "1796602354982"
+        }
+      },
+      "command": "db.runCommand({explain: { 'find': 'pi', 'filter': { 'a.b': [1, 3] }, 'hint': 'ab' }})",
+      "queryPlanner": {
+        "namespace": "array_paths_exp.pi",
+        "winningPlan": {
+          "stage": "FETCH",
+          "ns": "array_paths_exp.pi",
+          "startupCost": {
+            "$numberDouble": "0.0"
+          },
+          "totalCost": {
+            "$numberDouble": "0.0"
+          },
+          "estimatedTotalKeysExamined": {
+            "$numberInt": "1"
+          },
+          "inputStage": {
+            "stage": "IXSCAN",
+            "ns": "array_paths_exp.pi",
+            "indexName": "ab",
+            "direction": "Forward",
+            "indexUsage": {
+              "indexKeyString": "{\"a.b\": 1}",
+              "isMultiKey": true,
+              "bounds": [
+                "[\"a.b\": [[ 1, 3 ], [ 1, 3 ]]]",
+                "[\"a.b\": [1, 1]]"
+              ]
+            },
+            "startupCost": {
+              "$numberDouble": "0.0"
+            },
+            "totalCost": {
+              "$numberDouble": "0.0"
+            },
+            "indexFilterSet": [
+              {
+                "a.b": {
+                  "$eq": [
+                    {
+                      "$numberInt": "1"
+                    },
+                    {
+                      "$numberInt": "3"
+                    }
+                  ]
+                }
+              }
+            ],
+            "estimatedTotalKeysExamined": {
+              "$numberInt": "1"
+            }
+          }
+        },
+        "indexCosts": [
+          {
+            "namespace": "array_paths_exp.pi",
+            "costs": [
+              {
+                "indexName": "_id_",
+                "indexKeyString": "{\"_id\": 1}",
+                "startupCost": {
+                  "$numberDouble": "0.138"
+                },
+                "totalCost": {
+                  "$numberDouble": "4.145"
+                },
+                "selectivity": {
+                  "$numberDouble": "0.052631579"
+                },
+                "estimatedPercentIndexPagesLoaded": {
+                  "$numberDouble": "50.0"
+                },
+                "estimatedTotalIndexEntries": {
+                  "$numberInt": "19"
+                },
+                "boundarySelectivity": {
+                  "$numberDouble": "0.052631579"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "I07",
+    "about": "find {\"a.b\":{\"$exists\":false}} hinted to ab",
+    "command": {
+      "find": "pi",
+      "filter": {
+        "a.b": {
+          "$exists": false
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "hint": "ab"
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.pi",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "4"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "5"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "7"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "8"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "11"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "12"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "15"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "18"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "I07-explain",
+    "about": "explain of I07",
+    "command": {
+      "explain": {
+        "find": "pi",
+        "filter": {
+          "a.b": {
+            "$exists": false
+          }
+        },
+        "hint": "ab"
+      },
+      "verbosity": "queryPlanner"
+    },
+    "reply": {
+      "explainVersion": {
+        "$numberDouble": "2.0"
+      },
+      "currentDateTime": {
+        "$date": {
+          "$numberLong": "1796602354995"
+        }
+      },
+      "command": "db.runCommand({explain: { 'find': 'pi', 'filter': { 'a.b': { '$exists': false } }, 'hint': 'ab' }})",
+      "queryPlanner": {
+        "namespace": "array_paths_exp.pi",
+        "winningPlan": {
+          "stage": "FETCH",
+          "ns": "array_paths_exp.pi",
+          "startupCost": {
+            "$numberDouble": "0.0"
+          },
+          "totalCost": {
+            "$numberDouble": "0.0"
+          },
+          "estimatedTotalKeysExamined": {
+            "$numberInt": "1"
+          },
+          "inputStage": {
+            "stage": "IXSCAN",
+            "ns": "array_paths_exp.pi",
+            "indexName": "ab",
+            "direction": "Forward",
+            "indexUsage": {
+              "indexKeyString": "{\"a.b\": 1}",
+              "isMultiKey": true,
+              "bounds": [
+                "[\"a.b\": (MinKey, null]]"
+              ]
+            },
+            "startupCost": {
+              "$numberDouble": "0.0"
+            },
+            "totalCost": {
+              "$numberDouble": "0.0"
+            },
+            "indexFilterSet": [
+              {
+                "a.b": {
+                  "$exists": false
+                }
+              }
+            ],
+            "estimatedTotalKeysExamined": {
+              "$numberInt": "1"
+            }
+          }
+        },
+        "indexCosts": [
+          {
+            "namespace": "array_paths_exp.pi",
+            "costs": [
+              {
+                "indexName": "_id_",
+                "indexKeyString": "{\"_id\": 1}",
+                "startupCost": {
+                  "$numberDouble": "0.138"
+                },
+                "totalCost": {
+                  "$numberDouble": "4.145"
+                },
+                "selectivity": {
+                  "$numberDouble": "0.052631579"
+                },
+                "estimatedPercentIndexPagesLoaded": {
+                  "$numberDouble": "50.0"
+                },
+                "estimatedTotalIndexEntries": {
+                  "$numberInt": "19"
+                },
+                "boundarySelectivity": {
+                  "$numberDouble": "0.052631579"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "I08",
+    "about": "find {\"a.b.c\":1} hinted to ab",
+    "command": {
+      "find": "pi",
+      "filter": {
+        "a.b.c": {
+          "$numberInt": "1"
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "hint": "ab"
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.pi",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "10"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "I08-explain",
+    "about": "explain of I08",
+    "command": {
+      "explain": {
+        "find": "pi",
+        "filter": {
+          "a.b.c": {
+            "$numberInt": "1"
+          }
+        },
+        "hint": "ab"
+      },
+      "verbosity": "queryPlanner"
+    },
+    "reply": {
+      "explainVersion": {
+        "$numberDouble": "2.0"
+      },
+      "currentDateTime": {
+        "$date": {
+          "$numberLong": "1796602355006"
+        }
+      },
+      "command": "db.runCommand({explain: { 'find': 'pi', 'filter': { 'a.b.c': 1 }, 'hint': 'ab' }})",
+      "queryPlanner": {
+        "namespace": "array_paths_exp.pi",
+        "winningPlan": {
+          "stage": "FETCH",
+          "ns": "array_paths_exp.pi",
+          "startupCost": {
+            "$numberDouble": "0.0"
+          },
+          "totalCost": {
+            "$numberDouble": "0.0"
+          },
+          "runtimeFilterSet": [
+            {
+              "a.b.c": {
+                "$eq": {
+                  "$numberInt": "1"
+                }
+              }
+            }
+          ],
+          "estimatedTotalKeysExamined": {
+            "$numberInt": "1"
+          },
+          "inputStage": {
+            "stage": "IXSCAN",
+            "ns": "array_paths_exp.pi",
+            "indexName": "ab",
+            "direction": "Forward",
+            "indexUsage": {
+              "indexKeyString": "{\"a.b\": 1}",
+              "isMultiKey": true,
+              "bounds": [
+                "[\"a.b\": (MinKey, MaxKey)]"
+              ]
+            },
+            "startupCost": {
+              "$numberDouble": "0.0"
+            },
+            "totalCost": {
+              "$numberDouble": "0.0"
+            },
+            "runtimeFilterSet": [
+              {
+                "a.b.c": {
+                  "$eq": {
+                    "$numberInt": "1"
+                  }
+                }
+              }
+            ],
+            "indexFilterSet": [
+              {
+                "a.b": {
+                  "$range": {
+                    "fullScan": true
+                  }
+                }
+              }
+            ],
+            "estimatedTotalKeysExamined": {
+              "$numberInt": "1"
+            }
+          }
+        },
+        "indexCosts": [
+          {
+            "namespace": "array_paths_exp.pi",
+            "costs": [
+              {
+                "indexName": "_id_",
+                "indexKeyString": "{\"_id\": 1}",
+                "startupCost": {
+                  "$numberDouble": "0.138"
+                },
+                "totalCost": {
+                  "$numberDouble": "4.145"
+                },
+                "selectivity": {
+                  "$numberDouble": "0.052631579"
+                },
+                "estimatedPercentIndexPagesLoaded": {
+                  "$numberDouble": "50.0"
+                },
+                "estimatedTotalIndexEntries": {
+                  "$numberInt": "19"
+                },
+                "boundarySelectivity": {
+                  "$numberDouble": "0.052631579"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "I09",
+    "about": "sort by a.b with the index",
+    "command": {
+      "find": "pi",
+      "filter": {},
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "a.b": {
+          "$numberInt": "1"
+        }
+      },
+      "hint": "ab"
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.pi",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "4"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "5"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "7"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "8"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "11"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "12"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "15"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "18"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "17"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "6"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "2"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "3"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "13"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "16"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "14"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "9"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "10"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "19"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "I10",
+    "about": "createIndex a.0.b",
+    "command": {
+      "createIndexes": "pi",
+      "indexes": [
+        {
+          "key": {
+            "a.0.b": {
+              "$numberInt": "1"
+            }
+          },
+          "name": "a0b"
+        }
+      ]
+    },
+    "reply": {
+      "raw": {
+        "defaultShard": {
+          "numIndexesBefore": {
+            "$numberInt": "2"
+          },
+          "numIndexesAfter": {
+            "$numberInt": "3"
+          },
+          "createdCollectionAutomatically": false,
+          "ok": {
+            "$numberInt": "1"
+          }
+        }
+      },
+      "ok": {
+        "$numberInt": "1"
+      }
+    }
+  },
+  {
+    "id": "I11",
+    "about": "find a.0.b: 1 hinted to a0b",
+    "command": {
+      "find": "pi",
+      "filter": {
+        "a.0.b": {
+          "$numberInt": "1"
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "hint": "a0b"
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.pi",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "3"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "13"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "16"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "17"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "I12",
+    "about": "compound a.b, a.c (one array)",
+    "command": {
+      "createIndexes": "pi",
+      "indexes": [
+        {
+          "key": {
+            "a.b": {
+              "$numberInt": "1"
+            },
+            "a.c": {
+              "$numberInt": "1"
+            }
+          },
+          "name": "ab_ac"
+        }
+      ]
+    },
+    "reply": {
+      "raw": {
+        "defaultShard": {
+          "numIndexesBefore": {
+            "$numberInt": "3"
+          },
+          "numIndexesAfter": {
+            "$numberInt": "4"
+          },
+          "createdCollectionAutomatically": false,
+          "ok": {
+            "$numberInt": "1"
+          }
+        }
+      },
+      "ok": {
+        "$numberInt": "1"
+      }
+    }
+  },
+  {
+    "id": "I13",
+    "about": "find a.b: 1, a.c: 1 hinted to ab_ac",
+    "command": {
+      "find": "pi",
+      "filter": {
+        "a.b": {
+          "$numberInt": "1"
+        },
+        "a.c": {
+          "$numberInt": "1"
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "hint": "ab_ac"
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.pi",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "16"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "I14",
+    "about": "compound a.b, x where both are arrays (parallel arrays)",
+    "command": {
+      "createIndexes": "par",
+      "indexes": [
+        {
+          "key": {
+            "a.b": {
+              "$numberInt": "1"
+            },
+            "x": {
+              "$numberInt": "1"
+            }
+          },
+          "name": "ab_x"
+        }
+      ]
+    },
+    "reply": {
+      "raw": {
+        "defaultShard": {
+          "numIndexesBefore": {
+            "$numberInt": "1"
+          },
+          "numIndexesAfter": {
+            "$numberInt": "2"
+          },
+          "createdCollectionAutomatically": false,
+          "ok": {
+            "$numberInt": "1"
+          }
+        }
+      },
+      "ok": {
+        "$numberInt": "1"
+      }
+    }
+  },
+  {
+    "id": "I15",
+    "about": "insert parallel arrays under an existing compound index",
+    "command": {
+      "createIndexes": "par2",
+      "indexes": [
+        {
+          "key": {
+            "a.b": {
+              "$numberInt": "1"
+            },
+            "x": {
+              "$numberInt": "1"
+            }
+          },
+          "name": "ab_x"
+        }
+      ]
+    },
+    "reply": {
+      "raw": {
+        "defaultShard": {
+          "numIndexesBefore": {
+            "$numberInt": "1"
+          },
+          "numIndexesAfter": {
+            "$numberInt": "2"
+          },
+          "createdCollectionAutomatically": true,
+          "ok": {
+            "$numberInt": "1"
+          }
+        }
+      },
+      "ok": {
+        "$numberInt": "1"
+      }
+    }
+  },
+  {
+    "id": "I15-insert",
+    "about": "insert {a: [{b: 1}], x: [1, 2]} into par2",
+    "command": {
+      "insert": "par2",
+      "documents": [
+        {
+          "_id": {
+            "$numberInt": "1"
+          },
+          "a": [
+            {
+              "b": {
+                "$numberInt": "1"
+              }
+            }
+          ],
+          "x": [
+            {
+              "$numberInt": "1"
+            },
+            {
+              "$numberInt": "2"
+            }
+          ]
+        }
+      ]
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "I16",
+    "about": "find a.0.b: null hinted to a0b",
+    "command": {
+      "find": "pi",
+      "filter": {
+        "a.0.b": null
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "hint": "a0b"
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.pi",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "2"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "3"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "5"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "6"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "9"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "10"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "11"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "12"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "13"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "14"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "16"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "17"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "18"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "I17",
+    "about": "sort by a.0.b with the index a0b",
+    "command": {
+      "find": "pi",
+      "filter": {},
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "a.0.b": {
+          "$numberInt": "1"
+        }
+      },
+      "hint": "a0b"
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.pi",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "2"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "4"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "5"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "7"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "9"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "11"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "12"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "18"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "3"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "10"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "13"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "14"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "16"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "17"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "6"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "8"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "15"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "19"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "I18",
+    "about": "createIndex a.0.b on pn",
+    "command": {
+      "createIndexes": "pn",
+      "indexes": [
+        {
+          "key": {
+            "a.0.b": {
+              "$numberInt": "1"
+            }
+          },
+          "name": "a0b"
+        }
+      ]
+    },
+    "reply": {
+      "raw": {
+        "defaultShard": {
+          "numIndexesBefore": {
+            "$numberInt": "1"
+          },
+          "numIndexesAfter": {
+            "$numberInt": "2"
+          },
+          "createdCollectionAutomatically": false,
+          "ok": {
+            "$numberInt": "1"
+          }
+        }
+      },
+      "ok": {
+        "$numberInt": "1"
+      }
+    }
+  },
+  {
+    "id": "I19",
+    "about": "find a.0.b: 5 on pn, a scan of the records",
+    "command": {
+      "find": "pn",
+      "filter": {
+        "a.0.b": {
+          "$numberInt": "5"
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "hint": {
+        "$natural": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.pn",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "2"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "I20",
+    "about": "find a.0.b: 5 on pn hinted to a0b",
+    "command": {
+      "find": "pn",
+      "filter": {
+        "a.0.b": {
+          "$numberInt": "5"
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "hint": "a0b"
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.pn",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "2"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "U01",
+    "about": "unique index on a.b",
+    "command": {
+      "createIndexes": "u",
+      "indexes": [
+        {
+          "key": {
+            "a.b": {
+              "$numberInt": "1"
+            }
+          },
+          "name": "ab",
+          "unique": true
+        }
+      ]
+    },
+    "reply": {
+      "raw": {
+        "defaultShard": {
+          "numIndexesBefore": {
+            "$numberInt": "1"
+          },
+          "numIndexesAfter": {
+            "$numberInt": "2"
+          },
+          "createdCollectionAutomatically": true,
+          "ok": {
+            "$numberInt": "1"
+          }
+        }
+      },
+      "ok": {
+        "$numberInt": "1"
+      }
+    }
+  },
+  {
+    "id": "U02",
+    "about": "insert a: [{b: 1}, {b: 1}]: the same value twice in one document",
+    "command": {
+      "insert": "u",
+      "documents": [
+        {
+          "_id": {
+            "$numberInt": "1"
+          },
+          "a": [
+            {
+              "b": {
+                "$numberInt": "1"
+              }
+            },
+            {
+              "b": {
+                "$numberInt": "1"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "U03",
+    "about": "insert a: {b: 1}: the value another document has through an array",
+    "command": {
+      "insert": "u",
+      "documents": [
+        {
+          "_id": {
+            "$numberInt": "2"
+          },
+          "a": {
+            "b": {
+              "$numberInt": "1"
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "0"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "writeErrors": [
+        {
+          "index": {
+            "$numberInt": "0"
+          },
+          "code": {
+            "$numberInt": "11000"
+          },
+          "errmsg": "Duplicate key violation on the requested collection: Index 'ab'"
+        }
+      ]
+    }
+  },
+  {
+    "id": "U04",
+    "about": "insert a: [{b: 2}, {b: 3}]",
+    "command": {
+      "insert": "u",
+      "documents": [
+        {
+          "_id": {
+            "$numberInt": "3"
+          },
+          "a": [
+            {
+              "b": {
+                "$numberInt": "2"
+              }
+            },
+            {
+              "b": {
+                "$numberInt": "3"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "U05",
+    "about": "insert a: [{c: 1}] (b missing in the element)",
+    "command": {
+      "insert": "u",
+      "documents": [
+        {
+          "_id": {
+            "$numberInt": "4"
+          },
+          "a": [
+            {
+              "c": {
+                "$numberInt": "1"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "U06",
+    "about": "insert a: [] (empty)",
+    "command": {
+      "insert": "u",
+      "documents": [
+        {
+          "_id": {
+            "$numberInt": "5"
+          },
+          "a": []
+        }
+      ]
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "0"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "writeErrors": [
+        {
+          "index": {
+            "$numberInt": "0"
+          },
+          "code": {
+            "$numberInt": "11000"
+          },
+          "errmsg": "Duplicate key violation on the requested collection: Index 'ab'"
+        }
+      ]
+    }
+  },
+  {
+    "id": "U07",
+    "about": "insert {} (a missing)",
+    "command": {
+      "insert": "u",
+      "documents": [
+        {
+          "_id": {
+            "$numberInt": "6"
+          }
+        }
+      ]
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "0"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "writeErrors": [
+        {
+          "index": {
+            "$numberInt": "0"
+          },
+          "code": {
+            "$numberInt": "11000"
+          },
+          "errmsg": "Duplicate key violation on the requested collection: Index 'ab'"
+        }
+      ]
+    }
+  },
+  {
+    "id": "U08",
+    "about": "insert a: [{c: 2}] (b missing again)",
+    "command": {
+      "insert": "u",
+      "documents": [
+        {
+          "_id": {
+            "$numberInt": "7"
+          },
+          "a": [
+            {
+              "c": {
+                "$numberInt": "2"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "0"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "writeErrors": [
+        {
+          "index": {
+            "$numberInt": "0"
+          },
+          "code": {
+            "$numberInt": "11000"
+          },
+          "errmsg": "Duplicate key violation on the requested collection: Index 'ab'"
+        }
+      ]
+    }
+  },
+  {
+    "id": "U10",
+    "about": "unique index on a.b in u2",
+    "command": {
+      "createIndexes": "u2",
+      "indexes": [
+        {
+          "key": {
+            "a.b": {
+              "$numberInt": "1"
+            }
+          },
+          "name": "ab",
+          "unique": true
+        }
+      ]
+    },
+    "reply": {
+      "raw": {
+        "defaultShard": {
+          "numIndexesBefore": {
+            "$numberInt": "1"
+          },
+          "numIndexesAfter": {
+            "$numberInt": "2"
+          },
+          "createdCollectionAutomatically": true,
+          "ok": {
+            "$numberInt": "1"
+          }
+        }
+      },
+      "ok": {
+        "$numberInt": "1"
+      }
+    }
+  },
+  {
+    "id": "U11",
+    "about": "insert {} into u2",
+    "command": {
+      "insert": "u2",
+      "documents": [
+        {
+          "_id": {
+            "$numberInt": "1"
+          }
+        }
+      ]
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "U12",
+    "about": "insert a: [1, 2]",
+    "command": {
+      "insert": "u2",
+      "documents": [
+        {
+          "_id": {
+            "$numberInt": "2"
+          },
+          "a": [
+            {
+              "$numberInt": "1"
+            },
+            {
+              "$numberInt": "2"
+            }
+          ]
+        }
+      ]
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "0"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "writeErrors": [
+        {
+          "index": {
+            "$numberInt": "0"
+          },
+          "code": {
+            "$numberInt": "11000"
+          },
+          "errmsg": "Duplicate key violation on the requested collection: Index 'ab'"
+        }
+      ]
+    }
+  },
+  {
+    "id": "U13",
+    "about": "insert a: [{b: 1}, 5]",
+    "command": {
+      "insert": "u2",
+      "documents": [
+        {
+          "_id": {
+            "$numberInt": "3"
+          },
+          "a": [
+            {
+              "b": {
+                "$numberInt": "1"
+              }
+            },
+            {
+              "$numberInt": "5"
+            }
+          ]
+        }
+      ]
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "U14",
+    "about": "insert a: [[{b: 2}]]",
+    "command": {
+      "insert": "u2",
+      "documents": [
+        {
+          "_id": {
+            "$numberInt": "4"
+          },
+          "a": [
+            [
+              {
+                "b": {
+                  "$numberInt": "2"
+                }
+              }
+            ]
+          ]
+        }
+      ]
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "0"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "writeErrors": [
+        {
+          "index": {
+            "$numberInt": "0"
+          },
+          "code": {
+            "$numberInt": "11000"
+          },
+          "errmsg": "Duplicate key violation on the requested collection: Index 'ab'"
+        }
+      ]
+    }
+  },
+  {
+    "id": "U15",
+    "about": "insert a: [{b: null}]",
+    "command": {
+      "insert": "u2",
+      "documents": [
+        {
+          "_id": {
+            "$numberInt": "5"
+          },
+          "a": [
+            {
+              "b": null
+            }
+          ]
+        }
+      ]
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "0"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "writeErrors": [
+        {
+          "index": {
+            "$numberInt": "0"
+          },
+          "code": {
+            "$numberInt": "11000"
+          },
+          "errmsg": "Duplicate key violation on the requested collection: Index 'ab'"
+        }
+      ]
+    }
+  },
+  {
+    "id": "U16",
+    "about": "insert a: 5",
+    "command": {
+      "insert": "u2",
+      "documents": [
+        {
+          "_id": {
+            "$numberInt": "6"
+          },
+          "a": {
+            "$numberInt": "5"
+          }
+        }
+      ]
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "0"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "writeErrors": [
+        {
+          "index": {
+            "$numberInt": "0"
+          },
+          "code": {
+            "$numberInt": "11000"
+          },
+          "errmsg": "Duplicate key violation on the requested collection: Index 'ab'"
+        }
+      ]
+    }
+  },
+  {
+    "id": "W01",
+    "about": "$set a.b: 9 where a is an array of documents",
+    "command": {
+      "update": "w",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$set": {
+              "a.b": {
+                "$numberInt": "9"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "0"
+      },
+      "n": {
+        "$numberInt": "0"
+      },
+      "writeErrors": [
+        {
+          "index": {
+            "$numberInt": "0"
+          },
+          "code": {
+            "$numberInt": "28"
+          },
+          "errmsg": "Invalid array index path b"
+        }
+      ]
+    }
+  },
+  {
+    "id": "W01-after",
+    "about": "the document after W01",
+    "command": {
+      "find": "w",
+      "filter": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.w",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            },
+            "a": [
+              {
+                "b": {
+                  "$numberInt": "1"
+                }
+              },
+              {
+                "b": {
+                  "$numberInt": "2"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "W02",
+    "about": "$set a.0.b: 9",
+    "command": {
+      "update": "w",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$set": {
+              "a.0.b": {
+                "$numberInt": "9"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "1"
+      },
+      "n": {
+        "$numberInt": "1"
+      }
+    }
+  },
+  {
+    "id": "W02-after",
+    "about": "the document after W02",
+    "command": {
+      "find": "w",
+      "filter": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.w",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            },
+            "a": [
+              {
+                "b": {
+                  "$numberInt": "9"
+                }
+              },
+              {
+                "b": {
+                  "$numberInt": "2"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "W03",
+    "about": "$set a.1: 9 (replace an element)",
+    "command": {
+      "update": "w",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$set": {
+              "a.1": {
+                "$numberInt": "9"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "1"
+      },
+      "n": {
+        "$numberInt": "1"
+      }
+    }
+  },
+  {
+    "id": "W03-after",
+    "about": "the document after W03",
+    "command": {
+      "find": "w",
+      "filter": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.w",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            },
+            "a": [
+              {
+                "b": {
+                  "$numberInt": "1"
+                }
+              },
+              {
+                "$numberInt": "9"
+              }
+            ]
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "W04",
+    "about": "$set a.4: 9 (past the end)",
+    "command": {
+      "update": "w",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "2"
+            }
+          },
+          "u": {
+            "$set": {
+              "a.4": {
+                "$numberInt": "9"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "1"
+      },
+      "n": {
+        "$numberInt": "1"
+      }
+    }
+  },
+  {
+    "id": "W04-after",
+    "about": "the document after W04",
+    "command": {
+      "find": "w",
+      "filter": {
+        "_id": {
+          "$numberInt": "2"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.w",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "2"
+            },
+            "a": [
+              {
+                "$numberInt": "1"
+              },
+              {
+                "$numberInt": "2"
+              },
+              null,
+              null,
+              {
+                "$numberInt": "9"
+              }
+            ]
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "W05",
+    "about": "$set a.0.b: 9 where a.0 is a scalar",
+    "command": {
+      "update": "w",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "2"
+            }
+          },
+          "u": {
+            "$set": {
+              "a.0.b": {
+                "$numberInt": "9"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "0"
+      },
+      "n": {
+        "$numberInt": "0"
+      },
+      "writeErrors": [
+        {
+          "index": {
+            "$numberInt": "0"
+          },
+          "code": {
+            "$numberInt": "28"
+          },
+          "errmsg": "Failed to create the field '0' within the element specified by {0 : 1}"
+        }
+      ]
+    }
+  },
+  {
+    "id": "W05-after",
+    "about": "the document after W05",
+    "command": {
+      "find": "w",
+      "filter": {
+        "_id": {
+          "$numberInt": "2"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.w",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "2"
+            },
+            "a": [
+              {
+                "$numberInt": "1"
+              },
+              {
+                "$numberInt": "2"
+              }
+            ]
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "W06",
+    "about": "$set a.0: 9 where a is a document (a field named '0')",
+    "command": {
+      "update": "w",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "3"
+            }
+          },
+          "u": {
+            "$set": {
+              "a.0": {
+                "$numberInt": "9"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "1"
+      },
+      "n": {
+        "$numberInt": "1"
+      }
+    }
+  },
+  {
+    "id": "W06-after",
+    "about": "the document after W06",
+    "command": {
+      "find": "w",
+      "filter": {
+        "_id": {
+          "$numberInt": "3"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.w",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "3"
+            },
+            "a": {
+              "0": {
+                "$numberInt": "9"
+              },
+              "b": {
+                "$numberInt": "1"
+              }
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "W07",
+    "about": "$unset a.0.b",
+    "command": {
+      "update": "w",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$unset": {
+              "a.0.b": ""
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "1"
+      },
+      "n": {
+        "$numberInt": "1"
+      }
+    }
+  },
+  {
+    "id": "W07-after",
+    "about": "the document after W07",
+    "command": {
+      "find": "w",
+      "filter": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.w",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            },
+            "a": [
+              {},
+              {
+                "b": {
+                  "$numberInt": "2"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "W08",
+    "about": "$unset a.0 (an element)",
+    "command": {
+      "update": "w",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$unset": {
+              "a.0": ""
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "1"
+      },
+      "n": {
+        "$numberInt": "1"
+      }
+    }
+  },
+  {
+    "id": "W08-after",
+    "about": "the document after W08",
+    "command": {
+      "find": "w",
+      "filter": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.w",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            },
+            "a": [
+              null,
+              {
+                "b": {
+                  "$numberInt": "2"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "W09",
+    "about": "$unset a.b where a is an array",
+    "command": {
+      "update": "w",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$unset": {
+              "a.b": ""
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "0"
+      },
+      "n": {
+        "$numberInt": "0"
+      },
+      "writeErrors": [
+        {
+          "index": {
+            "$numberInt": "0"
+          },
+          "code": {
+            "$numberInt": "28"
+          },
+          "errmsg": "Invalid array index path b"
+        }
+      ]
+    }
+  },
+  {
+    "id": "W09-after",
+    "about": "the document after W09",
+    "command": {
+      "find": "w",
+      "filter": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.w",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            },
+            "a": [
+              {
+                "b": {
+                  "$numberInt": "1"
+                }
+              },
+              {
+                "b": {
+                  "$numberInt": "2"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "W10",
+    "about": "$set a.5.b: 9 (past the end, then a field)",
+    "command": {
+      "update": "w",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$set": {
+              "a.5.b": {
+                "$numberInt": "9"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "1"
+      },
+      "n": {
+        "$numberInt": "1"
+      }
+    }
+  },
+  {
+    "id": "W10-after",
+    "about": "the document after W10",
+    "command": {
+      "find": "w",
+      "filter": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.w",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            },
+            "a": [
+              {
+                "b": {
+                  "$numberInt": "1"
+                }
+              },
+              {
+                "b": {
+                  "$numberInt": "2"
+                }
+              },
+              null,
+              null,
+              null,
+              {
+                "b": {
+                  "$numberInt": "9"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "W11",
+    "about": "$set a.-1: 9",
+    "command": {
+      "update": "w",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$set": {
+              "a.-1": {
+                "$numberInt": "9"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "0"
+      },
+      "n": {
+        "$numberInt": "0"
+      },
+      "writeErrors": [
+        {
+          "index": {
+            "$numberInt": "0"
+          },
+          "code": {
+            "$numberInt": "28"
+          },
+          "errmsg": "Invalid array index path -1"
+        }
+      ]
+    }
+  },
+  {
+    "id": "W11-after",
+    "about": "the document after W11",
+    "command": {
+      "find": "w",
+      "filter": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.w",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            },
+            "a": [
+              {
+                "b": {
+                  "$numberInt": "1"
+                }
+              },
+              {
+                "b": {
+                  "$numberInt": "2"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "W12",
+    "about": "$set a.01: 9 (leading zero)",
+    "command": {
+      "update": "w",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$set": {
+              "a.01": {
+                "$numberInt": "9"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "1"
+      },
+      "n": {
+        "$numberInt": "1"
+      }
+    }
+  },
+  {
+    "id": "W12-after",
+    "about": "the document after W12",
+    "command": {
+      "find": "w",
+      "filter": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.w",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            },
+            "a": [
+              {
+                "b": {
+                  "$numberInt": "1"
+                }
+              },
+              {
+                "$numberInt": "9"
+              }
+            ]
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "W14",
+    "about": "$set a.b: 9 where a is []",
+    "command": {
+      "update": "w",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "4"
+            }
+          },
+          "u": {
+            "$set": {
+              "a.b": {
+                "$numberInt": "9"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "0"
+      },
+      "n": {
+        "$numberInt": "0"
+      },
+      "writeErrors": [
+        {
+          "index": {
+            "$numberInt": "0"
+          },
+          "code": {
+            "$numberInt": "9"
+          },
+          "errmsg": "The destination field is an invalid array element"
+        }
+      ]
+    }
+  },
+  {
+    "id": "W14-after",
+    "about": "the document after W14",
+    "command": {
+      "find": "w",
+      "filter": {
+        "_id": {
+          "$numberInt": "4"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.w",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "4"
+            },
+            "a": []
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "W15",
+    "about": "$unset a.b where a is []",
+    "command": {
+      "update": "w",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "4"
+            }
+          },
+          "u": {
+            "$unset": {
+              "a.b": ""
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "0"
+      },
+      "n": {
+        "$numberInt": "1"
+      }
+    }
+  },
+  {
+    "id": "W15-after",
+    "about": "the document after W15",
+    "command": {
+      "find": "w",
+      "filter": {
+        "_id": {
+          "$numberInt": "4"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.w",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "4"
+            },
+            "a": []
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "W16",
+    "about": "$unset a.5 (past the end)",
+    "command": {
+      "update": "w",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$unset": {
+              "a.5": ""
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "0"
+      },
+      "n": {
+        "$numberInt": "1"
+      }
+    }
+  },
+  {
+    "id": "W16-after",
+    "about": "the document after W16",
+    "command": {
+      "find": "w",
+      "filter": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.w",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            },
+            "a": [
+              {
+                "b": {
+                  "$numberInt": "1"
+                }
+              },
+              {
+                "b": {
+                  "$numberInt": "2"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "W17",
+    "about": "$set a.b: 9 where a is a scalar",
+    "command": {
+      "update": "w",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "5"
+            }
+          },
+          "u": {
+            "$set": {
+              "a.b": {
+                "$numberInt": "9"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "0"
+      },
+      "n": {
+        "$numberInt": "0"
+      },
+      "writeErrors": [
+        {
+          "index": {
+            "$numberInt": "0"
+          },
+          "code": {
+            "$numberInt": "28"
+          },
+          "errmsg": "Failed to create the field 'a' within the element specified by {a : 5}"
+        }
+      ]
+    }
+  },
+  {
+    "id": "W17-after",
+    "about": "the document after W17",
+    "command": {
+      "find": "w",
+      "filter": {
+        "_id": {
+          "$numberInt": "5"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.w",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "5"
+            },
+            "a": {
+              "$numberInt": "5"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "W18",
+    "about": "$unset a.b where a is a scalar",
+    "command": {
+      "update": "w",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "5"
+            }
+          },
+          "u": {
+            "$unset": {
+              "a.b": ""
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "0"
+      },
+      "n": {
+        "$numberInt": "1"
+      }
+    }
+  },
+  {
+    "id": "W18-after",
+    "about": "the document after W18",
+    "command": {
+      "find": "w",
+      "filter": {
+        "_id": {
+          "$numberInt": "5"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.w",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "5"
+            },
+            "a": {
+              "$numberInt": "5"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "W19",
+    "about": "$set a.0: 9 where a is []",
+    "command": {
+      "update": "w",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "4"
+            }
+          },
+          "u": {
+            "$set": {
+              "a.0": {
+                "$numberInt": "9"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "1"
+      },
+      "n": {
+        "$numberInt": "1"
+      }
+    }
+  },
+  {
+    "id": "W19-after",
+    "about": "the document after W19",
+    "command": {
+      "find": "w",
+      "filter": {
+        "_id": {
+          "$numberInt": "4"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.w",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "4"
+            },
+            "a": [
+              {
+                "$numberInt": "9"
+              }
+            ]
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "W20",
+    "about": "$set a.1.b: 9 where a.1 is null",
+    "command": {
+      "update": "w",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "6"
+            }
+          },
+          "u": {
+            "$set": {
+              "a.1.b": {
+                "$numberInt": "9"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "0"
+      },
+      "n": {
+        "$numberInt": "0"
+      },
+      "writeErrors": [
+        {
+          "index": {
+            "$numberInt": "0"
+          },
+          "code": {
+            "$numberInt": "28"
+          },
+          "errmsg": "Failed to create the field '1' within the element specified by {1 : null}"
+        }
+      ]
+    }
+  },
+  {
+    "id": "W20-after",
+    "about": "the document after W20",
+    "command": {
+      "find": "w",
+      "filter": {
+        "_id": {
+          "$numberInt": "6"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.w",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "6"
+            },
+            "a": [
+              {
+                "b": {
+                  "$numberInt": "1"
+                }
+              },
+              null
+            ]
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "W21",
+    "about": "$set a.6000000: 9 (padding past the document size limit)",
+    "command": {
+      "update": "w",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "2"
+            }
+          },
+          "u": {
+            "$set": {
+              "a.6000000": {
+                "$numberInt": "9"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "0"
+      },
+      "n": {
+        "$numberInt": "0"
+      },
+      "writeErrors": [
+        {
+          "index": {
+            "$numberInt": "0"
+          },
+          "code": {
+            "$numberInt": "34"
+          },
+          "errmsg": "Backfilling is not possible for more than 1500000 elements."
+        }
+      ]
+    }
+  },
+  {
+    "id": "W21-after",
+    "about": "the document after W21",
+    "command": {
+      "find": "w",
+      "filter": {
+        "_id": {
+          "$numberInt": "2"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.w",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "2"
+            },
+            "a": [
+              {
+                "$numberInt": "1"
+              },
+              {
+                "$numberInt": "2"
+              }
+            ]
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "W22",
+    "about": "$set a.0.c: 9 (adding a field to an element)",
+    "command": {
+      "update": "w",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$set": {
+              "a.0.c": {
+                "$numberInt": "9"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "1"
+      },
+      "n": {
+        "$numberInt": "1"
+      }
+    }
+  },
+  {
+    "id": "W22-after",
+    "about": "the document after W22",
+    "command": {
+      "find": "w",
+      "filter": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.w",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            },
+            "a": [
+              {
+                "b": {
+                  "$numberInt": "1"
+                },
+                "c": {
+                  "$numberInt": "9"
+                }
+              },
+              {
+                "b": {
+                  "$numberInt": "2"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "W13",
+    "about": "$set a.0.b and a.0 together (conflict)",
+    "command": {
+      "update": "w",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$set": {
+              "a.0.b": {
+                "$numberInt": "9"
+              },
+              "a.0": {
+                "$numberInt": "1"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "0"
+      },
+      "n": {
+        "$numberInt": "0"
+      },
+      "writeErrors": [
+        {
+          "index": {
+            "$numberInt": "0"
+          },
+          "code": {
+            "$numberInt": "40"
+          },
+          "errmsg": "Modifying the path 'a.0' will result in a conflict occurring at 'a.0'"
+        }
+      ]
+    }
+  },
+  {
+    "id": "W13-after",
+    "about": "the document after W13",
+    "command": {
+      "find": "w",
+      "filter": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "array_paths_exp.w",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            },
+            "a": [
+              {
+                "b": {
+                  "$numberInt": "1"
+                }
+              },
+              {
+                "b": {
+                  "$numberInt": "2"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  }
+]
