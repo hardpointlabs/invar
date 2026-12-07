@@ -2018,7 +2018,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 [[package]]
 name = "piccolo"
 version = "0.3.3"
-source = "git+https://github.com/hardpointlabs/piccolo.git?rev=dedac234aad3a0ee2173f052cccfc5cfd2d0b642#dedac234aad3a0ee2173f052cccfc5cfd2d0b642"
+source = "git+https://github.com/hardpointlabs/piccolo.git?rev=692b83488c1c82b5791566bab899868147f9c754#692b83488c1c82b5791566bab899868147f9c754"
 dependencies = [
  "ahash",
  "anyhow",
