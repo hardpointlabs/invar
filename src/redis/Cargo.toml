@@ -13,8 +13,8 @@ dashmap = "6"
 futures = "0.3"
 gc-arena = "0.7"
 kv = { path = "../kv" }
-# hardpointlabs fork: carries Lua fixes (string method calls, patterns, table.remove) not in upstream 0.3.3
-piccolo = { git = "https://github.com/hardpointlabs/piccolo.git", rev = "dedac234aad3a0ee2173f052cccfc5cfd2d0b642" }
+# hardpointlabs fork
+piccolo = { git = "https://github.com/hardpointlabs/piccolo.git", rev = "692b83488c1c82b5791566bab899868147f9c754" }
 rand = "0.10.2"
 rmpv = "1"
 serde_json = { version = "1", features = ["raw_value"] }
