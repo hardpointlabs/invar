@@ -1,7 +1,7 @@
 //! Redis connection & server management commands.
 //!
 //! Port of the Go `redis/conn` package. These are mostly stubbed out for
-//! client compatibility (per `COMPATIBILITY.md`) plus a few real operations:
+//! client compatibility, plus a few real operations:
 //! `SELECT` for switching the connection's DB, `DBSIZE` for counting keys in
 //! the current namespace, `SAVE`/`BGSAVE` for flushing the store, and `WAIT`
 //! for awaiting durability of the connection's last write. `PING`

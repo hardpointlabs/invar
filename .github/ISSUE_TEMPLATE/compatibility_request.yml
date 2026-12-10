@@ -6,11 +6,10 @@ body:
   - type: markdown
     attributes:
       value: |
-        Check [COMPATIBILITY.md](../../COMPATIBILITY.md) first. If the command is
-        marked 🚧 (not yet implemented), consider opening a PR directly instead — see
-        CONTRIBUTING.md. This template is the right place for 🚫 commands (make the
-        case for why it should be reconsidered) or for anything marked ✅ that isn't
-        actually behaving correctly.
+        If the command is marked 🚧 (not yet implemented), consider opening a PR
+        directly instead — see CONTRIBUTING.md. This template is the right place for
+        🚫 commands (make the case for why it should be reconsidered) or for anything
+        marked ✅ that isn't actually behaving correctly.
 
   - type: input
     id: command
@@ -23,7 +22,7 @@ body:
   - type: dropdown
     id: status
     attributes:
-      label: Current status in COMPATIBILITY.md
+      label: Current status
       options:
         - "🚫 marked no plan to implement — I want to make the case for it"
         - "🚧 marked as unimplemented - I want to implement it / I have questions"
@@ -46,11 +45,3 @@ body:
     attributes:
       label: Current behavior, if applicable
       description: For "incorrect" or "partial" reports — what actually happens vs. what you expected
-
-  - type: checkboxes
-    id: checks
-    attributes:
-      label: Checklist
-      options:
-        - label: I checked COMPATIBILITY.md before filing this
-          required: true

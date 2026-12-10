@@ -7,8 +7,7 @@ body:
     attributes:
       value: |
         For a missing or misbehaving Redis/MongoDB command specifically, please use the
-        "Compatibility" template instead — it's a better fit and easier to track against
-        COMPATIBILITY.md.
+        "Compatibility" template instead — it's a better fit and easier to track.
 
   - type: textarea
     id: problem
