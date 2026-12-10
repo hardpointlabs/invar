@@ -1440,12 +1440,7 @@ mod tests {
     #[tokio::test]
     async fn string_method_call_survives_overwriting_string_global() {
         // Method lookup must not depend on the `string` global, which scripts can reassign.
-        let reply = exec(eval_op(
-            "string = nil; return ('abc'):upper()",
-            &[],
-            &[],
-        ))
-        .await;
+        let reply = exec(eval_op("string = nil; return ('abc'):upper()", &[], &[])).await;
         assert_eq!(expect_bulk(&reply).as_deref(), Some(b"ABC".as_slice()));
     }
 
