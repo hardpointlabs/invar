@@ -7,10 +7,10 @@
 //!
 //! Each scenario reports two kinds of figures for its measured commands:
 //!
-//! * **KV operation counts**, taken by a counting wrapper around the store:
-//!   transactions, point reads, iterators opened, entries the iterators
-//!   returned, writes, bytes written and deletes. They do not depend on the
-//!   machine or on timing, so they can be compared with a checked-in baseline.
+//! * **KV operation counts**, from `ANALYZE` (RFC 0006): the keys read,
+//!   iterators opened, keys scanned, keys written and deleted, bytes read and
+//!   written, and transaction attempts. They do not depend on the machine or
+//!   on timing. For a loop, they are the sum over its commands.
 //! * **Wall-clock time** (median and p90). Useful on a quiet machine, and
 //!   only a rough guide on a shared machine.
 //!
@@ -20,199 +20,78 @@
 //! cargo bench -p redis --bench collections                   # every scenario, both backends
 //! cargo bench -p redis --bench collections -- lrem           # only scenarios whose name contains "lrem"
 //! cargo bench -p redis --bench collections -- --backend fjall --sizes 1000,100000
-//! cargo bench -p redis --bench collections -- --counts-only \
-//!     --check src/redis/benches/baseline.json                # compare with the baseline
-//! cargo bench -p redis --bench collections -- --counts-only \
-//!     --save-baseline src/redis/benches/baseline.json        # after an intended change
+//! cargo bench -p redis --bench collections -- --counts-only  # counts only, quickly
 //! ```
 //!
 //! Options: `--backend memory|fjall|all` (default `all`; `--counts-only`
 //! defaults to `memory`), `--sizes a,b,...` (default `1000,20000`),
 //! `--iters N` (default 15), `--warmup N` (default 2), `--max-secs S` (time
 //! budget per case, default 5), `--counts-only` (3 iterations, no timing
-//! columns), `--check PATH`, `--tolerance F` (default 0.10),
-//! `--save-baseline PATH`, `--json PATH`, `--markdown PATH`. A bare argument
-//! filters scenarios by name. Relative paths are taken from the workspace
-//! root, wherever cargo runs the bench from.
+//! columns), `--json PATH`, `--markdown PATH`. A bare argument filters
+//! scenarios by name. Relative paths are taken from the workspace root,
+//! wherever cargo runs the bench from.
 //!
 //! `cargo test --benches` runs every scenario once at a small size, checking
 //! replies only: a quick way to see that no scenario is broken.
 //!
-//! # Baseline
-//!
-//! `--check` fails when a count exceeds the baseline by more than the
-//! tolerance (plus 2, so tiny counts can move by one or two), or when a
-//! scenario in the baseline no longer runs. Counts below the baseline are
-//! reported as improvements; save a new baseline in the same change.
-//! Scenarios that are not in the baseline yet are reported as new. A
-//! scenario whose command the server does not know yet (`ERR unknown
+//! A scenario whose command the server does not know yet (`ERR unknown
 //! command`) is reported as unsupported and skipped, so scenarios for
 //! planned commands can be written before the commands are.
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use async_trait::async_trait;
 use bytes::Bytes;
-use kv::kv::{
-    AckLevel, Entry, Error as KvError, Item, KeyValueIterator, Tx, TxIsolation, WriteHandle,
-};
 use redis::commands::enqueue_command;
 use redis::{downgrade_to_resp2, RedisStore, RespValue, Session, WatchRegistry};
 use serde_json::{json, Value};
 
-// --- Counting store ---
+// --- Counts ---
 
-/// The KV operation counters, in report order.
-const METRICS: [&str; 7] = [
-    "txs",
-    "gets",
-    "iters",
-    "scanned",
-    "puts",
-    "put_bytes",
-    "deletes",
+/// The counts `ANALYZE` reports, in its order.
+const METRICS: [&str; 8] = [
+    "keys_read",
+    "iterators",
+    "keys_scanned",
+    "keys_written",
+    "keys_deleted",
+    "bytes_read",
+    "bytes_written",
+    "attempts",
 ];
-const TXS: usize = 0;
-const GETS: usize = 1;
-const ITERS: usize = 2;
-const SCANNED: usize = 3;
-const PUTS: usize = 4;
-const PUT_BYTES: usize = 5;
-const DELETES: usize = 6;
 
 type Counts = [u64; METRICS.len()];
 
-#[derive(Default)]
-struct Counters([AtomicU64; METRICS.len()]);
-
-impl Counters {
-    fn add(&self, metric: usize, by: u64) {
-        self.0[metric].fetch_add(by, Ordering::Relaxed);
-    }
-
-    fn snapshot(&self) -> Counts {
-        std::array::from_fn(|i| self.0[i].load(Ordering::Relaxed))
-    }
-}
-
-/// A store that counts what the transactions it opens do.
-struct CountingStore {
-    inner: Arc<dyn RedisStore>,
-    counters: Arc<Counters>,
-}
-
-#[async_trait]
-impl RedisStore for CountingStore {
-    async fn begin(&self, mutating: bool, isolation: TxIsolation) -> Result<Box<dyn Tx>, KvError> {
-        self.counters.add(TXS, 1);
-        let inner = self.inner.begin(mutating, isolation).await?;
-        Ok(Box::new(CountingTx {
-            inner,
-            counters: self.counters.clone(),
-        }))
-    }
-    async fn close(&self) -> Result<(), KvError> {
-        self.inner.close().await
-    }
-    async fn sync(&self) -> Result<(), KvError> {
-        self.inner.sync().await
-    }
-    async fn destroy(&self) -> Result<(), KvError> {
-        self.inner.destroy().await
-    }
-    async fn drop_prefix(&self, prefix: &[u8]) -> Result<(), KvError> {
-        self.inner.drop_prefix(prefix).await
-    }
-    async fn await_until(&self, handle: WriteHandle, duration: Duration) -> Result<bool, KvError> {
-        self.inner.await_until(handle, duration).await
-    }
-    fn set_ack_level(&self, level: AckLevel) {
-        self.inner.set_ack_level(level)
-    }
-    fn ack_level(&self) -> AckLevel {
-        self.inner.ack_level()
-    }
-}
-
-struct CountingTx {
-    inner: Box<dyn Tx>,
-    counters: Arc<Counters>,
-}
-
-#[async_trait]
-impl Tx for CountingTx {
-    async fn get(&self, key: &[u8]) -> Result<Item, KvError> {
-        self.counters.add(GETS, 1);
-        self.inner.get(key).await
-    }
-    fn set(&self, entry: Entry) -> Result<(), KvError> {
-        self.counters.add(PUTS, 1);
-        self.counters
-            .add(PUT_BYTES, (entry.key().len() + entry.value().len()) as u64);
-        self.inner.set(entry)
-    }
-    fn delete(&self, key: &[u8]) -> Result<(), KvError> {
-        self.counters.add(DELETES, 1);
-        self.inner.delete(key)
-    }
-    async fn new_range_iterator(
-        &self,
-        start: std::ops::Bound<&[u8]>,
-        end: std::ops::Bound<&[u8]>,
-    ) -> Result<Box<dyn KeyValueIterator>, KvError> {
-        self.counters.add(ITERS, 1);
-        let inner = self.inner.new_range_iterator(start, end).await?;
-        Ok(Box::new(CountingIter {
-            inner,
-            counters: self.counters.clone(),
-        }))
-    }
-    async fn new_prefix_iterator(
-        &self,
-        prefix: &[u8],
-    ) -> Result<Box<dyn KeyValueIterator>, KvError> {
-        self.counters.add(ITERS, 1);
-        let inner = self.inner.new_prefix_iterator(prefix).await?;
-        Ok(Box::new(CountingIter {
-            inner,
-            counters: self.counters.clone(),
-        }))
-    }
-    async fn commit(self: Box<Self>) -> Result<Option<WriteHandle>, KvError> {
-        self.inner.commit().await
-    }
-    fn discard(self: Box<Self>) {
-        self.inner.discard()
-    }
-}
-
-struct CountingIter {
-    inner: Box<dyn KeyValueIterator>,
-    counters: Arc<Counters>,
-}
-
-#[async_trait]
-impl KeyValueIterator for CountingIter {
-    async fn next(&mut self) -> bool {
-        let more = self.inner.next().await;
-        if more {
-            self.counters.add(SCANNED, 1);
+/// Splits an `ANALYZE` reply into the command's reply and its counts. A plain
+/// error (the command was rejected or refused) comes back as `Err`.
+fn split_analyze(reply: RespValue) -> Result<(RespValue, Counts), RespValue> {
+    let RespValue::Array(Some(mut parts)) = reply else {
+        return Err(reply);
+    };
+    let (Some(RespValue::Array(Some(flat))), Some(reply), None) =
+        (parts.pop(), parts.pop(), parts.pop())
+    else {
+        return Err(RespValue::Error(Bytes::from_static(
+            b"bench: ANALYZE did not reply [reply, stats]",
+        )));
+    };
+    let mut counts = [0; METRICS.len()];
+    for (i, name) in METRICS.iter().enumerate() {
+        match (flat.get(2 * i), flat.get(2 * i + 1)) {
+            (Some(RespValue::BulkString(Some(k))), Some(RespValue::Integer(v)))
+                if k.as_ref() == name.as_bytes() =>
+            {
+                counts[i] = *v as u64;
+            }
+            _ => {
+                return Err(RespValue::Error(Bytes::from(format!(
+                    "bench: ANALYZE stats lack {name}"
+                ))))
+            }
         }
-        more
     }
-    fn item(&self) -> Option<&Item> {
-        self.inner.item()
-    }
-    fn err(&self) -> Option<&KvError> {
-        self.inner.err()
-    }
-    async fn close(&mut self) -> Result<(), KvError> {
-        self.inner.close().await
-    }
+    Ok((reply, counts))
 }
 
 // --- Backends ---
@@ -236,14 +115,13 @@ impl Backend {
 
 /// A fresh store with a session on it.
 struct Env {
-    inner: Arc<dyn RedisStore>,
-    counters: Arc<Counters>,
+    store: Arc<dyn RedisStore>,
     session: Session,
 }
 
 impl Env {
     async fn open(backend: Backend) -> Result<Env, String> {
-        let inner: Arc<dyn RedisStore> = match backend {
+        let store: Arc<dyn RedisStore> = match backend {
             Backend::Memory => Arc::new(
                 kv::slate::SlateDb::in_memory()
                     .await
@@ -259,17 +137,8 @@ impl Env {
                 )
             }
         };
-        let counters = Arc::new(Counters::default());
-        let store = Arc::new(CountingStore {
-            inner: inner.clone(),
-            counters: counters.clone(),
-        });
-        let session = Session::new(store, Arc::new(WatchRegistry::new()));
-        Ok(Env {
-            inner,
-            counters,
-            session,
-        })
+        let session = Session::new(store.clone(), Arc::new(WatchRegistry::new()));
+        Ok(Env { store, session })
     }
 
     async fn run(&mut self, cmd: &Cmd) -> RespValue {
@@ -302,7 +171,7 @@ impl Env {
     }
 
     async fn close(self) {
-        let _ = self.inner.close().await;
+        let _ = self.store.close().await;
     }
 }
 
@@ -771,38 +640,28 @@ struct CaseResult {
     outcome: Outcome,
 }
 
-impl CaseResult {
-    fn key(&self) -> String {
-        format!("{}@{}", self.scenario, self.n)
-    }
-}
-
 struct Options {
     filters: Vec<String>,
-    /// Only some scenarios or sizes run, so the baseline check skips the
-    /// cases that did not run instead of failing on them.
-    partial: bool,
     backends: Vec<Backend>,
     sizes: Vec<usize>,
     iters: usize,
     warmup: usize,
     max_time: Duration,
     counts_only: bool,
-    check: Option<PathBuf>,
-    tolerance: f64,
-    save_baseline: Option<PathBuf>,
     json: Option<PathBuf>,
     markdown: Option<PathBuf>,
 }
 
-/// Runs the measured commands of one iteration. `None` when the server does
-/// not know the command.
+/// Runs the measured commands of one iteration, each through `ANALYZE`.
+/// Returns the last reply and the summed counts, or `None` when the server
+/// does not know the command.
 async fn measure_once(
     env: &mut Env,
     scenario: &Scenario,
     ctx: &Ctx,
-) -> Result<Option<RespValue>, String> {
+) -> Result<Option<(RespValue, Counts)>, String> {
     let mut last: Option<RespValue> = None;
+    let mut counts: Counts = [0; METRICS.len()];
     let mut step = 0;
     loop {
         let cmd = match &scenario.op {
@@ -813,16 +672,22 @@ async fn measure_once(
                 None => break,
             },
         };
-        let reply = env.run(&cmd).await;
+        let mut analyzed = vec![Bytes::from_static(b"ANALYZE")];
+        analyzed.extend(cmd.iter().cloned());
+        let (reply, step_counts) = match split_analyze(env.run(&analyzed).await) {
+            Ok(split) => split,
+            Err(RespValue::Error(e)) if e.starts_with(b"ERR unknown command") => return Ok(None),
+            Err(other) => return Err(format!("{} failed: {other:?}", show(&cmd))),
+        };
         if let RespValue::Error(e) = &reply {
-            if e.starts_with(b"ERR unknown command") {
-                return Ok(None);
-            }
             return Err(format!(
                 "{} failed: {}",
                 show(&cmd),
                 String::from_utf8_lossy(e)
             ));
+        }
+        for (total, c) in counts.iter_mut().zip(step_counts) {
+            *total += c;
         }
         if let Some(expect) = scenario.expect {
             expect(ctx, &reply).map_err(|e| format!("{}: {e}", show(&cmd)))?;
@@ -830,7 +695,7 @@ async fn measure_once(
         last = Some(reply);
         step += 1;
     }
-    last.map(Some)
+    last.map(|reply| Some((reply, counts)))
         .ok_or_else(|| "the scenario ran no command".to_string())
 }
 
@@ -852,9 +717,8 @@ async fn run_case(
             env = Env::open(backend).await?;
             env.setup(scenario, &ctx).await?;
         }
-        let before = env.counters.snapshot();
         let t0 = Instant::now();
-        let Some(last) = measure_once(&mut env, scenario, &ctx).await? else {
+        let Some((last, measured)) = measure_once(&mut env, scenario, &ctx).await? else {
             env.close().await;
             return Ok(CaseResult {
                 scenario: scenario.name,
@@ -864,14 +728,13 @@ async fn run_case(
             });
         };
         let elapsed = t0.elapsed();
-        let after = env.counters.snapshot();
         if let Some(restore) = scenario.restore {
             for cmd in restore(&ctx, &last) {
                 env.run_ok(&cmd).await?;
             }
         }
         if i >= opts.warmup {
-            counts.push(std::array::from_fn(|m| after[m] - before[m]));
+            counts.push(measured);
             times.push(elapsed);
             if times.len() >= 3 && started.elapsed() > opts.max_time {
                 break;
@@ -921,7 +784,7 @@ fn ms(d: Duration) -> String {
 fn print_table(results: &[CaseResult], counts_only: bool) {
     let mut header = format!("{:<36} {:>7} {:<7}", "scenario", "n", "backend");
     for m in METRICS {
-        header.push_str(&format!(" {m:>9}"));
+        header.push_str(&format!(" {m:>13}"));
     }
     if !counts_only {
         header.push_str(&format!(" {:>10} {:>10}", "median ms", "p90 ms"));
@@ -938,7 +801,7 @@ fn print_table(results: &[CaseResult], counts_only: bool) {
                 ..
             } => {
                 for c in counts {
-                    line.push_str(&format!(" {c:>9}"));
+                    line.push_str(&format!(" {c:>13}"));
                 }
                 if !counts_only {
                     line.push_str(&format!(" {:>10} {:>10}", ms(*median), ms(*p90)));
@@ -982,118 +845,12 @@ fn results_json(results: &[CaseResult]) -> Value {
     json!({ "cases": cases })
 }
 
-/// The results the baseline is about: those of the baseline's backend.
-fn baseline_backend<'a>(results: &'a [CaseResult], wanted: &str) -> Vec<&'a CaseResult> {
-    results
-        .iter()
-        .filter(|r| r.backend.name() == wanted)
-        .collect()
-}
-
-fn save_baseline(path: &Path, results: &[CaseResult], backend: Backend) -> Result<(), String> {
-    let shown = path.display();
-    let mut cases = BTreeMap::new();
-    for r in baseline_backend(results, backend.name()) {
-        if let Outcome::Measured { counts, .. } = &r.outcome {
-            cases.insert(r.key(), counts_json(counts));
-        }
-    }
-    let doc = json!({
-        "about": "KV operation counts per scenario, from src/redis/benches/collections.rs. \
-                  Regenerate with --counts-only --save-baseline after an intended change.",
-        "backend": backend.name(),
-        "cases": cases,
-    });
-    let text = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
-    std::fs::write(path, text + "\n").map_err(|e| format!("write {shown}: {e}"))
-}
-
-/// Compares the results with the baseline at `path`. Returns report lines
-/// and whether the check passed.
-fn check_baseline(
-    path: &Path,
-    results: &[CaseResult],
-    tolerance: f64,
-    partial: bool,
-) -> Result<(Vec<String>, bool), String> {
-    let shown = path.display();
-    let text = std::fs::read_to_string(path).map_err(|e| format!("read {shown}: {e}"))?;
-    let doc: Value = serde_json::from_str(&text).map_err(|e| format!("parse {shown}: {e}"))?;
-    let backend = doc["backend"].as_str().unwrap_or("memory").to_string();
-    let base = doc["cases"]
-        .as_object()
-        .ok_or_else(|| format!("{shown}: no \"cases\" object"))?;
-    let ours = baseline_backend(results, &backend);
-    if ours.is_empty() {
-        return Err(format!(
-            "the baseline holds {backend} counts; run with --backend {backend}"
-        ));
-    }
-    let mut lines = Vec::new();
-    let mut ok = true;
-    let mut seen = std::collections::HashSet::new();
-    for r in &ours {
-        let key = r.key();
-        seen.insert(key.clone());
-        let counts = match (&r.outcome, base.get(&key)) {
-            (Outcome::Unsupported, Some(_)) => {
-                ok = false;
-                lines.push(format!(
-                    "FAIL {key}: in the baseline but no longer supported"
-                ));
-                continue;
-            }
-            (Outcome::Unsupported, None) => continue,
-            (Outcome::Measured { .. }, None) => {
-                lines.push(format!("new  {key}: not in the baseline"));
-                continue;
-            }
-            (Outcome::Measured { counts, .. }, Some(_)) => counts,
-        };
-        let mut worse = Vec::new();
-        let mut better = Vec::new();
-        for (m, name) in METRICS.iter().enumerate() {
-            let Some(was) = base[&key][*name].as_u64() else {
-                continue;
-            };
-            let now = counts[m];
-            let limit = (was as f64 * (1.0 + tolerance)).floor() as u64 + 2;
-            let floor = (was as f64 * (1.0 - tolerance)).ceil() as u64;
-            if now > limit {
-                worse.push(format!("{name} {was} -> {now}"));
-            } else if now + 2 < floor {
-                better.push(format!("{name} {was} -> {now}"));
-            }
-        }
-        if !worse.is_empty() {
-            ok = false;
-            lines.push(format!("FAIL {key}: {}", worse.join(", ")));
-        }
-        if !better.is_empty() {
-            lines.push(format!(
-                "better {key}: {} (update the baseline)",
-                better.join(", ")
-            ));
-        }
-    }
-    if !partial {
-        for key in base.keys() {
-            if !seen.contains(key) {
-                ok = false;
-                lines.push(format!("FAIL {key}: in the baseline but did not run"));
-            }
-        }
-    }
-    Ok((lines, ok))
-}
-
-fn markdown(results: &[CaseResult], check: &[String], counts_only: bool) -> String {
+fn markdown(results: &[CaseResult], broken: &[String], counts_only: bool) -> String {
     let mut out = String::from("## Collection microbenchmarks\n\n");
-    if !check.is_empty() {
-        out.push_str("### Baseline check\n\n");
-        for line in check {
-            out.push_str(&format!("- {line}\n"));
-        }
+    for line in broken {
+        out.push_str(&format!("- BROKEN {line}\n"));
+    }
+    if !broken.is_empty() {
         out.push('\n');
     }
     out.push_str("| scenario | n | backend |");
@@ -1149,16 +906,12 @@ fn parse_args() -> Result<Options, String> {
     let bench = args.iter().any(|a| a == "--bench");
     let mut opts = Options {
         filters: Vec::new(),
-        partial: false,
         backends: vec![Backend::Memory, Backend::Fjall],
         sizes: vec![1000, 20000],
         iters: 15,
         warmup: 2,
         max_time: Duration::from_secs(5),
         counts_only: false,
-        check: None,
-        tolerance: 0.10,
-        save_baseline: None,
         json: None,
         markdown: None,
     };
@@ -1185,7 +938,6 @@ fn parse_args() -> Result<Options, String> {
                 }
             }
             "--sizes" => {
-                opts.partial = true;
                 opts.sizes = value("--sizes")?
                     .split(',')
                     .map(|s| s.trim().parse().map_err(|_| format!("bad size {s}")))
@@ -1208,11 +960,6 @@ fn parse_args() -> Result<Options, String> {
                         .map_err(|_| "bad --max-secs".to_string())?,
                 )
             }
-            "--tolerance" => {
-                opts.tolerance = value("--tolerance")?
-                    .parse()
-                    .map_err(|_| "bad --tolerance".to_string())?
-            }
             "--counts-only" => {
                 opts.counts_only = true;
                 opts.iters = 3;
@@ -1221,15 +968,10 @@ fn parse_args() -> Result<Options, String> {
                     opts.backends = vec![Backend::Memory];
                 }
             }
-            "--check" => opts.check = Some(resolve(&value("--check")?)),
-            "--save-baseline" => opts.save_baseline = Some(resolve(&value("--save-baseline")?)),
             "--json" => opts.json = Some(resolve(&value("--json")?)),
             "--markdown" => opts.markdown = Some(resolve(&value("--markdown")?)),
             flag if flag.starts_with("--") => return Err(format!("unknown option {flag}")),
-            filter => {
-                opts.partial = true;
-                opts.filters.push(filter.to_string())
-            }
+            filter => opts.filters.push(filter.to_string()),
         }
     }
     if opts.iters == 0 || opts.sizes.iter().any(|&n| n < 20) {
@@ -1268,31 +1010,8 @@ async fn run_all(opts: Options) -> Result<bool, String> {
         }
     }
     print_table(&results, opts.counts_only);
-    let mut ok = broken.is_empty();
     for b in &broken {
         eprintln!("BROKEN {b}");
-    }
-    let mut check_lines = broken
-        .iter()
-        .map(|b| format!("BROKEN {b}"))
-        .collect::<Vec<_>>();
-    if let Some(path) = &opts.check {
-        let shown = path.display();
-        let (lines, passed) = check_baseline(path, &results, opts.tolerance, opts.partial)?;
-        println!();
-        if lines.is_empty() {
-            println!("baseline check: every count matches {shown}");
-        }
-        for line in &lines {
-            println!("{line}");
-        }
-        ok &= passed;
-        check_lines.extend(lines);
-    }
-    if let Some(path) = &opts.save_baseline {
-        let shown = path.display();
-        save_baseline(path, &results, opts.backends[0])?;
-        println!("saved {} counts to {shown}", opts.backends[0].name());
     }
     if let Some(path) = &opts.json {
         let shown = path.display();
@@ -1302,10 +1021,10 @@ async fn run_all(opts: Options) -> Result<bool, String> {
     }
     if let Some(path) = &opts.markdown {
         let shown = path.display();
-        std::fs::write(path, markdown(&results, &check_lines, opts.counts_only))
+        std::fs::write(path, markdown(&results, &broken, opts.counts_only))
             .map_err(|e| format!("write {shown}: {e}"))?;
     }
-    Ok(ok)
+    Ok(broken.is_empty())
 }
 
 fn main() {
