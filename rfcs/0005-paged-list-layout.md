@@ -342,9 +342,10 @@ cardinalities in the sentinels:
   about the sum of the input sizes in scanned entries and no point reads.
 
 A point read costs about as much as 4-12 scanned entries on the measured backends (*Motivation*), so
-merging wins when the inputs are within roughly that factor of each other in size. Both strategies stream: `SINTERCARD` never
-builds the intersection, and with `LIMIT` both stop at the limit-th match. `SINTERCARD` with one key is
-`SCARD`, which is one sentinel read. Merging relies on the shared order of the store-wide hash key.
+merging wins when the inputs are within roughly that factor of each other in size. Both strategies
+stream: `SINTERCARD` never builds the intersection, and with `LIMIT` both stop at the limit-th match.
+`SINTERCARD` with one key is `SCARD`, which is one sentinel read. Merging relies on the shared order of
+the store-wide hash key.
 
 Sorted sets need no change for this. Their member index (`<namespace>:member:<member>`) is ordered by raw
 member bytes in every sorted set, so `ZINTER`, `ZINTERSTORE`, `ZINTERCARD`, `ZDIFF` and `ZDIFFSTORE` can
@@ -356,7 +357,8 @@ smallest.
 factor. But a set's dominant operations are point operations: with pages each would become a page
 read-modify-write, and each intersection probe a page read. Finding a member's page by hash also needs
 bucket splitting as the set grows (extendible or linear hashing). The measured gaps above are full reads
-that answer about one element, and those go away without pages. Revisit if a workload made of full reads shows up.
+that answer about one element, and those go away without pages. Revisit if a workload made of full
+reads shows up.
 
 ## Sorted sets
 
@@ -423,18 +425,17 @@ Not in scope. Hashes use the same one-entry-per-field layout as sets, so the set
   bounded op is compared with the old full-read result on random sets with duplicate scores.
 * **Intersections**: model tests of probe and merge against each other and against a `HashSet` oracle,
   over inputs of mixed sizes, including `LIMIT` and inputs that are missing or of the wrong type.
+* **Operation counts**: the `ANALYZE` cases in `./test/redis-commands.json` (RFC 0006) pin the KV
+  operations of list, set and sorted-set commands in the current layout. Each part of this RFC updates
+  the cases it lowers, in the same change, which makes the reduction visible in review.
 * **Benchmarks**: `src/redis/benches/collections.rs` runs about 55 scenarios over lists, sets and sorted
-  sets, written as Redis commands and so independent of the layout. They report KV operation counts
-  (transactions, point reads, iterators, scanned entries, writes, bytes written, deletes) and wall-clock
-  time. The counts are deterministic and identical on both backends. `src/redis/benches/baseline.json`
-  records them for the current layout, and running the benchmarks with `--check` before and after each
-  part of this RFC shows the reduction. They are not run in CI. RFC 0006 proposes exposing the same counts
-  through an `ANALYZE` command. The
-  `SINTERCARD`, `ZINTERCARD`, `SMISMEMBER` and `LMOVE` scenarios are skipped as unsupported until those
-  commands exist. The *Expected outcome* estimates are confirmed or corrected against the timings these
-  benchmarks report.
-* The integration suites (`./test`) must pass unchanged, since behaviour does not change. The BullMQ suite
-  is re-run before merge.
+  sets, written as Redis commands and so independent of the layout. They report `ANALYZE`'s counts and
+  wall-clock time, at sizes the integration cases do not reach. They are run by hand before and after
+  each part of this RFC, not in CI. The `SINTERCARD`, `ZINTERCARD`, `SMISMEMBER` and `LMOVE` scenarios
+  are skipped as unsupported until those commands exist. The *Expected outcome* estimates are confirmed
+  or corrected against the timings these benchmarks report.
+* The integration suites (`./test`) must pass unchanged apart from the `ANALYZE` counts, since behaviour
+  does not change. The BullMQ suite is re-run before merge.
 
 # Drawbacks
 
