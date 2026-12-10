@@ -17,13 +17,17 @@
 
 use std::cell::UnsafeCell;
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use gc_arena::Collect;
+use piccolo::compiler::{compile_chunk, parse_chunk, CompiledPrototype, StringInterner};
 use piccolo::Error as PicError;
-use piccolo::{Callback, CallbackReturn, Closure, Context, Executor, Fuel, Lua, Stack, Value};
+use piccolo::{
+    Callback, CallbackReturn, Closure, CompilerError, Context, Executor, Fuel, FunctionPrototype,
+    Lua, Stack, Value,
+};
 use sha1::{Digest, Sha1};
 
 use crate::commands::dispatch_command;
@@ -61,6 +65,152 @@ fn cache_script(script: &[u8]) -> String {
 /// Looks up a cached script by its SHA1 hex digest.
 fn lookup_script(sha1: &str) -> Option<Bytes> {
     script_cache().lock().unwrap().get(sha1).cloned()
+}
+
+/// A script compiled to piccolo bytecode.
+///
+/// Unlike a [`piccolo::FunctionPrototype`], it holds no GC pointers: its
+/// strings are `Arc<[u8]>`, so it is `Send + Sync` and one compiled copy can be
+/// shared by every connection, whichever thread runs it. Each run converts it
+/// into a prototype inside that run's own fresh [`Lua`] arena, so scripts stay
+/// isolated from one another exactly as when every run compiled from source.
+type CompiledScript = CompiledPrototype<Arc<[u8]>>;
+
+/// Interns a script's strings as `Arc<[u8]>` while compiling it outside any
+/// Lua arena, deduplicating repeated identifiers and literals.
+#[derive(Default)]
+struct SharedInterner(HashSet<Arc<[u8]>>);
+
+impl StringInterner for SharedInterner {
+    type String = Arc<[u8]>;
+
+    fn intern(&mut self, s: &[u8]) -> Arc<[u8]> {
+        if let Some(existing) = self.0.get(s) {
+            return existing.clone();
+        }
+        let s: Arc<[u8]> = Arc::from(s);
+        self.0.insert(s.clone());
+        s
+    }
+}
+
+/// Parses and compiles `source`, as [`Closure::load`] does, but into an
+/// arena-independent [`CompiledScript`].
+fn compile_script(source: &[u8]) -> Result<CompiledScript, CompilerError> {
+    let mut interner = SharedInterner::default();
+    let chunk = parse_chunk(source, &mut interner)?;
+    Ok(compile_chunk(&chunk, &mut interner)?)
+}
+
+/// Approximate heap footprint of a compiled script, used to bound the cache.
+fn compiled_size(script: &CompiledScript) -> usize {
+    use std::mem::size_of;
+    let strings: usize = script
+        .constants
+        .iter()
+        .map(|c| match c {
+            piccolo::Constant::String(s) => s.len(),
+            _ => 0,
+        })
+        .sum();
+    size_of::<CompiledScript>()
+        + script.constants.len() * size_of::<piccolo::Constant<Arc<[u8]>>>()
+        + strings
+        + script.opcodes.len() * size_of::<piccolo::opcode::OpCode>()
+        + script.opcode_line_numbers.len() * size_of::<(usize, piccolo::compiler::LineNumber)>()
+        + script.upvalues.len() * size_of::<piccolo::types::UpValueDescriptor>()
+        + script
+            .prototypes
+            .iter()
+            .map(|p| compiled_size(p))
+            .sum::<usize>()
+}
+
+/// Memory budget for compiled scripts. Far above what a real workload keeps
+/// hot (BullMQ's 64 scripts compile to about 440 KiB, close to their source
+/// size), while a client sending a stream of distinct scripts can't grow it
+/// without bound.
+const COMPILED_CACHE_BUDGET: usize = 16 * 1024 * 1024;
+
+/// Compiled scripts keyed by the SHA1 hex digest of their source, holding at
+/// most `budget` bytes (as estimated by [`compiled_size`]).
+struct CompiledCache {
+    entries: HashMap<String, (Arc<CompiledScript>, usize)>,
+    bytes: usize,
+    budget: usize,
+}
+
+impl CompiledCache {
+    fn new(budget: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            bytes: 0,
+            budget,
+        }
+    }
+
+    fn get(&self, sha1: &str) -> Option<Arc<CompiledScript>> {
+        self.entries.get(sha1).map(|(script, _)| script.clone())
+    }
+
+    /// Caches `script` under `sha1` and returns the cached copy. If another
+    /// caller cached the same script first, that copy is kept and returned
+    /// (both were compiled from the same source, so they are identical).
+    ///
+    /// Makes room by evicting arbitrary entries; a script too large for the
+    /// whole budget is returned without being cached. Evicting only costs a
+    /// recompile on the script's next run: a run holds its own `Arc`, so an
+    /// entry evicted mid-run stays alive until that run ends.
+    fn insert(&mut self, sha1: &str, script: Arc<CompiledScript>) -> Arc<CompiledScript> {
+        if let Some((existing, _)) = self.entries.get(sha1) {
+            return existing.clone();
+        }
+        let size = compiled_size(&script);
+        if size > self.budget {
+            return script;
+        }
+        while self.bytes + size > self.budget {
+            let Some(victim) = self.entries.keys().next().cloned() else {
+                break;
+            };
+            if let Some((_, freed)) = self.entries.remove(&victim) {
+                self.bytes -= freed;
+            }
+        }
+        self.bytes += size;
+        self.entries.insert(sha1.to_owned(), (script.clone(), size));
+        script
+    }
+}
+
+/// The process-wide compiled-script cache, shared by every connection.
+///
+/// The lock is only held to look up or insert an entry: never while compiling,
+/// and never while a script runs. A script can therefore run a nested `EVAL`
+/// through `redis.call()` on the same thread without deadlocking, and
+/// concurrent clients only contend for the duration of a map operation.
+fn compiled_cache() -> &'static RwLock<CompiledCache> {
+    static CACHE: OnceLock<RwLock<CompiledCache>> = OnceLock::new();
+    CACHE.get_or_init(|| RwLock::new(CompiledCache::new(COMPILED_CACHE_BUDGET)))
+}
+
+/// Returns the compiled form of `source`, whose SHA1 hex digest is `sha1`,
+/// compiling and caching it on first use. Compile errors are not cached.
+fn compiled_script(sha1: &str, source: &[u8]) -> Result<Arc<CompiledScript>, CompilerError> {
+    let cached = compiled_cache()
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(sha1);
+    if let Some(script) = cached {
+        return Ok(script);
+    }
+    // Compile without holding the lock. Connections racing on a script that
+    // isn't cached yet may each compile it; `insert` keeps the first copy.
+    let script = Arc::new(compile_script(source)?);
+    Ok(compiled_cache()
+        .write()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(sha1, script))
 }
 
 /// Approximate VM-instruction budget granted to the interpreter between
@@ -424,7 +574,7 @@ impl DbOp for EvalOp {
                 argv = argv.len(),
                 "eval script",
             );
-            let result = run_script(self, tx);
+            let result = run_script(self, &sha1, tx);
             match &result {
                 Ok((r, _)) => tracing::debug!(%sha1, reply = %debug_fmt(r), "eval ok"),
                 Err(e) => tracing::warn!(%sha1, error = %e, "eval failed"),
@@ -482,7 +632,7 @@ impl WireOp for EvalWire {
 /// The `op`'s store, registry and DB, along with `tx`, are used to create the
 /// `redis.call()` / `redis.pcall()` functions available to the script. The keys
 /// those calls write are left in `op.written_keys`.
-fn run_script(op: &EvalOp, tx: &dyn Tx) -> Result<(EvalResult, Vec<Claim>), DbError> {
+fn run_script(op: &EvalOp, sha1: &str, tx: &dyn Tx) -> Result<(EvalResult, Vec<Claim>), DbError> {
     let EvalOp {
         script,
         keys,
@@ -492,20 +642,31 @@ fn run_script(op: &EvalOp, tx: &dyn Tx) -> Result<(EvalResult, Vec<Claim>), DbEr
         current_db,
         written_keys,
     } = op;
-    let script: &[u8] = script;
+    // Compile the script, or reuse its cached compiled form. A failure here
+    // is a syntax error, distinct from a runtime error.
+    let compiled = compiled_script(sha1, script)
+        .map_err(|err| DbError::Redis(format!("Error compiling script (new script): {err}")))?;
     let mut lua = Lua::core();
 
-    // Compile the script, stashing the closure so it survives the arena exit.
-    // A failure here is a syntax error, distinct from a runtime error.
-    let closure = match lua.try_enter(|ctx| Ok(ctx.stash(Closure::load(ctx, None, script)?))) {
-        Ok(closure) => closure,
-        Err(err) => {
-            return Err(DbError::Redis(format!(
+    // Bind the compiled code into this run's fresh arena, with the globals
+    // table as `_ENV` as `Closure::load` does, stashing the closure so it
+    // survives the arena exit.
+    let closure = lua
+        .try_enter(|ctx| {
+            let proto = FunctionPrototype::from_compiled_map_strings(
+                &ctx,
+                ctx.intern(b"<anonymous>"),
+                &compiled,
+                |s| ctx.intern(s),
+            );
+            Ok(ctx.stash(Closure::new(&ctx, proto, Some(ctx.globals()))?))
+        })
+        .map_err(|err| {
+            DbError::Redis(format!(
                 "Error compiling script (new script): {}",
                 static_error_message(&err)
-            )))
-        }
-    };
+            ))
+        })?;
 
     // Create the script context for redis.call() support
     let script_ctx = Arc::new(ScriptContext {
@@ -1709,5 +1870,191 @@ mod tests {
         // A missing member is a null bulk, `false` in Lua; a table with a
         // trailing `false` element still returns it as a null.
         assert_eq!(items.get(4), Some(&RespValue::BulkString(None)));
+    }
+
+    // --- Compiled-script cache ---
+
+    /// Compiles `source` and wraps it as a cache entry, for driving a
+    /// [`CompiledCache`] directly.
+    fn compiled(source: &str) -> Arc<CompiledScript> {
+        Arc::new(compile_script(source.as_bytes()).expect("compiles"))
+    }
+
+    #[tokio::test]
+    async fn cached_script_runs_isolated_from_its_previous_runs() {
+        // The second run reuses the compiled code, but must not see the global
+        // the first run set, nor the library it removed.
+        let script = "local seen = counter; counter = 1; local had_string = string ~= nil; \
+                      string = nil; return {tostring(seen), tostring(had_string)}";
+        for _ in 0..2 {
+            let reply = exec(eval_op(script, &[], &[])).await;
+            let items = expect_array(&reply);
+            assert_eq!(expect_bulk(&items[0]).as_deref(), Some(b"nil".as_slice()));
+            assert_eq!(expect_bulk(&items[1]).as_deref(), Some(b"true".as_slice()));
+        }
+    }
+
+    #[tokio::test]
+    async fn cached_script_sees_each_runs_own_keys_and_argv() {
+        let script = "return KEYS[1] .. ':' .. ARGV[1]";
+        for (key, arg) in [("a", "1"), ("b", "2"), ("c", "3")] {
+            let reply = exec(eval_op(script, &[key], &[arg])).await;
+            let expected = format!("{key}:{arg}");
+            assert_eq!(expect_bulk(&reply).as_deref(), Some(expected.as_bytes()));
+        }
+    }
+
+    #[tokio::test]
+    async fn compile_errors_are_not_cached() {
+        let source = "return 1 +* 2 -- compile_errors_are_not_cached";
+        for _ in 0..2 {
+            let reply = exec(eval_op(source, &[], &[])).await;
+            expect_error_contains(&reply, "Error compiling script");
+        }
+        let cache = compiled_cache().read().unwrap();
+        assert!(cache.get(&sha1_hex(source.as_bytes())).is_none());
+    }
+
+    #[test]
+    fn cache_keeps_the_first_copy_of_a_script() {
+        let mut cache = CompiledCache::new(usize::MAX);
+        let first = cache.insert("sha", compiled("return 1"));
+        let second = cache.insert("sha", compiled("return 1"));
+        assert!(Arc::ptr_eq(&first, &second));
+        assert!(Arc::ptr_eq(&first, &cache.get("sha").expect("cached")));
+    }
+
+    #[test]
+    fn cache_evicts_to_stay_within_its_budget() {
+        let one = compiled_size(&compiled("return 1"));
+        let mut cache = CompiledCache::new(one * 3);
+        for i in 0..10 {
+            cache.insert(&format!("sha{i}"), compiled("return 1"));
+            assert!(cache.bytes <= cache.budget);
+            assert!(cache.entries.len() <= 3);
+        }
+        // The last insert always lands; it's older entries that make room.
+        assert!(cache.get("sha9").is_some());
+        let tracked: usize = cache.entries.values().map(|(_, size)| size).sum();
+        assert_eq!(tracked, cache.bytes);
+    }
+
+    #[test]
+    fn script_larger_than_the_budget_runs_without_being_cached() {
+        let script = compiled("return 1");
+        let mut cache = CompiledCache::new(compiled_size(&script) - 1);
+        let returned = cache.insert("sha", script.clone());
+        assert!(Arc::ptr_eq(&returned, &script));
+        assert!(cache.get("sha").is_none());
+        assert_eq!(cache.bytes, 0);
+    }
+
+    #[test]
+    fn cache_stays_consistent_under_concurrent_inserts_and_reads() {
+        // Many threads share one small cache: some race to insert the same
+        // scripts, others insert distinct ones and force evictions, all while
+        // reading. Every lookup must return the right script, and the byte
+        // accounting must survive.
+        let sources: Vec<String> = (0..16).map(|i| format!("return {i}")).collect();
+        let one = compiled_size(&compiled(&sources[0]));
+        let cache = Arc::new(RwLock::new(CompiledCache::new(one * 8)));
+        let threads: Vec<_> = (0..8)
+            .map(|t| {
+                let cache = cache.clone();
+                let sources = sources.clone();
+                std::thread::spawn(move || {
+                    for round in 0..200 {
+                        let i = (t + round) % sources.len();
+                        let sha = sha1_hex(sources[i].as_bytes());
+                        let hit = cache.read().unwrap().get(&sha);
+                        let script = match hit {
+                            Some(script) => script,
+                            None => cache.write().unwrap().insert(&sha, compiled(&sources[i])),
+                        };
+                        // The cached copy for this SHA is this source's code.
+                        let expected = compiled(&sources[i]);
+                        assert_eq!(script.constants.len(), expected.constants.len());
+                        assert_eq!(script.opcodes.len(), expected.opcodes.len());
+                    }
+                })
+            })
+            .collect();
+        for thread in threads {
+            thread.join().expect("no thread panicked");
+        }
+        let cache = cache.read().unwrap();
+        assert!(cache.bytes <= cache.budget);
+        let tracked: usize = cache.entries.values().map(|(_, size)| size).sum();
+        assert_eq!(tracked, cache.bytes);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn concurrent_evals_share_the_cache_correctly() {
+        // 32 clients of one store run the same few scripts (and one script per
+        // client) at once, on 8 worker threads. Every reply must match the
+        // script and arguments of the request that produced it.
+        let session = test_session();
+        let (store, registry, db) = (session.store(), session.registry(), session.current_db());
+        let shared = [
+            "return 'a:' .. ARGV[1]",
+            "return 'b:' .. ARGV[1]",
+            "local n = tonumber(ARGV[1]); return n * 2",
+        ];
+        let clients: Vec<_> = (0..32)
+            .map(|client| {
+                let (store, registry) = (store.clone(), registry.clone());
+                tokio::spawn(async move {
+                    let run = |script: String, arg: String| {
+                        let (store, registry) = (store.clone(), registry.clone());
+                        async move {
+                            let op = eval(
+                                Bytes::from(script),
+                                vec![],
+                                vec![Bytes::from(arg)],
+                                store.clone(),
+                                registry,
+                                db,
+                            );
+                            let tx = store.begin(true, TxIsolation::Snapshot).await.expect("tx");
+                            let outcome = op.db_op.run(&*tx).await;
+                            tx.commit().await.expect("commit");
+                            op.wire_op.reply(outcome)
+                        }
+                    };
+                    let own = format!("return 'client{client}:' .. ARGV[1]");
+                    for i in 0..25 {
+                        let arg = format!("{}", client * 1000 + i);
+                        let reply = run(shared[i % 2].into(), arg.clone()).await;
+                        let prefix = if i % 2 == 0 { "a" } else { "b" };
+                        let expected = format!("{prefix}:{arg}");
+                        assert_eq!(expect_bulk(&reply).as_deref(), Some(expected.as_bytes()));
+
+                        let reply = run(shared[2].into(), arg.clone()).await;
+                        assert_eq!(expect_integer(&reply), (client * 1000 + i) as i64 * 2);
+
+                        let reply = run(own.clone(), arg.clone()).await;
+                        let expected = format!("client{client}:{arg}");
+                        assert_eq!(expect_bulk(&reply).as_deref(), Some(expected.as_bytes()));
+                    }
+                })
+            })
+            .collect();
+        for client in clients {
+            client.await.expect("client task panicked");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn nested_eval_compiles_and_runs_while_outer_script_is_running() {
+        // The inner EVAL looks up and inserts into the cache from inside the
+        // outer script's run, on the same thread. The cache lock must not be
+        // held across a run, or this deadlocks.
+        let reply = exec(eval_op(
+            "return redis.call('EVAL', 'return ARGV[1] .. \"!\"', 0, ARGV[1])",
+            &[],
+            &["nested"],
+        ))
+        .await;
+        assert_eq!(expect_bulk(&reply).as_deref(), Some(b"nested!".as_slice()));
     }
 }

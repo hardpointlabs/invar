@@ -2739,6 +2739,24 @@
     "description": "Method-call syntax on a string resolves through the string library, as in Lua"
   },
   {
+    "name": "EVALSHA runs a script loaded by EVAL",
+    "command": ["EVALSHA", "f5b9cb4f4b6bf81377752bb693586a6728be8174", "0", "second"],
+    "expected": "cached:second",
+    "type": "bulk_string",
+    "version": "7.2.0",
+    "description": "A script run once with EVAL can be run again by its SHA1, with new arguments",
+    "setup": [["EVAL", "return 'cached:' .. ARGV[1]", "0", "first"]]
+  },
+  {
+    "name": "EVAL reruns a script with new keys and arguments",
+    "command": ["EVAL", "return KEYS[1] .. '=' .. ARGV[1]", "1", "k2", "v2"],
+    "expected": "k2=v2",
+    "type": "bulk_string",
+    "version": "7.2.0",
+    "description": "Running the same script again uses the new call's KEYS and ARGV, not an earlier call's",
+    "setup": [["EVAL", "return KEYS[1] .. '=' .. ARGV[1]", "1", "k1", "v1"]]
+  },
+  {
     "name": "EVAL table.sort orders numbers numerically",
     "command": ["EVAL", "local t = {10, 9, 1}; table.sort(t); return t", "0"],
     "expected": [1, 9, 10],
