@@ -294,5 +294,4 @@ An error inside the `ANALYZE` array is a JSON string, as JSON has no error value
 
 # Unresolved Questions
 
-> **Open Question:** If Invar implements `COMMAND`, should `ANALYZE` be listed there? Clients that list
-> commands would then see one Redis does not have.
+None. `ANALYZE` is to be listed in `COMMAND` output if Invar implements `COMMAND`.
