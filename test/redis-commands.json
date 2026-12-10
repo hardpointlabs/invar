@@ -4790,5 +4790,142 @@
     "type_resp3": "resp3",
     "version": "1.2.0",
     "description": "EXEC nests the per-command RESP3 types"
+  },
+  {
+    "name": "ANALYZE GET an:str",
+    "command": ["ANALYZE", "GET", "an:str"],
+    "setup": [["DEL", "an:str"], ["SET", "an:str", "hello"]],
+    "expected": ["hello", ["keys_read", 1, "iterators", 0, "keys_scanned", 0, "keys_written", 0, "keys_deleted", 0, "bytes_read", 13, "bytes_written", 0, "attempts", 1]],
+    "expected_resp3": ["hello", {"$map": [["keys_read", 1], ["iterators", 0], ["keys_scanned", 0], ["keys_written", 0], ["keys_deleted", 0], ["bytes_read", 13], ["bytes_written", 0], ["attempts", 1]]}],
+    "type": "array",
+    "type_resp3": "resp3",
+    "version": "invar",
+    "description": "GET reads one key"
+  },
+  {
+    "name": "ANALYZE SET an:str",
+    "command": ["ANALYZE", "SET", "an:str", "hello"],
+    "setup": [["DEL", "an:str"]],
+    "expected": ["OK", ["keys_read", 1, "iterators", 0, "keys_scanned", 0, "keys_written", 1, "keys_deleted", 0, "bytes_read", 0, "bytes_written", 13, "attempts", 1]],
+    "expected_resp3": ["OK", {"$map": [["keys_read", 1], ["iterators", 0], ["keys_scanned", 0], ["keys_written", 1], ["keys_deleted", 0], ["bytes_read", 0], ["bytes_written", 13], ["attempts", 1]]}],
+    "type": "array",
+    "type_resp3": "resp3",
+    "version": "invar",
+    "description": "SET checks the old value, then writes one key"
+  },
+  {
+    "name": "ANALYZE LPOP an:list",
+    "command": ["ANALYZE", "LPOP", "an:list"],
+    "setup": [["DEL", "an:list"], ["RPUSH", "an:list", "a", "b", "c"]],
+    "expected": ["a", ["keys_read", 5, "iterators", 0, "keys_scanned", 0, "keys_written", 2, "keys_deleted", 1, "bytes_read", 342, "bytes_written", 173, "attempts", 1]],
+    "expected_resp3": ["a", {"$map": [["keys_read", 5], ["iterators", 0], ["keys_scanned", 0], ["keys_written", 2], ["keys_deleted", 1], ["bytes_read", 342], ["bytes_written", 173], ["attempts", 1]]}],
+    "type": "array",
+    "type_resp3": "resp3",
+    "version": "invar",
+    "description": "LPOP reads the sentinel and the end nodes"
+  },
+  {
+    "name": "ANALYZE LRANGE an:list",
+    "command": ["ANALYZE", "LRANGE", "an:list", "0", "-1"],
+    "setup": [["DEL", "an:list"], ["RPUSH", "an:list", "a", "b", "c"]],
+    "expected": [["a", "b", "c"], ["keys_read", 5, "iterators", 0, "keys_scanned", 0, "keys_written", 0, "keys_deleted", 0, "bytes_read", 343, "bytes_written", 0, "attempts", 1]],
+    "expected_resp3": [["a", "b", "c"], {"$map": [["keys_read", 5], ["iterators", 0], ["keys_scanned", 0], ["keys_written", 0], ["keys_deleted", 0], ["bytes_read", 343], ["bytes_written", 0], ["attempts", 1]]}],
+    "type": "array",
+    "type_resp3": "resp3",
+    "version": "invar",
+    "description": "LRANGE walks the linked list node by node"
+  },
+  {
+    "name": "ANALYZE LREM an:list",
+    "command": ["ANALYZE", "LREM", "an:list", "0", "b"],
+    "setup": [["DEL", "an:list"], ["RPUSH", "an:list", "a", "b", "c"]],
+    "expected": [1, ["keys_read", 6, "iterators", 0, "keys_scanned", 0, "keys_written", 3, "keys_deleted", 1, "bytes_read", 411, "bytes_written", 242, "attempts", 1]],
+    "expected_resp3": [1, {"$map": [["keys_read", 6], ["iterators", 0], ["keys_scanned", 0], ["keys_written", 3], ["keys_deleted", 1], ["bytes_read", 411], ["bytes_written", 242], ["attempts", 1]]}],
+    "type": "array",
+    "type_resp3": "resp3",
+    "version": "invar",
+    "description": "LREM walks the list node by node"
+  },
+  {
+    "name": "ANALYZE SADD an:set",
+    "command": ["ANALYZE", "SADD", "an:set", "d"],
+    "setup": [["DEL", "an:set"], ["SADD", "an:set", "a", "b", "c"]],
+    "expected": [1, ["keys_read", 4, "iterators", 0, "keys_scanned", 0, "keys_written", 2, "keys_deleted", 0, "bytes_read", 105, "bytes_written", 57, "attempts", 1]],
+    "expected_resp3": [1, {"$map": [["keys_read", 4], ["iterators", 0], ["keys_scanned", 0], ["keys_written", 2], ["keys_deleted", 0], ["bytes_read", 105], ["bytes_written", 57], ["attempts", 1]]}],
+    "type": "array",
+    "type_resp3": "resp3",
+    "version": "invar",
+    "description": "SADD of a new member"
+  },
+  {
+    "name": "ANALYZE SISMEMBER an:set",
+    "command": ["ANALYZE", "SISMEMBER", "an:set", "b"],
+    "setup": [["DEL", "an:set"], ["SADD", "an:set", "a", "b", "c"]],
+    "expected": [1, ["keys_read", 3, "iterators", 0, "keys_scanned", 0, "keys_written", 0, "keys_deleted", 0, "bytes_read", 92, "bytes_written", 0, "attempts", 1]],
+    "expected_resp3": [1, {"$map": [["keys_read", 3], ["iterators", 0], ["keys_scanned", 0], ["keys_written", 0], ["keys_deleted", 0], ["bytes_read", 92], ["bytes_written", 0], ["attempts", 1]]}],
+    "type": "array",
+    "type_resp3": "resp3",
+    "version": "invar",
+    "description": "SISMEMBER is one member read"
+  },
+  {
+    "name": "ANALYZE SMEMBERS an:set1",
+    "command": ["ANALYZE", "SMEMBERS", "an:set1"],
+    "setup": [["DEL", "an:set1"], ["SADD", "an:set1", "a"]],
+    "expected": [["a"], ["keys_read", 3, "iterators", 1, "keys_scanned", 1, "keys_written", 0, "keys_deleted", 0, "bytes_read", 130, "bytes_written", 0, "attempts", 1]],
+    "expected_resp3": [{"$set": ["a"]}, {"$map": [["keys_read", 3], ["iterators", 1], ["keys_scanned", 1], ["keys_written", 0], ["keys_deleted", 0], ["bytes_read", 130], ["bytes_written", 0], ["attempts", 1]]}],
+    "type": "array",
+    "type_resp3": "resp3",
+    "version": "invar",
+    "description": "SMEMBERS scans the set namespace"
+  },
+  {
+    "name": "ANALYZE ZSCORE an:zset",
+    "command": ["ANALYZE", "ZSCORE", "an:zset", "b"],
+    "setup": [["DEL", "an:zset"], ["ZADD", "an:zset", "1", "a", "2", "b", "3", "c"]],
+    "expected": ["2", ["keys_read", 3, "iterators", 0, "keys_scanned", 0, "keys_written", 0, "keys_deleted", 0, "bytes_read", 108, "bytes_written", 0, "attempts", 1]],
+    "expected_resp3": [2, {"$map": [["keys_read", 3], ["iterators", 0], ["keys_scanned", 0], ["keys_written", 0], ["keys_deleted", 0], ["bytes_read", 108], ["bytes_written", 0], ["attempts", 1]]}],
+    "type": "array",
+    "type_resp3": "resp3",
+    "version": "invar",
+    "description": "ZSCORE reads the member index"
+  },
+  {
+    "name": "ANALYZE ZRANGE an:zset",
+    "command": ["ANALYZE", "ZRANGE", "an:zset", "0", "0"],
+    "setup": [["DEL", "an:zset"], ["ZADD", "an:zset", "1", "a", "2", "b", "3", "c"]],
+    "expected": [["a"], ["keys_read", 2, "iterators", 1, "keys_scanned", 3, "keys_written", 0, "keys_deleted", 0, "bytes_read", 180, "bytes_written", 0, "attempts", 1]],
+    "expected_resp3": [["a"], {"$map": [["keys_read", 2], ["iterators", 1], ["keys_scanned", 3], ["keys_written", 0], ["keys_deleted", 0], ["bytes_read", 180], ["bytes_written", 0], ["attempts", 1]]}],
+    "type": "array",
+    "type_resp3": "resp3",
+    "version": "invar",
+    "description": "ZRANGE 0 0 loads every member today (#215)"
+  },
+  {
+    "name": "ANALYZE LPUSH an:str (wrongtype)",
+    "command": ["ANALYZE", "LPUSH", "an:str", "x"],
+    "setup": [["DEL", "an:str"], ["SET", "an:str", "hello"]],
+    "expected": [{"error": true}, ["keys_read", 2, "iterators", 0, "keys_scanned", 0, "keys_written", 0, "keys_deleted", 0, "bytes_read", 26, "bytes_written", 0, "attempts", 1]],
+    "expected_resp3": [{"error": true}, {"$map": [["keys_read", 2], ["iterators", 0], ["keys_scanned", 0], ["keys_written", 0], ["keys_deleted", 0], ["bytes_read", 26], ["bytes_written", 0], ["attempts", 1]]}],
+    "type": "array",
+    "type_resp3": "resp3",
+    "version": "invar",
+    "description": "A failing command replies its error, with what it read"
+  },
+  {
+    "name": "ANALYZE FLUSHDB",
+    "command": ["ANALYZE", "FLUSHDB"],
+    "expected": "ERR ANALYZE does not support 'flushdb'",
+    "type": "error",
+    "version": "invar",
+    "description": "ANALYZE refuses admin commands with a plain error"
+  },
+  {
+    "name": "ANALYZE NOSUCH",
+    "command": ["ANALYZE", "NOSUCH"],
+    "expected": "ERR unknown command 'nosuch'",
+    "type": "error",
+    "version": "invar",
+    "description": "A command rejected before running gets a plain error"
   }
 ]

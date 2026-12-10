@@ -71,6 +71,7 @@ pub async fn dispatch_noscript(session: &mut Session, args: &[Bytes]) -> Option<
     };
     let name: Vec<u8> = name.iter().map(u8::to_ascii_lowercase).collect();
     match name.as_slice() {
+        b"analyze" => Some(crate::analyze::analyze(session, args).await),
         b"multi" => {
             if session.in_multi() {
                 // Nested MULTI is an error but does NOT abort the outer
@@ -3495,6 +3496,42 @@ mod tests {
                 "commit attempts for retries={retries} conflicts={conflicts}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn analyze_counts_every_attempt_of_a_retried_command() {
+        use std::sync::atomic::AtomicUsize;
+        let store = std::sync::Arc::new(ConflictingStore {
+            inner: crate::testutil::test_store(),
+            failures: std::sync::Arc::new(AtomicUsize::new(2)),
+            commit_attempts: std::sync::Arc::new(AtomicUsize::new(0)),
+        });
+        let mut session = Session::new(
+            store,
+            std::sync::Arc::new(crate::common::WatchRegistry::new()),
+        );
+        session.set_conflict_retry_count(5);
+        let reply = dispatch(&mut session, &["analyze", "set", "k", "v"])
+            .await
+            .remove(0);
+        let RespValue::Array(Some(parts)) = reply else {
+            panic!("expected [reply, stats], got {reply:?}");
+        };
+        assert_eq!(parts[0], RespValue::SimpleString(Bytes::from_static(b"OK")));
+        let RespValue::Array(Some(stats)) = &parts[1] else {
+            panic!("expected stats, got {:?}", parts[1]);
+        };
+        let stat = |name: &str| {
+            let i = stats
+                .iter()
+                .position(|s| *s == RespValue::BulkString(Some(Bytes::from(name.to_string()))))
+                .unwrap_or_else(|| panic!("no {name}"));
+            stats[i + 1].clone()
+        };
+        // Two conflicts, then the commit that lands: three attempts, each of
+        // which wrote the key.
+        assert_eq!(stat("attempts"), RespValue::Integer(3));
+        assert_eq!(stat("keys_written"), RespValue::Integer(3));
     }
 
     #[tokio::test]

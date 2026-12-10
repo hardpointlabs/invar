@@ -4,6 +4,7 @@
 //! RESP codec ([`resp`]), command dispatch ([`commands`]), and the shared
 //! per-connection plumbing ([`common`]).
 
+pub mod analyze;
 pub mod bitmap;
 pub mod bloom;
 pub mod commands;

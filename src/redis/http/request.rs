@@ -134,6 +134,11 @@ const UNSUPPORTED: &[&[u8]] = &[
 /// Returns the error to answer with if `args` is not allowed over HTTP.
 pub fn check_supported(args: &[Bytes]) -> Result<(), String> {
     let name = args[0].to_ascii_lowercase();
+    // `ANALYZE` runs the command after it, which must be allowed in its own
+    // right (RFC 0006).
+    if name == b"analyze" && args.len() > 1 {
+        return check_supported(&args[1..]);
+    }
     let blocking_xread =
         name == b"xread" && args[1..].iter().any(|a| a.eq_ignore_ascii_case(b"block"));
     if UNSUPPORTED.contains(&name.as_slice()) || blocking_xread {
