@@ -33,17 +33,17 @@ elsewhere.
 
 Issue #153 measured list commands against Redis while running the BullMQ test suite. Work since then
 (84e42d5, af44437) made push and pop write only dirty nodes and walk lazily from the nearer end. That left a
-full `LREM` about 60x slower than Redis at N = 2,000, and the cost grew by about 5-6 µs per element. Commit
-c9753ca on this RFC's branch replaced the walk in `LREM` with one prefix scan of the list's namespace. On a
+full `LREM` about 60x slower than Redis at N = 2,000, and the cost grew by about 5-6 µs per element. A
+prototype, not merged, replaced the walk in `LREM` with one prefix scan of the list's namespace. On a
 release build at N = 20,000, an `LREM` of a missing value went:
 
-| backend | before | after c9753ca |
+| backend | today (node-by-node walk) | prototype (one prefix scan) |
 |---|---|---|
 | memory (SlateDB, in-memory object store) | 99 ms | 48-55 ms |
 | fjall | 32-35 ms | 20-26 ms |
 
-That is about 2x, and it is near the ceiling for any layout with one entry per element. Measured inside
-one transaction:
+That is about 2x, and it is near the ceiling for any layout with one entry per element. It was dropped in
+favour of this RFC, which would delete it. Measured inside one transaction:
 
 | per-entry cost (µs) | value size | 48 B | 512 B | 2 KiB | 4 KiB | 16 KiB |
 |---|---|---|---|---|---|---|
@@ -62,9 +62,9 @@ Two things follow:
   on backend and size, and cannot be pipelined, because the key of the next node is in the value of the
   current one.
 
-The scan in c9753ca also runs into tombstones. Each removed node leaves a tombstone under the list's prefix
+The prototype's scan also ran into tombstones. Each removed node leaves a tombstone under the list's prefix
 until compaction, and a scan steps over all of them. That is the most likely reason the pipelined repro
-in #153 (2,000 `LREM wait -1 <id>` against a 2,000-element list) did not improve with c9753ca:
+in #153 (2,000 `LREM wait -1 <id>` against a 2,000-element list) did not improve with the prototype:
 halfway through, the scan passes as many tombstones as live nodes, and more after that. Point-read walks
 never see tombstones.
 
@@ -72,7 +72,7 @@ Other limits of the chain layout:
 
 * `LINDEX`, `LSET` and `LRANGE` deep inside a list take `distance` dependent point reads.
 * `LPOS`, `LINSERT` and `LREM` cannot use an ordered scan, because node keys are random and give no order.
-  c9753ca works around this by loading every node into a map and following links in memory.
+  The prototype worked around this by loading every node into a map and following links in memory.
 * `DEL` and `MOVE` need a list-specific chain walk (`delete_nodes`, `move_nodes`) when every other type uses
   a prefix scan.
 
@@ -82,9 +82,9 @@ With pages of up to 2 KiB, a list of elements a few dozen bytes long holds about
 Elements as short as BullMQ job ids hold several hundred, up to the per-page element cap. Estimated from
 the per-entry costs above (these are estimates, to be checked by a prototype; see *Testing*):
 
-| N = 20,000, elements ~40 B | today (c9753ca) | paged, estimated |
+| N = 20,000, elements ~40 B | today | paged, estimated |
 |---|---|---|
-| `LREM` (miss), memory backend | 48-55 ms | ~1 ms (400 scanned entries + decoding 20,000 elements) |
+| `LREM` (miss), memory backend | ~99 ms (20,000 point reads) | ~1 ms (400 scanned entries + decoding 20,000 elements) |
 | `LINDEX` middle, memory backend | ~22 ms (10,000 point reads) | ~0.3 ms (one iterator, ~200 entries) |
 | `LPUSH`/`RPOP` | sentinel + 1-2 node reads, 3 writes | sentinel + 1 page read, 2 writes |
 | tombstones left by removing k elements | k | about k/E (one per emptied page) |
@@ -415,8 +415,8 @@ Not in scope. Hashes use the same one-entry-per-field layout as sets, so the set
   * Randomised model tests (as `bounded_scan_ops_match_model`) of every list command against a `Vec`.
     These run with a test-only page target of a few dozen bytes, so splits, merges and multi-page
     operations are exercised, and check the invariants after each step.
-  * Read-count tests with a counting `Tx` (as in c9753ca): push and pop read the sentinel and one page,
-    and no command does one point read per element.
+  * Read counts, through the `ANALYZE` cases below: push and pop read the sentinel and one page, and no
+    command does one point read per element.
 * **Sets**:
   * `SSCAN` keeps the Redis guarantee under concurrent `SADD`/`SREM` between calls.
   * Cursors are decimal integers.
@@ -462,8 +462,9 @@ Not in scope. Hashes use the same one-entry-per-field layout as sets, so the set
 at the ends, so packing runs of them into one entry removes most entries. That is what quicklist does for
 Redis. Ordered page keys let a scan read the list in order, in either direction, without links.
 
-* **Keep the chain, scan the namespace (c9753ca).** About 2x, limited by the per-entry cost and by
-  tombstones, and it needs the whole list in a map. It remains the behaviour until this RFC lands.
+* **Keep the chain, scan the namespace** (prototyped, not merged). About 2x, limited by the per-entry cost
+  and by tombstones, and it needs the whole list in a map. All of its code is specific to the chain
+  layout, so this RFC would delete it.
 * **One entry per element with order-preserving positional keys.** Dense integer positions would give O(1)
   `LINDEX` for lists that only change at the ends, and ordered scans without links. But every element
   still pays the per-entry cost. A middle `LREM` or `LINSERT` either renumbers the shorter side (O(N)

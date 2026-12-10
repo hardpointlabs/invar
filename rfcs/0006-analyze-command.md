@@ -28,7 +28,7 @@ time they take. Time is a poor signal: it depends on the machine, the backend, t
 concurrent load.
 
 * **Users** need a way to see why a command is slow on their data: for example, that `LREM queue -1 job`
-  scans the whole list, or that `ZRANGE z 0 0` reads every member. Redis users have `SLOWLOG` and
+  reads the whole list, or that `ZRANGE z 0 0` reads every member. Redis users have `SLOWLOG` and
   `LATENCY`, which say *that* a command was slow. Neither says *why*, and both measure time.
 * **Invar's own validation and QA**: RFC 0005 changes the storage layout of lists, sets and sorted sets to
   cut the number of KV operations per command. The reduction has to be shown, and then kept. KV operation
@@ -73,7 +73,7 @@ is the same array, in JSON.
 ```
 > ANALYZE LREM queue -1 missing        # a 20,000-element list, in the current layout
 1) (integer) 0
-2) keys_read 1252, iterators 1, keys_scanned 20000, keys_written 0, keys_deleted 0, bytes_read 1700124, ...
+2) keys_read 20002, iterators 0, keys_scanned 0, keys_written 0, keys_deleted 0, bytes_read 1600124, ...
 ```
 
 The counts:
