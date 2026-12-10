@@ -101,6 +101,7 @@ Release build, sets and sorted sets with 20,000 members, sequential calls (ms):
 |---|---|---|---|
 | `SISMEMBER`, `SADD` (new member) | 0.08 | 0.06 | round-trip floor (`LLEN` is 0.07) |
 | `SSCAN 0 COUNT 10` | 21 | 4.8 | loads the whole set on every call |
+| full `SSCAN` walk, `COUNT 100` | 3,986 | 1,182 | 200 calls, 4,000,000 entries scanned (quadratic) |
 | `SRANDMEMBER` | 24 | 7.0 | loads the whole set |
 | `SPOP` | 20 | 3.8 | iterates the whole set, even after the pick |
 | `SINTER s2 s` (s2 has 1 member) | 23 | 6.4 | loads every input in full |
@@ -292,12 +293,18 @@ on pop, because they drain on their own.
 <namespace> 0x00 || h(member) (8 bytes, big endian) || member        value: empty
 ```
 
-`h` is SipHash-1-3 keyed with the namespace's 16-byte id. It must be stable across releases and platforms,
-so not Rust's `DefaultHasher`. The value no longer duplicates the member. The key still contains the full
-member, so hash collisions affect only key order, never correctness. `SISMEMBER`, `SADD`, `SREM` and
-`SMOVE` still compute one key and do one point read or write. Keying the hash with the namespace id means
-a client cannot choose members that cluster, and `RENAME`/`MOVE` keep the id, so keys stay valid. A new set
-(including a `*STORE` destination, and the destination of `SMOVE`) hashes with its own id.
+`h` is SipHash-1-3 keyed with a 16-byte random key that is generated once per store and kept in a reserved
+internal entry outside every db's keyspace. It must be stable across releases and platforms, so not Rust's
+`DefaultHasher`. The value no longer duplicates the member. The key still contains the full member, so hash
+collisions affect only key order, never correctness. `SISMEMBER`, `SADD`, `SREM` and `SMOVE` still compute
+one key and do one point read or write.
+
+Every set in the store hashes with the same key, so **all sets share one member order**. That is what lets
+intersections and differences merge two sets in one pass (see *Intersections, differences and
+`SINTERCARD`* below), and it means `RENAME`, `MOVE`, `SMOVE` and `*STORE` never re-hash. The key is random,
+so clients cannot predict the order offline. A client that watches `SMEMBERS` order can still learn it and
+pick members that cluster, but it could equally do that with a per-set key, by probing the set it targets.
+Clustering only skews `SPOP`/`SRANDMEMBER` and the size of `SSCAN` pages. It never affects correctness.
 
 What the hash ordering buys:
 
@@ -318,16 +325,38 @@ What the hash ordering buys:
 **Algorithmic fixes (no layout dependency).**
 
 * **`SPOP`** stops iterating once it has its member (today it reads the rest of the set).
-* **`SINTER`/`SINTERSTORE`**: iterate the smallest input, by the cardinalities in the
-  sentinels, and probe the others with point reads, as Redis does. Today every input is loaded in full.
-* **`SDIFF`** chooses between probing and full reads by estimated cost (a point read costs as much as
-  several scanned entries; see the table in *Motivation*).
+* **`SINTER`/`SINTERSTORE`/`SDIFF`/`SDIFFSTORE`**: see the next section. Today every input is loaded in
+  full.
+
+**Intersections, differences and `SINTERCARD`.** `SINTERCARD numkeys key [key ...] [LIMIT limit]` and
+`ZINTERCARD` are not implemented yet, but they are expected, and they set the requirement here: answer a
+count without loading the inputs, and stop early at `LIMIT`. Neither needs anything that `SINTER` and
+`ZINTER` do not, so the three share one evaluation with two strategies, chosen per call from the
+cardinalities in the sentinels:
+
+* **Probe**: iterate the smallest input and do one point read per member in each other input. Costs
+  about |smallest| × (k - 1) point reads. Best when one input is much smaller than the rest, as in
+  Redis.
+* **Merge**: open one iterator per input and advance them in step through the shared member order,
+  emitting a member when every iterator holds it (for a difference, when only the first does). Costs
+  about the sum of the input sizes in scanned entries and no point reads.
+
+A point read costs about as much as 4-12 scanned entries on the measured backends (*Motivation*), so
+merging wins when the inputs are within roughly that factor of each other in size. Both strategies stream: `SINTERCARD` never
+builds the intersection, and with `LIMIT` both stop at the limit-th match. `SINTERCARD` with one key is
+`SCARD`, which is one sentinel read. Merging relies on the shared order of the store-wide hash key.
+
+Sorted sets need no change for this. Their member index (`<namespace>:member:<member>`) is ordered by raw
+member bytes in every sorted set, so `ZINTER`, `ZINTERSTORE`, `ZINTERCARD`, `ZDIFF` and `ZDIFFSTORE` can
+use either strategy over member indexes. Redis also accepts plain sets as inputs to these commands. A set
+is in hash order and a member index is not, so mixed inputs cannot be merged and are probed from the
+smallest.
 
 **Why not pages for sets.** Paging would make each full read (`SMEMBERS`, `SUNION`) cheaper by the page
-factor. But a set's dominant operations are point operations, and with pages each would become a page
-read-modify-write. Finding a member's page by hash also needs bucket splitting as the set grows
-(extendible or linear hashing). The measured gaps above are full reads that answer about one element, and
-those go away without pages. Revisit if a workload made of full reads shows up.
+factor. But a set's dominant operations are point operations: with pages each would become a page
+read-modify-write, and each intersection probe a page read. Finding a member's page by hash also needs
+bucket splitting as the set grows (extendible or linear hashing). The measured gaps above are full reads
+that answer about one element, and those go away without pages. Revisit if a workload made of full reads shows up.
 
 ## Sorted sets
 
@@ -350,9 +379,9 @@ call `load_all_members`, and each gets a bounded read:
   scores are equal. Read the score of the first entry and open the iterator at `encode(score) ':' min`.
   See *Unresolved Questions* for sets with mixed scores.
 * **`ZRANGESTORE`**: as `ZRANGE`.
-* **`ZINTER`/`ZINTERSTORE`/`ZDIFF`/`ZDIFFSTORE`** (through `load_zset_map`): iterate the smallest input
-  (for `ZDIFF`, the first) and probe the others' member index, as proposed for `SINTER`. `ZUNION` has to
-  read every input.
+* **`ZINTER`/`ZINTERSTORE`/`ZDIFF`/`ZDIFFSTORE`** (through `load_zset_map`), and `ZINTERCARD` when it is
+  added: probe or merge over the member indexes, as described for sets in *Intersections, differences and
+  `SINTERCARD`*. `ZUNION` has to read every input.
 
 This takes the BullMQ hot paths in #215 (`ZRANGE delayed 0 0`, `ZRANGEBYSCORE delayed 0 <ts> LIMIT 0 1000`,
 the `removeOnComplete` pair) from ~20-26 ms at 20,000 members (memory backend) to a few entries each.
@@ -392,9 +421,19 @@ Not in scope. Hashes use the same one-entry-per-field layout as sets, so the set
   * A coarse distribution check on `SRANDMEMBER`.
 * **Sorted sets**: during the change, `load_all_members` is kept in tests as an oracle, and every
   bounded op is compared with the old full-read result on random sets with duplicate scores.
-* The integration suites (`./test`) must pass unchanged, since behaviour does not change. The benchmarks
-  from #153 and #215 and the BullMQ suite are re-run before merge. The *Expected outcome* estimates are
-  confirmed or corrected with a prototype benchmark first.
+* **Intersections**: model tests of probe and merge against each other and against a `HashSet` oracle,
+  over inputs of mixed sizes, including `LIMIT` and inputs that are missing or of the wrong type.
+* **Benchmarks**: `src/redis/benches/collections.rs` runs about 55 scenarios over lists, sets and sorted
+  sets, written as Redis commands and so independent of the layout. They report KV operation counts
+  (transactions, point reads, iterators, scanned entries, writes, bytes written, deletes) and wall-clock
+  time. The counts are deterministic and identical on both backends, and CI checks them against
+  `src/redis/benches/baseline.json`, recorded on the current layout. Each part of this RFC lands with its
+  counts going down and a regenerated baseline, which makes the reduction visible in review. The
+  `SINTERCARD`, `ZINTERCARD`, `SMISMEMBER` and `LMOVE` scenarios are skipped as unsupported until those
+  commands exist. The *Expected outcome* estimates are confirmed or corrected against the timings these
+  benchmarks report.
+* The integration suites (`./test`) must pass unchanged, since behaviour does not change. The BullMQ suite
+  is re-run before merge.
 
 # Drawbacks
 
@@ -409,6 +448,8 @@ Not in scope. Hashes use the same one-entry-per-field layout as sets, so the set
   fallback, and a descending iterator in both backends.
 * **Access inside a long list is still linear** (now in pages, not elements). Lists do not get O(log N)
   `LINDEX`. Redis does not have it either.
+* **Sets: the hash key is critical data.** Without it no member can be found by point read, so it must be
+  written durably, in the same store, before the first set, and never regenerated.
 * **Sets: the keyed hash is part of the format.** It can never change without rewriting every set, and set
   order (`SMEMBERS`) becomes pseudo-random. Redis gives no order either.
 * **Sorted sets keep their O(N) rank operations**, and the RFC knowingly leaves that gap.
@@ -434,6 +475,9 @@ Redis. Ordered page keys let a scan read the list in order, in either direction,
   push updates interior nodes as well as a leaf, and it is the most complex option. Redis documents
   these commands as O(N), so the constant-factor win from pages is the one that matters here.
 * **The whole list in one value.** Unbounded value sizes, and every change rewrites everything.
+* **A hash key per set** (the set's namespace id). No store-wide entry to keep, but no two sets share an
+  order, so intersections and differences of sets of similar size could only be probed, at several times
+  the cost of a merge.
 * **Sets as hash-bucketed pages, sorted sets as pages.** See the sections above: both would slow the point
   operations that are already at the floor, to speed up full reads that algorithmic fixes avoid.
 
@@ -456,5 +500,9 @@ Redis. Ordered page keys let a scan read the list in order, in either direction,
 > **Open Question:** At what point should sorted sets get a counted index for O(log N) `ZRANK`/`ZCOUNT`? A
 > concrete workload would settle it.
 
-> **Open Question:** Is SipHash-1-3 keyed by the namespace id the right set hash, or is a faster stable
-> hash (xxHash3 keyed with the same id) preferable, given that the key protects only against clustering?
+> **Open Question:** Is SipHash-1-3 the right set hash, or is a faster stable keyed hash (xxHash3 with the
+> same store-wide key) preferable, given that the key protects only against clustering?
+
+> **Open Question:** Should the KV layer expose a forward `seek` on iterators? Merging could then skip
+> ahead in the larger input (leapfrog intersection) and cost about |smallest| seeks, not the sum of the
+> sizes. SlateDB's `DbIterator::seek` supports this; the Fjall side would reopen a range.
