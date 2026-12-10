@@ -9,9 +9,9 @@ in our [Discord server](https://discord.gg/WWE4PWVnb2).
 
 - **Report a bug.** Use the bug report template.
 - **Report or request a command.** If a Redis or MongoDB command is missing, behaves
-  incorrectly, or you want to see it prioritized, use the compatibility template.
-  Commands are either ✅ implemented, 🚧 not yet implemented, or 🚫 no plan to
-  implement.
+  incorrectly, or you want to see it prioritized, use the compatibility template. See
+  the [Redis command support matrix](https://invardb.com/docs/guides/invar/appendix/redis-tm-command-support)
+  for current status — ✅ implemented, 🚧 not yet implemented, 🚫 no plan to implement.
 - **Write code.** See below.
 
 ## Before you start on code
@@ -76,14 +76,16 @@ and wait for checks to pass — direct pushes to `master` are blocked.
 
 This is one of the highest-value ways to help right now. Before starting:
 
-1. For 🚧 ("not yet implemented") commands — go ahead, open a PR. Use the
+1. Check the [Redis command support matrix](https://invardb.com/docs/guides/invar/appendix/redis-tm-command-support)
+   for the command's current status.
+2. For 🚧 ("not yet implemented") commands — go ahead, open a PR. Use the
    *Compatibility* PR template so reviewers get the context they need up front.
-2. For 🚫 ("no plan to implement") commands — open an issue first using the
+3. For 🚫 ("no plan to implement") commands — open an issue first using the
    *Compatibility gap* issue template and make the case. Some of these are deliberate
    design decisions (e.g. cluster management, which doesn't map onto Invar's
    single-writer model); others are just under-prioritized, and a real use case can
    change that.
-3. Any command PR should add test coverage (unit tests, plus the Deno integration
+4. Any command PR should add test coverage (unit tests, plus the Deno integration
    suite where relevant).
 
 ## Submitting a pull request

@@ -6,7 +6,8 @@ body:
   - type: markdown
     attributes:
       value: |
-        If the command is marked 🚧 (not yet implemented), consider opening a PR
+        Check the [Redis command support matrix](https://invardb.com/docs/guides/invar/appendix/redis-tm-command-support)
+        first. If the command is marked 🚧 (not yet implemented), consider opening a PR
         directly instead — see CONTRIBUTING.md. This template is the right place for
         🚫 commands (make the case for why it should be reconsidered) or for anything
         marked ✅ that isn't actually behaving correctly.
@@ -45,3 +46,11 @@ body:
     attributes:
       label: Current behavior, if applicable
       description: For "incorrect" or "partial" reports — what actually happens vs. what you expected
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checklist
+      options:
+        - label: I checked the command support matrix before filing this
+          required: true
