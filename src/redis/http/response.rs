@@ -20,17 +20,26 @@ fn error_text(bytes: &Bytes) -> String {
 }
 
 /// Maps a RESP2-shaped reply onto the JSON `result` value. With `base64`, every
-/// string except the `OK` status reply is base64 encoded; error strings never
-/// are. The caller must have run [`downgrade_to_resp2`] already.
+/// string except a top-level `OK` status reply is base64 encoded; error
+/// strings never are. The Upstash SDK decodes every string inside an array,
+/// so an `OK` nested in one (as in an `ANALYZE` reply) is encoded too. The
+/// caller must have run [`downgrade_to_resp2`] already.
 pub fn result_value(value: &RespValue, base64: bool) -> Value {
     match value {
-        RespValue::SimpleString(s) if !base64 || s.as_ref() == b"OK" => text(s, false),
+        RespValue::SimpleString(s) if s.as_ref() == b"OK" => text(s, false),
+        other => nested_value(other, base64),
+    }
+}
+
+fn nested_value(value: &RespValue, base64: bool) -> Value {
+    match value {
+        RespValue::SimpleString(s) if !base64 => text(s, false),
         RespValue::SimpleString(s) | RespValue::BulkString(Some(s)) => text(s, base64),
         RespValue::BulkString(None) | RespValue::Array(None) => Value::Null,
         RespValue::Integer(n) => json!(n),
         RespValue::Error(e) => Value::String(error_text(e)),
         RespValue::Array(Some(items)) => {
-            Value::Array(items.iter().map(|i| result_value(i, base64)).collect())
+            Value::Array(items.iter().map(|i| nested_value(i, base64)).collect())
         }
         // Unreachable after `downgrade_to_resp2`; fail loudly in tests.
         other => {
@@ -118,6 +127,9 @@ mod tests {
             RespValue::BulkString(None),
         ]));
         assert_eq!(item(nested, true).0, json!({"result": ["YQ==", 7, null]}));
+        // Only a top-level OK is exempt: the SDK decodes every nested string.
+        let nested_ok = RespValue::Array(Some(vec![RespValue::SimpleString(s("OK"))]));
+        assert_eq!(item(nested_ok, true).0, json!({"result": ["T0s="]}));
     }
 
     #[test]
