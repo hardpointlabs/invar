@@ -218,7 +218,13 @@ impl RedisListener {
         crate::server::set_addr(actual);
         tracing::info!("Redis RESP listener on {actual}");
         loop {
-            let (socket, _peer) = listener.accept().await?;
+            let (socket, peer) = listener.accept().await?;
+            // Replies are flushed one at a time. With Nagle's algorithm on, a
+            // reply written while an earlier one is unacknowledged waits for
+            // the client's delayed ACK (~40 ms), stalling pipelined clients.
+            if let Err(e) = socket.set_nodelay(true) {
+                tracing::warn!(%peer, error = %e, "couldn't set TCP_NODELAY");
+            }
             self.spawn_conn(socket);
         }
     }
