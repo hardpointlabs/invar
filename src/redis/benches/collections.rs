@@ -10,9 +10,9 @@
 //! * **KV operation counts**, taken by a counting wrapper around the store:
 //!   transactions, point reads, iterators opened, entries the iterators
 //!   returned, writes, bytes written and deletes. They do not depend on the
-//!   machine or on timing, so CI can compare them with a checked-in baseline.
+//!   machine or on timing, so they can be compared with a checked-in baseline.
 //! * **Wall-clock time** (median and p90). Useful on a quiet machine, and
-//!   only informational on a shared CI runner.
+//!   only a rough guide on a shared machine.
 //!
 //! # Running
 //!
@@ -21,7 +21,7 @@
 //! cargo bench -p redis --bench collections -- lrem           # only scenarios whose name contains "lrem"
 //! cargo bench -p redis --bench collections -- --backend fjall --sizes 1000,100000
 //! cargo bench -p redis --bench collections -- --counts-only \
-//!     --check src/redis/benches/baseline.json                # what CI runs
+//!     --check src/redis/benches/baseline.json                # compare with the baseline
 //! cargo bench -p redis --bench collections -- --counts-only \
 //!     --save-baseline src/redis/benches/baseline.json        # after an intended change
 //! ```

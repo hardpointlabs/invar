@@ -426,9 +426,10 @@ Not in scope. Hashes use the same one-entry-per-field layout as sets, so the set
 * **Benchmarks**: `src/redis/benches/collections.rs` runs about 55 scenarios over lists, sets and sorted
   sets, written as Redis commands and so independent of the layout. They report KV operation counts
   (transactions, point reads, iterators, scanned entries, writes, bytes written, deletes) and wall-clock
-  time. The counts are deterministic and identical on both backends, and CI checks them against
-  `src/redis/benches/baseline.json`, recorded on the current layout. Each part of this RFC lands with its
-  counts going down and a regenerated baseline, which makes the reduction visible in review. The
+  time. The counts are deterministic and identical on both backends. `src/redis/benches/baseline.json`
+  records them for the current layout, and running the benchmarks with `--check` before and after each
+  part of this RFC shows the reduction. They are not run in CI. RFC 0006 proposes exposing the same counts
+  through an `ANALYZE` command. The
   `SINTERCARD`, `ZINTERCARD`, `SMISMEMBER` and `LMOVE` scenarios are skipped as unsupported until those
   commands exist. The *Expected outcome* estimates are confirmed or corrected against the timings these
   benchmarks report.
