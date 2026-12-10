@@ -35,3 +35,8 @@ percent-encoding = "2.3.2"
 [dev-dependencies]
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "time"] }
+
+# Microbenchmarks for collection commands (RFC 0005). See the file's docs.
+[[bench]]
+name = "collections"
+harness = false

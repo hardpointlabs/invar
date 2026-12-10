@@ -74,6 +74,9 @@ Tokio or other Invar internals, Rust-based unit tests are OK.
 * To run all Rust-based unit tests, run `cargo test --workspace`
 * To run al the unit tests + the integration tests, run `./run-tests.sh` from the project root
 * Ensure `cargo clippy` doesn't emit any warnings caused by your modifications
+* Changes to list, set or sorted-set storage or commands: run `cargo bench -p redis --bench collections` (see the
+  file's docs). CI fails if a KV operation count grows past `src/redis/benches/baseline.json`; when counts change
+  on purpose, regenerate it with `-- --counts-only --save-baseline src/redis/benches/baseline.json` in the same change
 
 ## Redis key structure
 
