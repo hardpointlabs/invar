@@ -96,6 +96,27 @@ Push and pop stay O(1). Commands that Redis documents as O(N) (`LINDEX`, `LSET`,
 `LREM`, `LPOS`, `LINSERT`) stay O(N) but with a much smaller constant. That matches Redis, whose
 quicklist also hops node by node.
 
+**Measured.** `src/redis/benches/collections.rs` on a release build, before and after the list layout
+change, N = 20,000 elements of about 12 bytes (about 156 per page, 128 pages). Point reads and scanned
+entries are from `ANALYZE` and the same on both backends; times are medians on a shared machine, so
+only a rough guide:
+
+| N = 20,000 | point reads (before → after) | entries scanned | memory, ms | fjall, ms |
+|---|---|---|---|---|
+| `LPUSH`, `RPUSH` | 4 → 2 | 0 | 0.022 → 0.016 | 0.010 → 0.009 |
+| `LPOP`, `RPOP` | 5 → 2 | 0 | 0.024 → 0.016 | 0.010 → 0.010 |
+| `RPOPLPUSH` (rotate) | 9 → 4 | 0 | 0.041 → 0.023 | 0.018 → 0.013 |
+| `LINDEX` middle | 10,002 → 1 | 0 → 65 | 38.9 → 0.10 | 12.7 → 0.04 |
+| `LSET` middle | 10,003 → 1 | 0 → 65 | 41.4 → 0.11 | 13.8 → 0.05 |
+| `LRANGE` middle, 10 elements | 10,002 → 1 | 0 → 65 | 40.6 → 0.10 | 12.6 → 0.04 |
+| `LINSERT` middle | 10,005 → 1 | 0 → 64 | 42.5 → 0.57 | 12.1 → 0.45 |
+| `LPOS` (last element) | 20,003 → 1 | 0 → 128 | 81.8 → 0.90 | 26.5 → 0.88 |
+| `LREM` (miss) | 20,002 → 1 | 0 → 128 | 93.3 → 1.06 | 34.4 → 0.97 |
+| `LREM` (one match, far end) | 20,002 → 1 | 0 → 128 | 95.4 → 1.27 | 43.7 → 1.09 |
+| `DEL` | 20,002 → 1 | 0 → 128 | 126.7 → 0.26 | 101.4 → 0.23 |
+
+The full scans now cost about 1 ms, mostly in decoding and comparing 20,000 elements, as estimated.
+
 ## Sets and sorted sets
 
 Release build, sets and sorted sets with 20,000 members, sequential calls (ms):
