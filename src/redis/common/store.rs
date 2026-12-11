@@ -8,6 +8,8 @@
 
 use async_trait::async_trait;
 use kv::kv::{AckLevel, Error as KvError, Error, KeyValueStore, Tx, TxIsolation, WriteHandle};
+use kv::stats::{CountedTx, TxCounters};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// The subset of [`KeyValueStore`] the Redis server needs, usable through a
@@ -71,5 +73,54 @@ impl<S: KeyValueStore> RedisStore for S {
 
     fn ack_level(&self) -> AckLevel {
         KeyValueStore::ack_level(self)
+    }
+}
+
+/// A store whose transactions count what is done through them into one
+/// [`TxCounters`], for `ANALYZE` (RFC 0006). Everything else is forwarded.
+pub(crate) struct CountingStore {
+    inner: Arc<dyn RedisStore>,
+    counters: Arc<TxCounters>,
+}
+
+impl CountingStore {
+    pub(crate) fn new(inner: Arc<dyn RedisStore>, counters: Arc<TxCounters>) -> Self {
+        CountingStore { inner, counters }
+    }
+}
+
+#[async_trait]
+impl RedisStore for CountingStore {
+    async fn begin(&self, mutating: bool, isolation: TxIsolation) -> Result<Box<dyn Tx>, KvError> {
+        let inner = self.inner.begin(mutating, isolation).await?;
+        Ok(Box::new(CountedTx::new(inner, self.counters.clone())))
+    }
+
+    async fn close(&self) -> Result<(), KvError> {
+        self.inner.close().await
+    }
+
+    async fn sync(&self) -> Result<(), KvError> {
+        self.inner.sync().await
+    }
+
+    async fn destroy(&self) -> Result<(), KvError> {
+        self.inner.destroy().await
+    }
+
+    async fn drop_prefix(&self, prefix: &[u8]) -> Result<(), KvError> {
+        self.inner.drop_prefix(prefix).await
+    }
+
+    async fn await_until(&self, handle: WriteHandle, duration: Duration) -> Result<bool, Error> {
+        self.inner.await_until(handle, duration).await
+    }
+
+    fn set_ack_level(&self, level: AckLevel) {
+        self.inner.set_ack_level(level)
+    }
+
+    fn ack_level(&self) -> AckLevel {
+        self.inner.ack_level()
     }
 }

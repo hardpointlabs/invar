@@ -74,6 +74,8 @@ Tokio or other Invar internals, Rust-based unit tests are OK.
 * To run all Rust-based unit tests, run `cargo test --workspace`
 * To run al the unit tests + the integration tests, run `./run-tests.sh` from the project root
 * Ensure `cargo clippy` doesn't emit any warnings caused by your modifications
+* `ANALYZE` cases in `./test/redis-commands.json` assert exact KV operation counts (RFC 0006). If a change alters
+  how a command uses the store on purpose, update their expected counts in the same change
 
 ## Redis key structure
 

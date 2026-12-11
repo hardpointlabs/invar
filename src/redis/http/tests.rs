@@ -153,6 +153,36 @@ async fn errors_and_statuses() {
 }
 
 #[tokio::test]
+async fn analyze_runs_the_command_and_checks_it_is_allowed() {
+    let s = start().await;
+    post(s.addr, "/", r#"["SET","k","v"]"#).await;
+    let (st, v) = post(s.addr, "/", r#"["ANALYZE","GET","k"]"#).await;
+    assert_eq!(st, 200);
+    let result = v["result"].as_array().expect("[reply, stats]");
+    assert_eq!(result[0], json!("v"));
+    assert_eq!(result[1][0], json!("keys_read"));
+    assert_eq!(result[1][1], json!(1));
+    assert_eq!(result[1][14], json!("attempts"));
+    // The command after ANALYZE is checked like a command of its own.
+    for body in [
+        r#"["ANALYZE","SELECT",1]"#,
+        r#"["ANALYZE","BZPOPMIN","z",0]"#,
+        r#"["ANALYZE","XREAD","BLOCK",0,"STREAMS","s","$"]"#,
+    ] {
+        let (st, v) = post(s.addr, "/", body).await;
+        assert_eq!(st, 400, "{body}");
+        assert!(
+            v["error"]
+                .as_str()
+                .unwrap()
+                .starts_with("ERR unsupported command"),
+            "{body}: {v}"
+        );
+    }
+    s.shutdown.cancel();
+}
+
+#[tokio::test]
 async fn pipeline_is_not_atomic_and_keeps_going() {
     let s = start().await;
     let (st, v) = post(

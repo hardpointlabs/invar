@@ -9,6 +9,7 @@
 
 use bytes::Bytes;
 use kv::kv::{Entry, Error as KvError, TxIsolation, WriteHandle};
+use kv::stats::{TxCounters, TxStats};
 use smallvec::{smallvec, SmallVec};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -18,7 +19,7 @@ use tokio::sync::watch;
 
 use crate::common::op::{DbError, DbResult, NoOp, QueuedOp, WireOp};
 use crate::common::registry::WatchRegistry;
-use crate::common::store::RedisStore;
+use crate::common::store::{CountingStore, RedisStore};
 use crate::pubsub::PubSubRegistry;
 use crate::resp::{Protocol, RespValue};
 
@@ -150,6 +151,27 @@ pub struct Session {
     blocking: BlockingSignal,
     /// Retry budget for a batch that loses write conflicts.
     conflict_retry_count: usize,
+    /// Set while `ANALYZE` runs a command (RFC 0006).
+    analyze: Option<AnalyzeRun>,
+}
+
+/// The state of an `ANALYZE` in progress: a counting view of the store that
+/// every transaction the command opens goes through, and the number of
+/// transactions the dispatcher started for it.
+struct AnalyzeRun {
+    store: Arc<dyn RedisStore>,
+    counters: Arc<TxCounters>,
+    attempts: u64,
+}
+
+/// What `ANALYZE` reports for one command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AnalyzeStats {
+    /// The operations of every transaction the command opened.
+    pub tx: TxStats,
+    /// Transactions the dispatcher started: 1, plus one per retry after a
+    /// write conflict.
+    pub attempts: u64,
 }
 
 fn is_retryable_conflict(outcome: &Result<DbResult, DbError>) -> bool {
@@ -190,6 +212,29 @@ impl Session {
             pubsub,
             blocking: BlockingSignal::new(),
             conflict_retry_count: DEFAULT_CONFLICT_RETRY_COUNT,
+            analyze: None,
+        }
+    }
+
+    /// Starts counting for `ANALYZE`: from now until [`Session::end_analyze`],
+    /// [`Session::store`] and the dispatcher's transactions count what they
+    /// do. Commands must be built after this, since some keep the store.
+    pub(crate) fn begin_analyze(&mut self) {
+        let counters = Arc::new(TxCounters::default());
+        self.analyze = Some(AnalyzeRun {
+            store: Arc::new(CountingStore::new(self.store.clone(), counters.clone())),
+            counters,
+            attempts: 0,
+        });
+    }
+
+    /// Stops counting and returns what was counted since
+    /// [`Session::begin_analyze`].
+    pub(crate) fn end_analyze(&mut self) -> AnalyzeStats {
+        let run = self.analyze.take();
+        AnalyzeStats {
+            tx: run.as_ref().map(|r| r.counters.stats()).unwrap_or_default(),
+            attempts: run.map_or(0, |r| r.attempts),
         }
     }
 
@@ -413,9 +458,13 @@ impl Session {
             .collect()
     }
 
-    /// The shared key-value store for this connection.
+    /// The shared key-value store for this connection. While `ANALYZE` runs
+    /// a command, a view of it that counts what its transactions do.
     pub fn store(&self) -> Arc<dyn RedisStore> {
-        self.store.clone()
+        match &self.analyze {
+            Some(run) => run.store.clone(),
+            None => self.store.clone(),
+        }
     }
 
     /// The process-wide watch registry.
@@ -554,9 +603,13 @@ impl Session {
         let mut outcomes: Vec<Result<DbResult, DbError>>;
 
         let mut conflict_retries = ConflictRetries::new(self.conflict_retry_count);
+        let store = self.store();
         'commit: loop {
+            if let Some(run) = &mut self.analyze {
+                run.attempts += 1;
+            }
             // Try to acquire a tx
-            let tx = match self.store.begin(mutating, isolation).await {
+            let tx = match store.begin(mutating, isolation).await {
                 Ok(tx) => tx,
                 Err(e) => {
                     self.queue.clear();
