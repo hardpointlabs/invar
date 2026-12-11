@@ -16,7 +16,7 @@ use foyer::{
     BlockEngineConfig, DeviceBuilder, FsDeviceBuilder, HybridCacheBuilder, HybridCachePolicy,
     PsyncIoEngineConfig,
 };
-use slatedb::config::{PutOptions, Settings, Ttl};
+use slatedb::config::{PutOptions, ScanOptions, Settings, Ttl};
 use slatedb::db_cache::foyer_hybrid::FoyerHybridCache;
 use slatedb::db_cache::{CachedEntry, DbCache};
 use slatedb::object_store::aws;
@@ -24,7 +24,7 @@ use slatedb::object_store::memory::InMemory;
 use slatedb::object_store::ObjectStore;
 use slatedb::{
     CloseReason, Db, DbIterator, DbReader, DbStatus, DbTransaction, Error as SlateError, ErrorKind,
-    IsolationLevel,
+    IsolationLevel, IterationOrder,
 };
 use slatedb_common::metrics::MetricsRecorder;
 use std::collections::{Bound, HashMap};
@@ -605,6 +605,24 @@ impl Tx for SlateTx {
     ) -> Result<Box<dyn KeyValueIterator>, Error> {
         let range = (start, end);
         let iter = self.tx.scan(range).await.map_err(map_slate_error)?;
+        Ok(Box::new(SlateIterator {
+            iter: Some(iter),
+            err: None,
+            cur: None,
+        }))
+    }
+
+    async fn new_range_iterator_rev(
+        &self,
+        start: Bound<&[u8]>,
+        end: Bound<&[u8]>,
+    ) -> Result<Box<dyn KeyValueIterator>, Error> {
+        let options = ScanOptions::default().with_order(IterationOrder::Descending);
+        let iter = self
+            .tx
+            .scan_with_options((start, end), &options)
+            .await
+            .map_err(map_slate_error)?;
         Ok(Box::new(SlateIterator {
             iter: Some(iter),
             err: None,

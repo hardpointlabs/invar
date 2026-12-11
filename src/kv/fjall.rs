@@ -305,6 +305,24 @@ impl Tx for FjallTx {
             iter: Some(Mutex::new(iter)),
             cur: None,
             err: None,
+            rev: false,
+        }))
+    }
+
+    async fn new_range_iterator_rev(
+        &self,
+        start: Bound<&[u8]>,
+        end: Bound<&[u8]>,
+    ) -> Result<Box<dyn KeyValueIterator>, Error> {
+        let range = (start, end);
+        let tx = self.tx.lock().expect("fjall tx mutex poisoned");
+        let iter = tx.range::<&[u8], _>(&self.keyspace, range);
+        drop(tx);
+        Ok(Box::new(FjallIterator {
+            iter: Some(Mutex::new(iter)),
+            cur: None,
+            err: None,
+            rev: true,
         }))
     }
 
@@ -316,6 +334,7 @@ impl Tx for FjallTx {
             iter: Some(Mutex::new(iter)),
             cur: None,
             err: None,
+            rev: false,
         }))
     }
 
@@ -337,12 +356,14 @@ impl Tx for FjallTx {
     }
 }
 
-/// Iterator over a prefix of the keyspace, seen through the enclosing
+/// Iterator over a range of the keyspace, seen through the enclosing
 /// transaction's snapshot. Expired entries are skipped transparently.
 struct FjallIterator {
     iter: Option<Mutex<Iter>>,
     cur: Option<Item>,
     err: Option<Error>,
+    /// Yields keys in descending order (from the back of the range).
+    rev: bool,
 }
 
 #[async_trait]
@@ -356,7 +377,12 @@ impl KeyValueIterator for FjallIterator {
         };
 
         loop {
-            let guard = iter.get_mut().expect("fjall iter mutex poisoned").next();
+            let iter = iter.get_mut().expect("fjall iter mutex poisoned");
+            let guard = if self.rev {
+                iter.next_back()
+            } else {
+                iter.next()
+            };
             let Some(guard) = guard else {
                 self.cur = None;
                 return false;
