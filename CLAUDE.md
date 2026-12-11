@@ -95,4 +95,4 @@ For internal (i.e. non-user-accessible keys):
 `-<current DB>:<keyname>:<rest...>`
 
 The semantics of how internal keys reference each other is specific to each data structure. See inline comments
-(e.g. for the linked list implementation in `./src/redis/list.rs`) for more details relating to a particular key layout
+(e.g. for the paged list implementation in `./src/redis/list.rs`) for more details relating to a particular key layout
