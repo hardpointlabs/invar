@@ -1,6 +1,6 @@
 # Ordered, paged storage for lists, and what it means for sets and sorted sets
 
-Status: Draft
+Status: Accepted
 
 Authors:
 
@@ -26,6 +26,9 @@ iterator**.
 Out of scope, as agreed with the maintainer: streams, and forward or backward compatibility of key
 layouts. Values written in the current layouts are not readable after this change, and that is handled
 elsewhere.
+
+The parts are implemented one at a time, each in its own change: the descending iterator and the list
+layout first, then sorted sets, then sets.
 
 # Motivation
 
@@ -174,7 +177,10 @@ already reads, so scanning the namespace adds no conflicts that would not otherw
 ## List layout
 
 **Namespace.** Every list has a generated namespace `+<db>:<16 random bytes>` (RFC 0001) holding nothing
-but its pages. Name-derived prefixes are not supported for lists any more.
+but its pages. Name-derived prefixes are not supported for lists any more. A list whose sentinel records
+no namespace, or a prefix that is not a generated namespace (a legacy list that was renamed), is in an
+unsupported layout: list commands fail with an internal error and leave it untouched, and `DEL` removes
+only its sentinel, because a prefix scan of a name-derived prefix would also match other keys' entries.
 
 **Sentinel** (public key, type byte `List | NAMESPACE_FLAG`):
 
@@ -275,7 +281,8 @@ the sentinel (type check, size, namespace), as today.
 `LREM`s) would otherwise end up as many small pages, losing the per-entry saving. When an operation leaves
 a page below `PAGE_TARGET_BYTES / 4` and an adjacent page it has already read in the same operation has
 room, the two are merged and the emptied key deleted. Merging never adds a read. End pages are not merged
-on pop, because they drain on their own.
+on pop, because they drain on their own. In practice this applies to `LREM`: `LTRIM` deletes the pages
+next to the ones it rewrites, and `LSET` and `LINSERT` rewrite a page without merging it.
 
 **Invariants**, checked by tests after every operation of the model tests:
 
@@ -486,15 +493,15 @@ Redis. Ordered page keys let a scan read the list in order, in either direction,
 
 # Unresolved Questions
 
-> **Open Question:** Page limits. 2 KiB and 512 elements are proposed from the micro-benchmarks. Should the
-> limits be configurable, like Redis's `list-max-listpack-size`, and should they be re-measured on S3-backed
-> SlateDB, where WAL bytes cost more than in memory?
+Resolved for the list layout:
 
-> **Open Question:** Merge policy. Is "below a quarter of the target, merge into an already-read neighbour"
-> enough to stop fragmentation under `LREM`-heavy workloads, or is a periodic compaction of pages needed?
-
-> **Open Question:** Should `LPOS`'s `RANK`, `COUNT` and `MAXLEN` options be implemented as part of this
-> change, or separately?
+* **Page limits** are fixed constants (2 KiB, 512 elements), not configurable. They can be re-measured on
+  S3-backed SlateDB, where WAL bytes cost more than in memory, if write volume becomes a concern.
+* **Merge policy**: "below a quarter of the target, merge into an already-read neighbour", as proposed.
+  A periodic compaction of pages is only considered if fragmentation shows up under `LREM`-heavy
+  workloads.
+* **`LPOS` options**: `RANK`, `COUNT` and `MAXLEN` are implemented separately. The list layout change does
+  not change what any list command returns.
 
 > **Open Question:** Sorted-set lex ranges when scores differ. Redis leaves the result undefined, and the
 > proposal seeks within the first entry's score. Is matching what Redis's skip-list walk happens to
