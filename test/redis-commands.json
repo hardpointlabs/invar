@@ -3209,13 +3209,58 @@
     "setup": [["DEL", "stream_minid_below"], ["XADD", "stream_minid_below", "1-0", "f", "v1"], ["XADD", "stream_minid_below", "2-0", "f", "v2"], ["XADD", "stream_minid_below", "3-0", "f", "v3"], ["XADD", "stream_minid_below", "4-0", "f", "v4"], ["XADD", "stream_minid_below", "5-0", "f", "v5"], ["XTRIM", "stream_minid_below", "MAXLEN", "2"]]
   },
   {
-    "name": "XRANGE sees an entry added below the first entry after XSETID",
-    "command": ["XRANGE", "stream_setid_low", "-", "+"],
-    "type": "array",
+    "name": "XSETID below the newest entry",
+    "command": ["XSETID", "stream_setid_low", "5-0"],
+    "expected": "The ID specified in XSETID is smaller than the target stream top item",
+    "type": "error",
     "version": "5.0.0",
-    "description": "After XSETID lowers the last ID, an entry added below the first entry is still returned",
-    "setup": [["DEL", "stream_setid_low"], ["XADD", "stream_setid_low", "10-0", "f", "a"], ["XADD", "stream_setid_low", "20-0", "f", "b"], ["XSETID", "stream_setid_low", "5-0"], ["XADD", "stream_setid_low", "7-0", "f", "c"]],
-    "expected": [["7-0", ["f", "c"]], ["10-0", ["f", "a"]], ["20-0", ["f", "b"]]]
+    "description": "The last ID may not go below the newest entry (#233)",
+    "setup": [["DEL", "stream_setid_low"], ["XADD", "stream_setid_low", "10-0", "f", "a"], ["XADD", "stream_setid_low", "20-0", "f", "b"]]
+  },
+  {
+    "name": "XSETID below the newest entry leaves the last ID",
+    "command": ["XADD", "stream_setid_kept", "15-0", "f", "c"],
+    "expected": "equal or smaller than the target stream top item",
+    "type": "error",
+    "version": "5.0.0",
+    "description": "After a rejected XSETID, XADD still rejects IDs below the newest entry (#233)",
+    "setup": [["DEL", "stream_setid_kept"], ["XADD", "stream_setid_kept", "10-0", "f", "a"], ["XADD", "stream_setid_kept", "20-0", "f", "b"], ["XSETID", "stream_setid_kept", "5-0"]]
+  },
+  {
+    "name": "XSETID equal to the newest entry",
+    "command": ["XSETID", "stream_setid_equal", "20-0"],
+    "expected": "OK",
+    "type": "simple_string",
+    "version": "5.0.0",
+    "description": "The last ID may equal the newest entry",
+    "setup": [["DEL", "stream_setid_equal"], ["XADD", "stream_setid_equal", "10-0", "f", "a"], ["XADD", "stream_setid_equal", "20-0", "f", "b"]]
+  },
+  {
+    "name": "XSETID between the newest entry and the last ID",
+    "command": ["XSETID", "stream_setid_between", "15-0"],
+    "expected": "OK",
+    "type": "simple_string",
+    "version": "5.0.0",
+    "description": "After the newest entry is deleted, the last ID may go down to the newest entry left",
+    "setup": [["DEL", "stream_setid_between"], ["XADD", "stream_setid_between", "10-0", "f", "a"], ["XADD", "stream_setid_between", "20-0", "f", "b"], ["XDEL", "stream_setid_between", "20-0"]]
+  },
+  {
+    "name": "XSETID on a missing key",
+    "command": ["XSETID", "stream_setid_missing", "5-0"],
+    "expected": "no such key",
+    "type": "error",
+    "version": "5.0.0",
+    "description": "XSETID needs an existing stream (#233)",
+    "setup": [["DEL", "stream_setid_missing"]]
+  },
+  {
+    "name": "XSETID on a missing key creates nothing",
+    "command": ["EXISTS", "stream_setid_none"],
+    "expected": 0,
+    "type": "integer",
+    "version": "5.0.0",
+    "description": "A failed XSETID on a missing key leaves no stream behind (#233)",
+    "setup": [["DEL", "stream_setid_none"], ["XSETID", "stream_setid_none", "5-0"]]
   },
   {
     "name": "XDEL removes entry",
@@ -3275,7 +3320,8 @@
     "expected": "OK",
     "type": "simple_string",
     "version": "5.0.0",
-    "description": "XSETID sets the last entry ID"
+    "description": "XSETID sets the last entry ID",
+    "setup": [["DEL", "stream_xsi"], ["XADD", "stream_xsi", "1-0", "f", "v"]]
   },
   {
     "name": "XREAD entries after ID",
