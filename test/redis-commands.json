@@ -2933,6 +2933,33 @@
     "description": "XADD with explicit entry ID"
   },
   {
+    "name": "XADD rejects a lower ID with a larger sequence part",
+    "command": ["XADD", "stream_exp_lower", "4-9", "f", "v"],
+    "expected": "equal or smaller than the target stream top item",
+    "type": "error",
+    "version": "5.0.0",
+    "description": "4-9 is below the last ID 5-3 although its sequence part is larger (#224)",
+    "setup": [["DEL", "stream_exp_lower"], ["XADD", "stream_exp_lower", "5-3", "f", "v"]]
+  },
+  {
+    "name": "XADD rejects an ID equal to the last ID",
+    "command": ["XADD", "stream_exp_equal", "5-3", "f", "v"],
+    "expected": "equal or smaller than the target stream top item",
+    "type": "error",
+    "version": "5.0.0",
+    "description": "An explicit ID equal to the stream's last ID is rejected",
+    "setup": [["DEL", "stream_exp_equal"], ["XADD", "stream_exp_equal", "5-3", "f", "v"]]
+  },
+  {
+    "name": "XADD accepts a higher ID with a smaller sequence part",
+    "command": ["XADD", "stream_exp_higher", "6-0", "f", "v"],
+    "expected": "6-0",
+    "type": "bulk_string",
+    "version": "5.0.0",
+    "description": "6-0 is above the last ID 5-3 although its sequence part is smaller",
+    "setup": [["DEL", "stream_exp_higher"], ["XADD", "stream_exp_higher", "5-3", "f", "v"]]
+  },
+  {
     "name": "XLEN missing key",
     "command": ["XLEN", "noexist_xlen"],
     "expected": 0,
