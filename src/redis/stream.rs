@@ -63,8 +63,16 @@ pub struct StreamEntryId {
     seq: u64,
 }
 
+/// The reply to a stream ID argument that does not parse, as Redis words it.
+pub const INVALID_STREAM_ID: &str = "ERR Invalid stream ID specified as stream command argument";
+
 impl StreamEntryId {
     const ZERO: Self = Self { ms: 0, seq: 0 };
+    /// The largest possible ID, which `+` stands for at the start of a range.
+    const MAX: Self = Self {
+        ms: u64::MAX,
+        seq: u64::MAX,
+    };
 
     fn new(ms: u64, seq: u64) -> Self {
         Self { ms, seq }
@@ -83,12 +91,45 @@ impl StreamEntryId {
         format!("{}-{}", self.ms, self.seq)
     }
 
-    pub fn from_str_bytes(s: &[u8]) -> Option<Self> {
+    /// Parses `<ms>-<seq>`, or a bare `<ms>`, which stands for
+    /// `<ms>-<missing_seq>` as in Redis. `None` for anything else, including
+    /// `-` and `+`.
+    fn parse(s: &[u8], missing_seq: u64) -> Option<Self> {
         let s = std::str::from_utf8(s).ok()?;
-        let parts = s.split_once('-').expect("invalid string");
-        let ms = parts.0.parse::<u64>().ok()?;
-        let seq = parts.1.parse::<u64>().ok()?;
+        let (ms, seq) = match s.split_once('-') {
+            Some((ms, seq)) => (ms.parse::<u64>().ok()?, seq.parse::<u64>().ok()?),
+            None => (s.parse::<u64>().ok()?, missing_seq),
+        };
         Some(Self { ms, seq })
+    }
+
+    /// Parses a stream ID argument: `<ms>-<seq>`, or a bare `<ms>`, which
+    /// stands for `<ms>-0`. `None` if it is not a valid ID.
+    pub fn from_str_bytes(s: &[u8]) -> Option<Self> {
+        Self::parse(s, 0)
+    }
+}
+
+/// Parses the start of an `XRANGE`/`XREVRANGE` range. `Some(None)` is `-`,
+/// an open start; `+` is the largest possible ID; a bare `<ms>` stands for
+/// `<ms>-0`. `None` if it is not a valid ID.
+pub fn parse_range_start(s: &[u8]) -> Option<Option<StreamEntryId>> {
+    match s {
+        b"-" => Some(None),
+        b"+" => Some(Some(StreamEntryId::MAX)),
+        _ => Some(Some(StreamEntryId::parse(s, 0)?)),
+    }
+}
+
+/// Parses the end of an `XRANGE`/`XREVRANGE` range. `Some(None)` is `+`, an
+/// open end; `-` is the smallest ID, `0-0`; a bare `<ms>` stands for the last
+/// ID of that millisecond, `<ms>-18446744073709551615`. `None` if it is not a
+/// valid ID.
+pub fn parse_range_end(s: &[u8]) -> Option<Option<StreamEntryId>> {
+    match s {
+        b"+" => Some(None),
+        b"-" => Some(Some(StreamEntryId::ZERO)),
+        _ => Some(Some(StreamEntryId::parse(s, u64::MAX)?)),
     }
 }
 
@@ -199,7 +240,7 @@ fn entry_prefix(node_prefix: &[u8], version: u64) -> Vec<u8> {
 fn entry_id_from_key(key: &[u8], prefix_len: usize) -> Option<StreamEntryId> {
     let suffix = key.get(prefix_len..)?;
     let s = std::str::from_utf8(suffix).ok()?;
-    let parts = s.split_once('-').expect("invalid string");
+    let parts = s.split_once('-')?;
     let ms_s = parts.0;
     let seq_s = parts.1;
     let ms = ms_s.trim_start_matches('0').parse::<u64>().unwrap_or(0);
@@ -674,13 +715,14 @@ impl DbOp for XAddOp {
                     // "equal or smaller" error instead.
                     if id == StreamEntryId::ZERO {
                         return Err(DbError::Redis(
-                            "ERR The ID specified in XADD must be greater than 0-0".to_string(),
+                            "The ID specified in XADD must be greater than 0-0".to_string(),
                         ));
                     }
                     // Compare whole IDs, in (ms, seq) order: 4-9 is below 5-3.
                     if id <= meta.last_id {
                         return Err(DbError::Redis(
-                            "ERR The ID specified in XADD is equal or smaller than the target stream top item".to_string(),
+                            "The ID specified in XADD is equal or smaller than the target stream top item"
+                                .to_string(),
                         ));
                     }
                     id
@@ -698,7 +740,7 @@ impl DbOp for XAddOp {
             // Parse field-value pairs.
             if !field_values.len().is_multiple_of(2) {
                 return Err(DbError::Redis(
-                    "ERR wrong number of arguments for XADD".to_string(),
+                    "wrong number of arguments for XADD".to_string(),
                 ));
             }
             let fields: Vec<(Vec<u8>, Vec<u8>)> = field_values
@@ -1095,12 +1137,14 @@ impl DbOp for XDelOp {
                 Err(e) => return Err(e),
             };
             let mut deleted = 0i64;
+            let mut deleted_first = false;
             for id in &ids {
                 let key = entry_key(&node_prefix, meta.version, id);
                 match tx.get(&key).await {
                     Ok(_) => {
                         tx.delete(&key)?;
                         deleted += 1;
+                        deleted_first |= *id == meta.first_id;
                         meta.count = meta.count.saturating_sub(1);
                         if *id > meta.max_deleted_id {
                             meta.max_deleted_id = *id;
@@ -1114,6 +1158,23 @@ impl DbOp for XDelOp {
             // generated ID so that new IDs stay above every ID it issued.
             if meta.count == 0 {
                 meta.first_id = StreamEntryId::ZERO;
+            } else if deleted_first {
+                // The first entry is gone: the next live one takes its place.
+                // The scan sees this transaction's deletes, so it skips the
+                // entries just deleted.
+                let next = scan_entries(
+                    tx,
+                    &node_prefix,
+                    meta.version,
+                    Some(&bump_seq(meta.first_id)),
+                    None,
+                    1,
+                    false,
+                )
+                .await?;
+                if let Some((id, _)) = next.first() {
+                    meta.first_id = *id;
+                }
             }
             write_sentinel(tx, &public_key, &meta, &node_prefix).await?;
             let result: DbResult = Box::new(deleted);
@@ -1231,16 +1292,27 @@ async fn do_trim(
         // Delete all entries with ID < min_id. They all lie in
         // [first_id, min_id), so the scan starts at `first_id` and skips the
         // tombstones earlier trims left below it; when min_id <= first_id
-        // there is nothing to delete.
+        // there is nothing to delete. The scan goes on to the first entry
+        // kept, which becomes the stream's first entry.
         let mut keys_to_delete: Vec<Vec<u8>> = Vec::new();
+        let mut first_kept: Option<StreamEntryId> = None;
         if min > meta.first_id {
-            let first_key = entry_key(node_prefix, meta.version, &meta.first_id);
+            let prefix_len = entry_prefix(node_prefix, meta.version).len();
+            let start = range_start_bound(node_prefix, meta.version, Some(&meta.first_id));
+            let end = range_end_bound(node_prefix, meta.version, None);
             let min_key = entry_key(node_prefix, meta.version, &min);
             let mut it = tx
-                .new_range_iterator(Bound::Included(&first_key), Bound::Excluded(&min_key))
+                .new_range_iterator(
+                    start.as_ref().map(|v| v.as_slice()),
+                    end.as_ref().map(|v| v.as_slice()),
+                )
                 .await?;
             while it.next().await {
                 if let Some(item) = it.item() {
+                    if item.key() >= min_key.as_slice() {
+                        first_kept = entry_id_from_key(item.key(), prefix_len);
+                        break;
+                    }
                     keys_to_delete.push(item.key().to_vec());
                 }
             }
@@ -1256,13 +1328,11 @@ async fn do_trim(
             tx.delete(key)?;
         }
         meta.count = meta.count.saturating_sub(removed);
-        // Recompute first_id from the scan range's exclusive end if needed.
         // Emptied: no first entry, but the last generated ID is kept.
         if meta.count == 0 {
             meta.first_id = StreamEntryId::ZERO;
-        } else if removed > 0 {
-            // The first live entry is now the first one >= min_id.
-            meta.first_id = min;
+        } else if let Some(id) = first_kept {
+            meta.first_id = id;
         }
         if min > meta.max_deleted_id {
             meta.max_deleted_id = min;
@@ -1798,7 +1868,10 @@ mod tests {
         exec(&session, xadd(&session, b"s", false, None, None, id, fv)).await;
         let r = exec(&session, xadd(&session, b"s", false, None, None, id, fv)).await;
         let err = expect_error(&r);
-        assert!(err.starts_with(b"ERR"), "expected ERR, got {err:?}");
+        assert_eq!(
+            err.as_ref(),
+            b"ERR The ID specified in XADD is equal or smaller than the target stream top item"
+        );
     }
 
     #[tokio::test]
@@ -1818,7 +1891,10 @@ mod tests {
         )
         .await;
         let err = expect_error(&r);
-        assert!(err.starts_with(b"ERR"));
+        assert_eq!(
+            err.as_ref(),
+            b"ERR The ID specified in XADD must be greater than 0-0"
+        );
     }
 
     #[tokio::test]

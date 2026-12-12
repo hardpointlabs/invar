@@ -3298,6 +3298,134 @@
     ]
   },
   {
+    "name": "XREAD with a bare 0",
+    "command": ["XREAD", "COUNT", "2", "STREAMS", "stream_bare_read", "0"],
+    "type": "array",
+    "expected_resp3": {"$map": [["stream_bare_read", [["1-0", ["f", "a"]], ["1-5", ["f", "b"]]]]]},
+    "type_resp3": "resp3",
+    "version": "5.0.0",
+    "description": "A bare 0 is 0-0, so XREAD reads from the start (#132)",
+    "setup": [["DEL", "stream_bare_read"], ["XADD", "stream_bare_read", "1-0", "f", "a"], ["XADD", "stream_bare_read", "1-5", "f", "b"], ["XADD", "stream_bare_read", "2-0", "f", "c"], ["XADD", "stream_bare_read", "2-7", "f", "d"], ["XADD", "stream_bare_read", "3-0", "f", "e"]],
+    "expected": [["stream_bare_read", [["1-0", ["f", "a"]], ["1-5", ["f", "b"]]]]]
+  },
+  {
+    "name": "XRANGE with a bare start",
+    "command": ["XRANGE", "stream_bare_start", "2", "+"],
+    "type": "array",
+    "version": "5.0.0",
+    "description": "A bare start ms means ms-0 (#132)",
+    "setup": [["DEL", "stream_bare_start"], ["XADD", "stream_bare_start", "1-0", "f", "a"], ["XADD", "stream_bare_start", "1-5", "f", "b"], ["XADD", "stream_bare_start", "2-0", "f", "c"], ["XADD", "stream_bare_start", "2-7", "f", "d"], ["XADD", "stream_bare_start", "3-0", "f", "e"]],
+    "expected": [["2-0", ["f", "c"]], ["2-7", ["f", "d"]], ["3-0", ["f", "e"]]]
+  },
+  {
+    "name": "XRANGE with a bare end",
+    "command": ["XRANGE", "stream_bare_end", "-", "2"],
+    "type": "array",
+    "version": "5.0.0",
+    "description": "A bare end ms means the last ID of that millisecond (#132)",
+    "setup": [["DEL", "stream_bare_end"], ["XADD", "stream_bare_end", "1-0", "f", "a"], ["XADD", "stream_bare_end", "1-5", "f", "b"], ["XADD", "stream_bare_end", "2-0", "f", "c"], ["XADD", "stream_bare_end", "2-7", "f", "d"], ["XADD", "stream_bare_end", "3-0", "f", "e"]],
+    "expected": [["1-0", ["f", "a"]], ["1-5", ["f", "b"]], ["2-0", ["f", "c"]], ["2-7", ["f", "d"]]]
+  },
+  {
+    "name": "XREVRANGE with bare bounds",
+    "command": ["XREVRANGE", "stream_bare_rev", "2", "1"],
+    "type": "array",
+    "version": "5.0.0",
+    "description": "XREVRANGE takes the end first: 2 means 2-18446744073709551615, 1 means 1-0 (#132)",
+    "setup": [["DEL", "stream_bare_rev"], ["XADD", "stream_bare_rev", "1-0", "f", "a"], ["XADD", "stream_bare_rev", "1-5", "f", "b"], ["XADD", "stream_bare_rev", "2-0", "f", "c"], ["XADD", "stream_bare_rev", "2-7", "f", "d"], ["XADD", "stream_bare_rev", "3-0", "f", "e"]],
+    "expected": [["2-7", ["f", "d"]], ["2-0", ["f", "c"]], ["1-5", ["f", "b"]], ["1-0", ["f", "a"]]]
+  },
+  {
+    "name": "XRANGE + +",
+    "command": ["XRANGE", "stream_plus_plus", "+", "+"],
+    "type": "array",
+    "version": "5.0.0",
+    "description": "+ is accepted as a start and means the largest ID, so the range is empty (#132)",
+    "setup": [["DEL", "stream_plus_plus"], ["XADD", "stream_plus_plus", "1-0", "f", "a"], ["XADD", "stream_plus_plus", "1-5", "f", "b"], ["XADD", "stream_plus_plus", "2-0", "f", "c"], ["XADD", "stream_plus_plus", "2-7", "f", "d"], ["XADD", "stream_plus_plus", "3-0", "f", "e"]],
+    "expected": []
+  },
+  {
+    "name": "XRANGE - -",
+    "command": ["XRANGE", "stream_minus_minus", "-", "-"],
+    "type": "array",
+    "version": "5.0.0",
+    "description": "- is accepted as an end and means 0-0, so the range is empty",
+    "setup": [["DEL", "stream_minus_minus"], ["XADD", "stream_minus_minus", "1-0", "f", "a"], ["XADD", "stream_minus_minus", "1-5", "f", "b"], ["XADD", "stream_minus_minus", "2-0", "f", "c"], ["XADD", "stream_minus_minus", "2-7", "f", "d"], ["XADD", "stream_minus_minus", "3-0", "f", "e"]],
+    "expected": []
+  },
+  {
+    "name": "XADD with a bare ID",
+    "command": ["XADD", "stream_bare_add", "5", "f", "v"],
+    "expected": "5-0",
+    "type": "bulk_string",
+    "version": "5.0.0",
+    "description": "A bare ms is ms-0 (#132)",
+    "setup": [["DEL", "stream_bare_add"]]
+  },
+  {
+    "name": "XDEL with a bare ID",
+    "command": ["XDEL", "stream_bare_del", "5"],
+    "expected": 1,
+    "type": "integer",
+    "version": "5.0.0",
+    "description": "A bare ms is ms-0 (#132)",
+    "setup": [["DEL", "stream_bare_del"], ["XADD", "stream_bare_del", "5-0", "f", "v"]]
+  },
+  {
+    "name": "XTRIM MINID with a bare ID",
+    "command": ["XTRIM", "stream_bare_minid", "MINID", "2"],
+    "expected": 2,
+    "type": "integer",
+    "version": "6.2.0",
+    "description": "A bare ms is ms-0, so entries below 2-0 are removed (#132)",
+    "setup": [["DEL", "stream_bare_minid"], ["XADD", "stream_bare_minid", "1-0", "f", "a"], ["XADD", "stream_bare_minid", "1-5", "f", "b"], ["XADD", "stream_bare_minid", "2-0", "f", "c"], ["XADD", "stream_bare_minid", "2-7", "f", "d"], ["XADD", "stream_bare_minid", "3-0", "f", "e"]]
+  },
+  {
+    "name": "XSETID with a bare ID",
+    "command": ["XSETID", "stream_bare_setid", "9"],
+    "expected": "OK",
+    "type": "simple_string",
+    "version": "5.0.0",
+    "description": "A bare ms is ms-0 (#132)",
+    "setup": [["DEL", "stream_bare_setid"], ["XADD", "stream_bare_setid", "1-0", "f", "a"], ["XADD", "stream_bare_setid", "1-5", "f", "b"], ["XADD", "stream_bare_setid", "2-0", "f", "c"], ["XADD", "stream_bare_setid", "2-7", "f", "d"], ["XADD", "stream_bare_setid", "3-0", "f", "e"]]
+  },
+  {
+    "name": "XADD with + as the ID",
+    "command": ["XADD", "stream_bad_add", "+", "f", "v"],
+    "expected": "Invalid stream ID specified as stream command argument",
+    "type": "error",
+    "version": "5.0.0",
+    "description": "+ is not an ID outside a range",
+    "setup": [["DEL", "stream_bad_add"]]
+  },
+  {
+    "name": "XREAD with - as the ID",
+    "command": ["XREAD", "STREAMS", "stream_bad_read", "-"],
+    "expected": "Invalid stream ID specified as stream command argument",
+    "type": "error",
+    "version": "5.0.0",
+    "description": "- is not an ID outside a range",
+    "setup": [["DEL", "stream_bad_read"], ["XADD", "stream_bad_read", "1-0", "f", "a"], ["XADD", "stream_bad_read", "1-5", "f", "b"], ["XADD", "stream_bad_read", "2-0", "f", "c"], ["XADD", "stream_bad_read", "2-7", "f", "d"], ["XADD", "stream_bad_read", "3-0", "f", "e"]]
+  },
+  {
+    "name": "XRANGE with a malformed start",
+    "command": ["XRANGE", "stream_bad_range", "abc", "+"],
+    "expected": "Invalid stream ID specified as stream command argument",
+    "type": "error",
+    "version": "5.0.0",
+    "description": "A malformed ID is an error, not a dropped connection (#132)",
+    "setup": [["DEL", "stream_bad_range"], ["XADD", "stream_bad_range", "1-0", "f", "a"], ["XADD", "stream_bad_range", "1-5", "f", "b"], ["XADD", "stream_bad_range", "2-0", "f", "c"], ["XADD", "stream_bad_range", "2-7", "f", "d"], ["XADD", "stream_bad_range", "3-0", "f", "e"]]
+  },
+  {
+    "name": "XDEL with a malformed ID",
+    "command": ["XDEL", "stream_bad_del", "5-"],
+    "expected": "Invalid stream ID specified as stream command argument",
+    "type": "error",
+    "version": "5.0.0",
+    "description": "An ID with an empty sequence part is an error",
+    "setup": [["DEL", "stream_bad_del"], ["XADD", "stream_bad_del", "1-0", "f", "a"], ["XADD", "stream_bad_del", "1-5", "f", "b"], ["XADD", "stream_bad_del", "2-0", "f", "c"], ["XADD", "stream_bad_del", "2-7", "f", "d"], ["XADD", "stream_bad_del", "3-0", "f", "e"]]
+  },
+  {
     "name": "XREAD missing stream",
     "command": ["XREAD", "STREAMS", "noexist_xread", "0-0"],
     "expected": null,
@@ -3385,6 +3513,39 @@
     "type": "error",
     "version": "5.0.0",
     "description": "XINFO STREAM on missing key returns error"
+  },
+  {
+    "name": "XINFO STREAM after XDEL of the first entry",
+    "command": ["XINFO", "STREAM", "stream_first_xdel"],
+    "setup": [["DEL", "stream_first_xdel"], ["XADD", "stream_first_xdel", "1-0", "f", "v"], ["XADD", "stream_first_xdel", "2-0", "f", "v"], ["XADD", "stream_first_xdel", "3-0", "f", "v"], ["XDEL", "stream_first_xdel", "1-0"]],
+    "expected": ["length", 2, "radix-tree-keys", 0, "radix-tree-nodes", 0, "groups", 0, "last-generated-id", "3-0", "max-deleted-entry-id", "1-0", "entries-added", 3, "recorded-first-entry-id", "2-0", "first-entry-id", "2-0", "last-accessed-entry-id", "3-0"],
+    "expected_resp3": {"$map": [["length", 2], ["recorded-first-entry-id", "2-0"]]},
+    "type": "array",
+    "type_resp3": "resp3_map_contains",
+    "version": "7.0.0",
+    "description": "The next live entry becomes the recorded first entry (#227)"
+  },
+  {
+    "name": "XINFO STREAM after XDEL of the first two entries",
+    "command": ["XINFO", "STREAM", "stream_first_xdel2"],
+    "setup": [["DEL", "stream_first_xdel2"], ["XADD", "stream_first_xdel2", "1-0", "f", "v"], ["XADD", "stream_first_xdel2", "2-0", "f", "v"], ["XADD", "stream_first_xdel2", "3-0", "f", "v"], ["XADD", "stream_first_xdel2", "4-0", "f", "v"], ["XDEL", "stream_first_xdel2", "1-0", "2-0"]],
+    "expected": ["length", 2, "radix-tree-keys", 0, "radix-tree-nodes", 0, "groups", 0, "last-generated-id", "4-0", "max-deleted-entry-id", "2-0", "entries-added", 4, "recorded-first-entry-id", "3-0", "first-entry-id", "3-0", "last-accessed-entry-id", "4-0"],
+    "expected_resp3": {"$map": [["length", 2], ["recorded-first-entry-id", "3-0"]]},
+    "type": "array",
+    "type_resp3": "resp3_map_contains",
+    "version": "7.0.0",
+    "description": "The first entry left after one XDEL of several entries is recorded (#227)"
+  },
+  {
+    "name": "XINFO STREAM after a MINID trim between entries",
+    "command": ["XINFO", "STREAM", "stream_first_minid"],
+    "setup": [["DEL", "stream_first_minid"], ["XADD", "stream_first_minid", "10-0", "f", "v"], ["XADD", "stream_first_minid", "20-0", "f", "v"], ["XADD", "stream_first_minid", "30-0", "f", "v"], ["XTRIM", "stream_first_minid", "MINID", "15-0"]],
+    "expected": 20,
+    "expected_resp3": {"$map": [["length", 2], ["recorded-first-entry-id", "20-0"]]},
+    "type": "array_length",
+    "type_resp3": "resp3_map_contains",
+    "version": "7.0.0",
+    "description": "The first entry kept by a MINID trim is recorded, not the trim bound (#227); checked on RESP3"
   },
   {
     "name": "WAIT replicas > 1",
@@ -5140,12 +5301,34 @@
     "name": "ANALYZE XTRIM MINID",
     "command": ["ANALYZE", "XTRIM", "an:xminid", "MINID", "7-0"],
     "setup": [["DEL", "an:xminid"], ["XADD", "an:xminid", "1-0", "f", "v"], ["XADD", "an:xminid", "2-0", "f", "v"], ["XADD", "an:xminid", "3-0", "f", "v"], ["XADD", "an:xminid", "4-0", "f", "v"], ["XADD", "an:xminid", "5-0", "f", "v"], ["XADD", "an:xminid", "6-0", "f", "v"], ["XADD", "an:xminid", "7-0", "f", "v"], ["XADD", "an:xminid", "8-0", "f", "v"], ["XADD", "an:xminid", "9-0", "f", "v"], ["XADD", "an:xminid", "10-0", "f", "v"]],
-    "expected": [6, ["keys_read", 3, "iterators", 1, "keys_scanned", 6, "keys_written", 1, "keys_deleted", 6, "bytes_read", 756, "bytes_written", 484, "attempts", 1]],
-    "expected_resp3": [6, {"$map": [["keys_read", 3], ["iterators", 1], ["keys_scanned", 6], ["keys_written", 1], ["keys_deleted", 6], ["bytes_read", 756], ["bytes_written", 484], ["attempts", 1]]}],
+    "expected": [6, ["keys_read", 3, "iterators", 1, "keys_scanned", 7, "keys_written", 1, "keys_deleted", 6, "bytes_read", 829, "bytes_written", 484, "attempts", 1]],
+    "expected_resp3": [6, {"$map": [["keys_read", 3], ["iterators", 1], ["keys_scanned", 7], ["keys_written", 1], ["keys_deleted", 6], ["bytes_read", 829], ["bytes_written", 484], ["attempts", 1]]}],
     "type": "array",
     "type_resp3": "resp3",
     "version": "invar",
-    "description": "XTRIM MINID scans only the entries it deletes (#216)"
+    "description": "XTRIM MINID scans the entries it deletes and the first one it keeps (#216, #227)"
+  },
+  {
+    "name": "ANALYZE XDEL of the first entry",
+    "command": ["ANALYZE", "XDEL", "an:xdel", "1-0"],
+    "setup": [["DEL", "an:xdel"], ["XADD", "an:xdel", "1-0", "f", "v"], ["XADD", "an:xdel", "2-0", "f", "v"], ["XADD", "an:xdel", "3-0", "f", "v"]],
+    "expected": [1, ["keys_read", 4, "iterators", 1, "keys_scanned", 1, "keys_written", 1, "keys_deleted", 1, "bytes_read", 458, "bytes_written", 167, "attempts", 1]],
+    "expected_resp3": [1, {"$map": [["keys_read", 4], ["iterators", 1], ["keys_scanned", 1], ["keys_written", 1], ["keys_deleted", 1], ["bytes_read", 458], ["bytes_written", 167], ["attempts", 1]]}],
+    "type": "array",
+    "type_resp3": "resp3",
+    "version": "invar",
+    "description": "Deleting the first entry reads the next live entry, to record it as the first (#227)"
+  },
+  {
+    "name": "ANALYZE XDEL of a later entry",
+    "command": ["ANALYZE", "XDEL", "an:xdel_later", "3-0"],
+    "setup": [["DEL", "an:xdel_later"], ["XADD", "an:xdel_later", "1-0", "f", "v"], ["XADD", "an:xdel_later", "2-0", "f", "v"], ["XADD", "an:xdel_later", "3-0", "f", "v"]],
+    "expected": [1, ["keys_read", 4, "iterators", 0, "keys_scanned", 0, "keys_written", 1, "keys_deleted", 1, "bytes_read", 403, "bytes_written", 173, "attempts", 1]],
+    "expected_resp3": [1, {"$map": [["keys_read", 4], ["iterators", 0], ["keys_scanned", 0], ["keys_written", 1], ["keys_deleted", 1], ["bytes_read", 403], ["bytes_written", 173], ["attempts", 1]]}],
+    "type": "array",
+    "type_resp3": "resp3",
+    "version": "invar",
+    "description": "Deleting an entry that is not the first does not scan"
   },
   {
     "name": "ANALYZE FLUSHDB",
