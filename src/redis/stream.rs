@@ -642,17 +642,18 @@ impl DbOp for XAddOp {
             // Resolve entry ID.
             let id = match explicit_id {
                 Some(id) => {
-                    // Compare whole IDs, in (ms, seq) order: 4-9 is below 5-3.
-                    if id <= meta.last_id
-                        && !(id == StreamEntryId::ZERO && meta.last_id == StreamEntryId::ZERO)
-                    {
-                        return Err(DbError::Redis(
-                            "ERR The ID specified in XADD is equal or smaller than the target stream top item".to_string(),
-                        ));
-                    }
+                    // 0-0 is checked first, as Redis does: an emptied stream
+                    // keeps its last ID, so 0-0 would otherwise get the
+                    // "equal or smaller" error instead.
                     if id == StreamEntryId::ZERO {
                         return Err(DbError::Redis(
                             "ERR The ID specified in XADD must be greater than 0-0".to_string(),
+                        ));
+                    }
+                    // Compare whole IDs, in (ms, seq) order: 4-9 is below 5-3.
+                    if id <= meta.last_id {
+                        return Err(DbError::Redis(
+                            "ERR The ID specified in XADD is equal or smaller than the target stream top item".to_string(),
                         ));
                     }
                     id
@@ -1064,10 +1065,10 @@ impl DbOp for XDelOp {
                     Err(e) => return Err(e.into()),
                 }
             }
-            // Recompute first_id / last_id if the stream is now empty.
+            // An emptied stream has no first entry, but keeps its last
+            // generated ID so that new IDs stay above every ID it issued.
             if meta.count == 0 {
                 meta.first_id = StreamEntryId::ZERO;
-                meta.last_id = StreamEntryId::ZERO;
             }
             write_sentinel(tx, &public_key, &meta, &node_prefix).await?;
             let result: DbResult = Box::new(deleted);
@@ -1165,9 +1166,9 @@ async fn do_trim(
         if let Some(id) = first_kept {
             meta.first_id = id;
         }
+        // Emptied: no first entry, but the last generated ID is kept.
         if meta.count == 0 {
             meta.first_id = StreamEntryId::ZERO;
-            meta.last_id = StreamEntryId::ZERO;
         }
     }
 
@@ -1201,9 +1202,9 @@ async fn do_trim(
         }
         meta.count = meta.count.saturating_sub(removed);
         // Recompute first_id from the scan range's exclusive end if needed.
+        // Emptied: no first entry, but the last generated ID is kept.
         if meta.count == 0 {
             meta.first_id = StreamEntryId::ZERO;
-            meta.last_id = StreamEntryId::ZERO;
         } else if removed > 0 {
             // The first live entry is now the first one >= min_id.
             meta.first_id = min;
