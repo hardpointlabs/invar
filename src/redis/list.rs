@@ -473,6 +473,13 @@ fn split_elements(elements: Vec<Vec<u8>>) -> Vec<Vec<Vec<u8>>> {
 struct Pages {
     iter: Box<dyn KeyValueIterator>,
     skip: usize,
+    /// The positions the first and the last page must have, if checked: the
+    /// sentinel's end pages, when iterating from one end to the other.
+    /// Anything else means an end page is missing, and the list is corrupt.
+    expect_first: Option<Vec<u8>>,
+    expect_last: Option<Vec<u8>>,
+    /// The position of the page returned last, while `expect_last` is set.
+    last: Option<Vec<u8>>,
 }
 
 impl Pages {
@@ -506,6 +513,9 @@ impl Pages {
         Ok(Self {
             iter,
             skip: low.len(),
+            expect_first: None,
+            expect_last: None,
+            last: None,
         })
     }
 
@@ -513,6 +523,10 @@ impl Pages {
         if !self.iter.next().await {
             return match self.iter.err() {
                 Some(e) => Err(DbError::Kv(e.clone())),
+                None if self.expect_first.is_some() => Err(corrupt()),
+                None if self.expect_last.is_some() && self.last != self.expect_last => {
+                    Err(corrupt())
+                }
                 None => Ok(None),
             };
         }
@@ -520,6 +534,14 @@ impl Pages {
         let pos = item.key().get(self.skip..).ok_or_else(corrupt)?;
         if position::split(pos).is_none() {
             return Err(corrupt());
+        }
+        if let Some(expected) = self.expect_first.take() {
+            if pos != expected.as_slice() {
+                return Err(corrupt());
+            }
+        }
+        if self.expect_last.is_some() {
+            self.last = Some(pos.to_vec());
         }
         Ok(Some(RawPage {
             pos: pos.to_vec(),
@@ -635,13 +657,27 @@ impl List {
             .map_err(DbError::from)
     }
 
+    /// Opens an iterator over the list's pages, like [`Pages::open`]. One
+    /// that starts at an end checks that its first page is the one the
+    /// sentinel names for that end, and, if it runs out of pages, that the
+    /// last one was the sentinel's other end.
     async fn pages(
         &self,
         tx: &dyn Tx,
         forward: bool,
         beyond: Option<&[u8]>,
     ) -> Result<Pages, DbError> {
-        Pages::open(tx, &self.prefix, forward, beyond).await
+        let mut pages = Pages::open(tx, &self.prefix, forward, beyond).await?;
+        if beyond.is_none() {
+            let (first, last) = if forward {
+                (&self.head, &self.tail)
+            } else {
+                (&self.tail, &self.head)
+            };
+            pages.expect_first = Some(first.clone());
+            pages.expect_last = Some(last.clone());
+        }
+        Ok(pages)
     }
 
     /// Pushes `values` one at a time at the tail (`at_tail`) or the head:
@@ -2677,6 +2713,74 @@ mod tests {
             assert!(expect_error(&r).starts_with(b"ERR internal error"), "{r:?}");
         }
         assert_eq!(snapshot().await, before);
+    }
+
+    /// A list whose head or tail page is missing is reported as corrupt by
+    /// every command that reads from that end or scans to it, and nothing is
+    /// written. Issue #156.
+    #[tokio::test]
+    async fn a_missing_end_page_is_reported_and_nothing_is_written() {
+        for missing_head in [true, false] {
+            let s = test_session();
+            let els: Vec<String> = (0..12).map(|i| format!("e{i}")).collect();
+            let els: Vec<&str> = els.iter().map(String::as_str).collect();
+            exec(&s, rpush(&s, b"l", &bs(&els))).await;
+            let ns = crate::testutil::namespace_of(&s, b"l").await;
+            let pages = crate::testutil::entries_snapshot(&s, &ns).await;
+            assert_eq!(pages.len(), 3, "e0..e3, e4..e7, e8..e11");
+            let victim = if missing_head { &pages[0] } else { &pages[2] };
+            {
+                let store = s.store();
+                let tx = store.begin(true, TxIsolation::Snapshot).await.expect("tx");
+                tx.delete(&victim.0).unwrap();
+                tx.commit().await.expect("commit");
+            }
+            let before = crate::testutil::entries_snapshot(&s, b"").await;
+            let ops = if missing_head {
+                vec![
+                    lpush(&s, b"l", &bs(&["x"])),
+                    lpushx(&s, b"l", b"x"),
+                    lpop(&s, b"l"),
+                    lrange(&s, b"l", 0, -1),
+                    lindex(&s, b"l", 0),
+                    lindex(&s, b"l", 5),
+                    lpos(&s, b"l", b"e11"),
+                    lrem(&s, b"l", 0, b"e11"),
+                    lset(&s, b"l", 5, b"x"),
+                    ltrim(&s, b"l", 1, -2),
+                    linsert(&s, b"l", true, b"e11", b"x"),
+                ]
+            } else {
+                vec![
+                    rpush(&s, b"l", &bs(&["x"])),
+                    rpushx(&s, b"l", b"x"),
+                    rpop(&s, b"l"),
+                    rpoplpush(&s, b"l", b"dst"),
+                    lrange(&s, b"l", 0, -1),
+                    lindex(&s, b"l", -1),
+                    lindex(&s, b"l", 6),
+                    lpos(&s, b"l", b"missing"),
+                    lrem(&s, b"l", 0, b"missing"),
+                    lrem(&s, b"l", -1, b"e0"),
+                    lset(&s, b"l", -1, b"x"),
+                    ltrim(&s, b"l", 0, 5),
+                    linsert(&s, b"l", true, b"missing", b"x"),
+                ]
+            };
+            for op in ops {
+                let r = exec(&s, op).await;
+                assert_eq!(
+                    expect_error(&r),
+                    &b"ERR internal error: corrupt list"[..],
+                    "missing head: {missing_head}"
+                );
+            }
+            assert_eq!(
+                crate::testutil::entries_snapshot(&s, b"").await,
+                before,
+                "missing head: {missing_head}"
+            );
+        }
     }
 
     // --- namespaces (RFC 0001) ---
