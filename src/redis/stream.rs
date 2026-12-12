@@ -715,13 +715,14 @@ impl DbOp for XAddOp {
                     // "equal or smaller" error instead.
                     if id == StreamEntryId::ZERO {
                         return Err(DbError::Redis(
-                            "ERR The ID specified in XADD must be greater than 0-0".to_string(),
+                            "The ID specified in XADD must be greater than 0-0".to_string(),
                         ));
                     }
                     // Compare whole IDs, in (ms, seq) order: 4-9 is below 5-3.
                     if id <= meta.last_id {
                         return Err(DbError::Redis(
-                            "ERR The ID specified in XADD is equal or smaller than the target stream top item".to_string(),
+                            "The ID specified in XADD is equal or smaller than the target stream top item"
+                                .to_string(),
                         ));
                     }
                     id
@@ -739,7 +740,7 @@ impl DbOp for XAddOp {
             // Parse field-value pairs.
             if !field_values.len().is_multiple_of(2) {
                 return Err(DbError::Redis(
-                    "ERR wrong number of arguments for XADD".to_string(),
+                    "wrong number of arguments for XADD".to_string(),
                 ));
             }
             let fields: Vec<(Vec<u8>, Vec<u8>)> = field_values
@@ -1867,7 +1868,10 @@ mod tests {
         exec(&session, xadd(&session, b"s", false, None, None, id, fv)).await;
         let r = exec(&session, xadd(&session, b"s", false, None, None, id, fv)).await;
         let err = expect_error(&r);
-        assert!(err.starts_with(b"ERR"), "expected ERR, got {err:?}");
+        assert_eq!(
+            err.as_ref(),
+            b"ERR The ID specified in XADD is equal or smaller than the target stream top item"
+        );
     }
 
     #[tokio::test]
@@ -1887,7 +1891,10 @@ mod tests {
         )
         .await;
         let err = expect_error(&r);
-        assert!(err.starts_with(b"ERR"));
+        assert_eq!(
+            err.as_ref(),
+            b"ERR The ID specified in XADD must be greater than 0-0"
+        );
     }
 
     #[tokio::test]
