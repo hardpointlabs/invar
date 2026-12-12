@@ -1095,12 +1095,14 @@ impl DbOp for XDelOp {
                 Err(e) => return Err(e),
             };
             let mut deleted = 0i64;
+            let mut deleted_first = false;
             for id in &ids {
                 let key = entry_key(&node_prefix, meta.version, id);
                 match tx.get(&key).await {
                     Ok(_) => {
                         tx.delete(&key)?;
                         deleted += 1;
+                        deleted_first |= *id == meta.first_id;
                         meta.count = meta.count.saturating_sub(1);
                         if *id > meta.max_deleted_id {
                             meta.max_deleted_id = *id;
@@ -1114,6 +1116,23 @@ impl DbOp for XDelOp {
             // generated ID so that new IDs stay above every ID it issued.
             if meta.count == 0 {
                 meta.first_id = StreamEntryId::ZERO;
+            } else if deleted_first {
+                // The first entry is gone: the next live one takes its place.
+                // The scan sees this transaction's deletes, so it skips the
+                // entries just deleted.
+                let next = scan_entries(
+                    tx,
+                    &node_prefix,
+                    meta.version,
+                    Some(&bump_seq(meta.first_id)),
+                    None,
+                    1,
+                    false,
+                )
+                .await?;
+                if let Some((id, _)) = next.first() {
+                    meta.first_id = *id;
+                }
             }
             write_sentinel(tx, &public_key, &meta, &node_prefix).await?;
             let result: DbResult = Box::new(deleted);
@@ -1231,16 +1250,27 @@ async fn do_trim(
         // Delete all entries with ID < min_id. They all lie in
         // [first_id, min_id), so the scan starts at `first_id` and skips the
         // tombstones earlier trims left below it; when min_id <= first_id
-        // there is nothing to delete.
+        // there is nothing to delete. The scan goes on to the first entry
+        // kept, which becomes the stream's first entry.
         let mut keys_to_delete: Vec<Vec<u8>> = Vec::new();
+        let mut first_kept: Option<StreamEntryId> = None;
         if min > meta.first_id {
-            let first_key = entry_key(node_prefix, meta.version, &meta.first_id);
+            let prefix_len = entry_prefix(node_prefix, meta.version).len();
+            let start = range_start_bound(node_prefix, meta.version, Some(&meta.first_id));
+            let end = range_end_bound(node_prefix, meta.version, None);
             let min_key = entry_key(node_prefix, meta.version, &min);
             let mut it = tx
-                .new_range_iterator(Bound::Included(&first_key), Bound::Excluded(&min_key))
+                .new_range_iterator(
+                    start.as_ref().map(|v| v.as_slice()),
+                    end.as_ref().map(|v| v.as_slice()),
+                )
                 .await?;
             while it.next().await {
                 if let Some(item) = it.item() {
+                    if item.key() >= min_key.as_slice() {
+                        first_kept = entry_id_from_key(item.key(), prefix_len);
+                        break;
+                    }
                     keys_to_delete.push(item.key().to_vec());
                 }
             }
@@ -1256,13 +1286,11 @@ async fn do_trim(
             tx.delete(key)?;
         }
         meta.count = meta.count.saturating_sub(removed);
-        // Recompute first_id from the scan range's exclusive end if needed.
         // Emptied: no first entry, but the last generated ID is kept.
         if meta.count == 0 {
             meta.first_id = StreamEntryId::ZERO;
-        } else if removed > 0 {
-            // The first live entry is now the first one >= min_id.
-            meta.first_id = min;
+        } else if let Some(id) = first_kept {
+            meta.first_id = id;
         }
         if min > meta.max_deleted_id {
             meta.max_deleted_id = min;

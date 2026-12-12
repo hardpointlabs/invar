@@ -3387,6 +3387,39 @@
     "description": "XINFO STREAM on missing key returns error"
   },
   {
+    "name": "XINFO STREAM after XDEL of the first entry",
+    "command": ["XINFO", "STREAM", "stream_first_xdel"],
+    "setup": [["DEL", "stream_first_xdel"], ["XADD", "stream_first_xdel", "1-0", "f", "v"], ["XADD", "stream_first_xdel", "2-0", "f", "v"], ["XADD", "stream_first_xdel", "3-0", "f", "v"], ["XDEL", "stream_first_xdel", "1-0"]],
+    "expected": ["length", 2, "radix-tree-keys", 0, "radix-tree-nodes", 0, "groups", 0, "last-generated-id", "3-0", "max-deleted-entry-id", "1-0", "entries-added", 3, "recorded-first-entry-id", "2-0", "first-entry-id", "2-0", "last-accessed-entry-id", "3-0"],
+    "expected_resp3": {"$map": [["length", 2], ["recorded-first-entry-id", "2-0"]]},
+    "type": "array",
+    "type_resp3": "resp3_map_contains",
+    "version": "7.0.0",
+    "description": "The next live entry becomes the recorded first entry (#227)"
+  },
+  {
+    "name": "XINFO STREAM after XDEL of the first two entries",
+    "command": ["XINFO", "STREAM", "stream_first_xdel2"],
+    "setup": [["DEL", "stream_first_xdel2"], ["XADD", "stream_first_xdel2", "1-0", "f", "v"], ["XADD", "stream_first_xdel2", "2-0", "f", "v"], ["XADD", "stream_first_xdel2", "3-0", "f", "v"], ["XADD", "stream_first_xdel2", "4-0", "f", "v"], ["XDEL", "stream_first_xdel2", "1-0", "2-0"]],
+    "expected": ["length", 2, "radix-tree-keys", 0, "radix-tree-nodes", 0, "groups", 0, "last-generated-id", "4-0", "max-deleted-entry-id", "2-0", "entries-added", 4, "recorded-first-entry-id", "3-0", "first-entry-id", "3-0", "last-accessed-entry-id", "4-0"],
+    "expected_resp3": {"$map": [["length", 2], ["recorded-first-entry-id", "3-0"]]},
+    "type": "array",
+    "type_resp3": "resp3_map_contains",
+    "version": "7.0.0",
+    "description": "The first entry left after one XDEL of several entries is recorded (#227)"
+  },
+  {
+    "name": "XINFO STREAM after a MINID trim between entries",
+    "command": ["XINFO", "STREAM", "stream_first_minid"],
+    "setup": [["DEL", "stream_first_minid"], ["XADD", "stream_first_minid", "10-0", "f", "v"], ["XADD", "stream_first_minid", "20-0", "f", "v"], ["XADD", "stream_first_minid", "30-0", "f", "v"], ["XTRIM", "stream_first_minid", "MINID", "15-0"]],
+    "expected": 20,
+    "expected_resp3": {"$map": [["length", 2], ["recorded-first-entry-id", "20-0"]]},
+    "type": "array_length",
+    "type_resp3": "resp3_map_contains",
+    "version": "7.0.0",
+    "description": "The first entry kept by a MINID trim is recorded, not the trim bound (#227); checked on RESP3"
+  },
+  {
     "name": "WAIT replicas > 1",
     "command": ["WAIT", "2", "250"],
     "expected": 1,
@@ -5140,12 +5173,34 @@
     "name": "ANALYZE XTRIM MINID",
     "command": ["ANALYZE", "XTRIM", "an:xminid", "MINID", "7-0"],
     "setup": [["DEL", "an:xminid"], ["XADD", "an:xminid", "1-0", "f", "v"], ["XADD", "an:xminid", "2-0", "f", "v"], ["XADD", "an:xminid", "3-0", "f", "v"], ["XADD", "an:xminid", "4-0", "f", "v"], ["XADD", "an:xminid", "5-0", "f", "v"], ["XADD", "an:xminid", "6-0", "f", "v"], ["XADD", "an:xminid", "7-0", "f", "v"], ["XADD", "an:xminid", "8-0", "f", "v"], ["XADD", "an:xminid", "9-0", "f", "v"], ["XADD", "an:xminid", "10-0", "f", "v"]],
-    "expected": [6, ["keys_read", 3, "iterators", 1, "keys_scanned", 6, "keys_written", 1, "keys_deleted", 6, "bytes_read", 756, "bytes_written", 484, "attempts", 1]],
-    "expected_resp3": [6, {"$map": [["keys_read", 3], ["iterators", 1], ["keys_scanned", 6], ["keys_written", 1], ["keys_deleted", 6], ["bytes_read", 756], ["bytes_written", 484], ["attempts", 1]]}],
+    "expected": [6, ["keys_read", 3, "iterators", 1, "keys_scanned", 7, "keys_written", 1, "keys_deleted", 6, "bytes_read", 829, "bytes_written", 484, "attempts", 1]],
+    "expected_resp3": [6, {"$map": [["keys_read", 3], ["iterators", 1], ["keys_scanned", 7], ["keys_written", 1], ["keys_deleted", 6], ["bytes_read", 829], ["bytes_written", 484], ["attempts", 1]]}],
     "type": "array",
     "type_resp3": "resp3",
     "version": "invar",
-    "description": "XTRIM MINID scans only the entries it deletes (#216)"
+    "description": "XTRIM MINID scans the entries it deletes and the first one it keeps (#216, #227)"
+  },
+  {
+    "name": "ANALYZE XDEL of the first entry",
+    "command": ["ANALYZE", "XDEL", "an:xdel", "1-0"],
+    "setup": [["DEL", "an:xdel"], ["XADD", "an:xdel", "1-0", "f", "v"], ["XADD", "an:xdel", "2-0", "f", "v"], ["XADD", "an:xdel", "3-0", "f", "v"]],
+    "expected": [1, ["keys_read", 4, "iterators", 1, "keys_scanned", 1, "keys_written", 1, "keys_deleted", 1, "bytes_read", 458, "bytes_written", 167, "attempts", 1]],
+    "expected_resp3": [1, {"$map": [["keys_read", 4], ["iterators", 1], ["keys_scanned", 1], ["keys_written", 1], ["keys_deleted", 1], ["bytes_read", 458], ["bytes_written", 167], ["attempts", 1]]}],
+    "type": "array",
+    "type_resp3": "resp3",
+    "version": "invar",
+    "description": "Deleting the first entry reads the next live entry, to record it as the first (#227)"
+  },
+  {
+    "name": "ANALYZE XDEL of a later entry",
+    "command": ["ANALYZE", "XDEL", "an:xdel_later", "3-0"],
+    "setup": [["DEL", "an:xdel_later"], ["XADD", "an:xdel_later", "1-0", "f", "v"], ["XADD", "an:xdel_later", "2-0", "f", "v"], ["XADD", "an:xdel_later", "3-0", "f", "v"]],
+    "expected": [1, ["keys_read", 4, "iterators", 0, "keys_scanned", 0, "keys_written", 1, "keys_deleted", 1, "bytes_read", 403, "bytes_written", 173, "attempts", 1]],
+    "expected_resp3": [1, {"$map": [["keys_read", 4], ["iterators", 0], ["keys_scanned", 0], ["keys_written", 1], ["keys_deleted", 1], ["bytes_read", 403], ["bytes_written", 173], ["attempts", 1]]}],
+    "type": "array",
+    "type_resp3": "resp3",
+    "version": "invar",
+    "description": "Deleting an entry that is not the first does not scan"
   },
   {
     "name": "ANALYZE FLUSHDB",
