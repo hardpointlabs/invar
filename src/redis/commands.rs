@@ -2566,10 +2566,7 @@ pub fn dispatch_command(session: &mut Session, args: &[Bytes]) -> QueuedOp {
                         return error_op(session, "ERR syntax error");
                     }
                     let Some(id) = stream::StreamEntryId::from_str_bytes(&args[i]) else {
-                        return error_op(
-                            session,
-                            "ERR invalid stream ID specified as MINID argument",
-                        );
+                        return error_op(session, stream::INVALID_STREAM_ID);
                     };
                     min_id = Some(id);
                     i += 1;
@@ -2587,10 +2584,7 @@ pub fn dispatch_command(session: &mut Session, args: &[Bytes]) -> QueuedOp {
                 match stream::StreamEntryId::from_str_bytes(&args[i]) {
                     Some(id) => Some(id),
                     None => {
-                        return error_op(
-                            session,
-                            "ERR invalid stream ID specified as XADD argument",
-                        );
+                        return error_op(session, stream::INVALID_STREAM_ID);
                     }
                 }
             };
@@ -2615,31 +2609,11 @@ pub fn dispatch_command(session: &mut Session, args: &[Bytes]) -> QueuedOp {
                     "ERR wrong number of arguments for 'xrange' command",
                 );
             }
-            let start = if args[2].as_ref() == b"-" {
-                None
-            } else {
-                match stream::StreamEntryId::from_str_bytes(&args[2]) {
-                    Some(id) => Some(id),
-                    None => {
-                        return error_op(
-                            session,
-                            "ERR invalid stream ID specified as XRANGE argument",
-                        );
-                    }
-                }
+            let Some(start) = stream::parse_range_start(&args[2]) else {
+                return error_op(session, stream::INVALID_STREAM_ID);
             };
-            let end = if args[3].as_ref() == b"+" {
-                None
-            } else {
-                match stream::StreamEntryId::from_str_bytes(&args[3]) {
-                    Some(id) => Some(id),
-                    None => {
-                        return error_op(
-                            session,
-                            "ERR invalid stream ID specified as XRANGE argument",
-                        );
-                    }
-                }
+            let Some(end) = stream::parse_range_end(&args[3]) else {
+                return error_op(session, stream::INVALID_STREAM_ID);
             };
             let mut count = usize::MAX;
             if args.len() >= 6 && args[4].eq_ignore_ascii_case(b"count") {
@@ -2661,31 +2635,11 @@ pub fn dispatch_command(session: &mut Session, args: &[Bytes]) -> QueuedOp {
                     "ERR wrong number of arguments for 'xrevrange' command",
                 );
             }
-            let start = if args[3].as_ref() == b"-" {
-                None
-            } else {
-                match stream::StreamEntryId::from_str_bytes(&args[3]) {
-                    Some(id) => Some(id),
-                    None => {
-                        return error_op(
-                            session,
-                            "ERR invalid stream ID specified as XREVRANGE argument",
-                        );
-                    }
-                }
+            let Some(start) = stream::parse_range_start(&args[3]) else {
+                return error_op(session, stream::INVALID_STREAM_ID);
             };
-            let end = if args[2].as_ref() == b"+" {
-                None
-            } else {
-                match stream::StreamEntryId::from_str_bytes(&args[2]) {
-                    Some(id) => Some(id),
-                    None => {
-                        return error_op(
-                            session,
-                            "ERR invalid stream ID specified as XREVRANGE argument",
-                        );
-                    }
-                }
+            let Some(end) = stream::parse_range_end(&args[2]) else {
+                return error_op(session, stream::INVALID_STREAM_ID);
             };
             let mut count = usize::MAX;
             if args.len() >= 6 && args[4].eq_ignore_ascii_case(b"count") {
@@ -2754,10 +2708,7 @@ pub fn dispatch_command(session: &mut Session, args: &[Bytes]) -> QueuedOp {
                 match stream::parse_stream_id_arg(a) {
                     Some(id) => ids.push(id),
                     None => {
-                        return error_op(
-                            session,
-                            "ERR invalid stream ID specified in XREAD argument",
-                        );
+                        return error_op(session, stream::INVALID_STREAM_ID);
                     }
                 }
             }
@@ -2773,7 +2724,7 @@ pub fn dispatch_command(session: &mut Session, args: &[Bytes]) -> QueuedOp {
                 match stream::StreamEntryId::from_str_bytes(a) {
                     Some(id) => ids.push(id),
                     None => {
-                        return error_op(session, "ERR invalid stream ID specified in XDEL");
+                        return error_op(session, stream::INVALID_STREAM_ID);
                     }
                 }
             }
@@ -2806,7 +2757,7 @@ pub fn dispatch_command(session: &mut Session, args: &[Bytes]) -> QueuedOp {
                 stream::xtrim_maxlen(session, &args[1], n as u64)
             } else {
                 let Some(id) = stream::StreamEntryId::from_str_bytes(&args[i]) else {
-                    return error_op(session, "ERR invalid stream ID specified as MINID argument");
+                    return error_op(session, stream::INVALID_STREAM_ID);
                 };
                 stream::xtrim_minid(session, &args[1], id)
             }
@@ -2820,7 +2771,7 @@ pub fn dispatch_command(session: &mut Session, args: &[Bytes]) -> QueuedOp {
                 );
             }
             let Some(id) = stream::StreamEntryId::from_str_bytes(&args[2]) else {
-                return error_op(session, "ERR invalid stream ID specified in XSETID");
+                return error_op(session, stream::INVALID_STREAM_ID);
             };
             stream::xsetid(session, &args[1], id)
         }

@@ -63,8 +63,16 @@ pub struct StreamEntryId {
     seq: u64,
 }
 
+/// The reply to a stream ID argument that does not parse, as Redis words it.
+pub const INVALID_STREAM_ID: &str = "ERR Invalid stream ID specified as stream command argument";
+
 impl StreamEntryId {
     const ZERO: Self = Self { ms: 0, seq: 0 };
+    /// The largest possible ID, which `+` stands for at the start of a range.
+    const MAX: Self = Self {
+        ms: u64::MAX,
+        seq: u64::MAX,
+    };
 
     fn new(ms: u64, seq: u64) -> Self {
         Self { ms, seq }
@@ -83,12 +91,45 @@ impl StreamEntryId {
         format!("{}-{}", self.ms, self.seq)
     }
 
-    pub fn from_str_bytes(s: &[u8]) -> Option<Self> {
+    /// Parses `<ms>-<seq>`, or a bare `<ms>`, which stands for
+    /// `<ms>-<missing_seq>` as in Redis. `None` for anything else, including
+    /// `-` and `+`.
+    fn parse(s: &[u8], missing_seq: u64) -> Option<Self> {
         let s = std::str::from_utf8(s).ok()?;
-        let parts = s.split_once('-').expect("invalid string");
-        let ms = parts.0.parse::<u64>().ok()?;
-        let seq = parts.1.parse::<u64>().ok()?;
+        let (ms, seq) = match s.split_once('-') {
+            Some((ms, seq)) => (ms.parse::<u64>().ok()?, seq.parse::<u64>().ok()?),
+            None => (s.parse::<u64>().ok()?, missing_seq),
+        };
         Some(Self { ms, seq })
+    }
+
+    /// Parses a stream ID argument: `<ms>-<seq>`, or a bare `<ms>`, which
+    /// stands for `<ms>-0`. `None` if it is not a valid ID.
+    pub fn from_str_bytes(s: &[u8]) -> Option<Self> {
+        Self::parse(s, 0)
+    }
+}
+
+/// Parses the start of an `XRANGE`/`XREVRANGE` range. `Some(None)` is `-`,
+/// an open start; `+` is the largest possible ID; a bare `<ms>` stands for
+/// `<ms>-0`. `None` if it is not a valid ID.
+pub fn parse_range_start(s: &[u8]) -> Option<Option<StreamEntryId>> {
+    match s {
+        b"-" => Some(None),
+        b"+" => Some(Some(StreamEntryId::MAX)),
+        _ => Some(Some(StreamEntryId::parse(s, 0)?)),
+    }
+}
+
+/// Parses the end of an `XRANGE`/`XREVRANGE` range. `Some(None)` is `+`, an
+/// open end; `-` is the smallest ID, `0-0`; a bare `<ms>` stands for the last
+/// ID of that millisecond, `<ms>-18446744073709551615`. `None` if it is not a
+/// valid ID.
+pub fn parse_range_end(s: &[u8]) -> Option<Option<StreamEntryId>> {
+    match s {
+        b"+" => Some(None),
+        b"-" => Some(Some(StreamEntryId::ZERO)),
+        _ => Some(Some(StreamEntryId::parse(s, u64::MAX)?)),
     }
 }
 
@@ -199,7 +240,7 @@ fn entry_prefix(node_prefix: &[u8], version: u64) -> Vec<u8> {
 fn entry_id_from_key(key: &[u8], prefix_len: usize) -> Option<StreamEntryId> {
     let suffix = key.get(prefix_len..)?;
     let s = std::str::from_utf8(suffix).ok()?;
-    let parts = s.split_once('-').expect("invalid string");
+    let parts = s.split_once('-')?;
     let ms_s = parts.0;
     let seq_s = parts.1;
     let ms = ms_s.trim_start_matches('0').parse::<u64>().unwrap_or(0);
