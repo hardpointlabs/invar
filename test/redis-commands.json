@@ -3099,6 +3099,60 @@
     ]
   },
   {
+    "name": "XREVRANGE with COUNT returns the newest entries",
+    "command": ["XREVRANGE", "stream_xrr_cnt", "+", "-", "COUNT", "2"],
+    "type": "array",
+    "version": "5.0.0",
+    "description": "COUNT keeps the entries nearest the end of the range (#226)",
+    "setup": [
+      ["DEL", "stream_xrr_cnt"],
+      ["XADD", "stream_xrr_cnt", "1-0", "f", "v1"],
+      ["XADD", "stream_xrr_cnt", "2-0", "f", "v2"],
+      ["XADD", "stream_xrr_cnt", "3-0", "f", "v3"],
+      ["XADD", "stream_xrr_cnt", "4-0", "f", "v4"],
+      ["XADD", "stream_xrr_cnt", "5-0", "f", "v5"]
+    ],
+    "expected": [
+      ["5-0", ["f", "v5"]],
+      ["4-0", ["f", "v4"]]
+    ]
+  },
+  {
+    "name": "XREVRANGE with bounds and COUNT",
+    "command": ["XREVRANGE", "stream_xrr_bcnt", "4-0", "2-0", "COUNT", "2"],
+    "type": "array",
+    "version": "5.0.0",
+    "description": "COUNT keeps the entries nearest the given end bound (#226)",
+    "setup": [
+      ["DEL", "stream_xrr_bcnt"],
+      ["XADD", "stream_xrr_bcnt", "1-0", "f", "v1"],
+      ["XADD", "stream_xrr_bcnt", "2-0", "f", "v2"],
+      ["XADD", "stream_xrr_bcnt", "3-0", "f", "v3"],
+      ["XADD", "stream_xrr_bcnt", "4-0", "f", "v4"],
+      ["XADD", "stream_xrr_bcnt", "5-0", "f", "v5"]
+    ],
+    "expected": [
+      ["4-0", ["f", "v4"]],
+      ["3-0", ["f", "v3"]]
+    ]
+  },
+  {
+    "name": "XREVRANGE COUNT 1 returns the latest entry",
+    "command": ["XREVRANGE", "stream_xrr_last", "+", "-", "COUNT", "1"],
+    "type": "array",
+    "version": "5.0.0",
+    "description": "The usual way to read a stream's latest entry",
+    "setup": [
+      ["DEL", "stream_xrr_last"],
+      ["XADD", "stream_xrr_last", "1-0", "f", "v1"],
+      ["XADD", "stream_xrr_last", "2-0", "f", "v2"],
+      ["XADD", "stream_xrr_last", "3-0", "f", "v3"]
+    ],
+    "expected": [
+      ["3-0", ["f", "v3"]]
+    ]
+  },
+  {
     "name": "XDEL removes entry",
     "command": ["XDEL", "stream_xd", "2-0"],
     "expected": 1,

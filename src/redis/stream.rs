@@ -221,11 +221,20 @@ fn range_start_bound(
 }
 
 /// Returns the `Bound` for the end of an entry range. If `id` is `None`,
-/// the range extends to the end of the keyspace.
+/// the range extends to the end of the version prefix: it excludes the
+/// prefix with its trailing `:` replaced by `;`, the next byte, which sorts
+/// after every entry key of this version and before any other key. A
+/// descending scan starts at this bound, so it must not run past the stream.
 fn range_end_bound(node_prefix: &[u8], version: u64, id: Option<&StreamEntryId>) -> Bound<Vec<u8>> {
     match id {
         Some(id) => Bound::Included(entry_key(node_prefix, version, id)),
-        None => Bound::Unbounded,
+        None => {
+            let mut end = entry_prefix(node_prefix, version);
+            if let Some(last) = end.last_mut() {
+                *last = b':' + 1;
+            }
+            Bound::Excluded(end)
+        }
     }
 }
 
@@ -324,7 +333,8 @@ fn entry_resp(id: &StreamEntryId, fields: &[(Vec<u8>, Vec<u8>)]) -> RespValue {
 }
 
 /// Shared range-scan logic used by XRANGE, XREVRANGE, and XREAD.
-/// Returns entries in ascending ID order.
+/// Returns at most `count` entries in ascending ID order, or, with
+/// `descending`, the last `count` entries of the range in descending order.
 async fn scan_entries(
     tx: &dyn Tx,
     node_prefix: &[u8],
@@ -332,6 +342,7 @@ async fn scan_entries(
     start: Option<&StreamEntryId>,
     end: Option<&StreamEntryId>,
     count: usize,
+    descending: bool,
 ) -> Result<Vec<(StreamEntryId, Vec<(Vec<u8>, Vec<u8>)>)>, DbError> {
     let prefix = entry_prefix(node_prefix, version);
     let prefix_len = prefix.len();
@@ -339,7 +350,11 @@ async fn scan_entries(
     let e = range_end_bound(node_prefix, version, end);
     let s_ref = s.as_ref().map(|v| v.as_slice());
     let e_ref = e.as_ref().map(|v| v.as_slice());
-    let mut it = tx.new_range_iterator(s_ref, e_ref).await?;
+    let mut it = if descending {
+        tx.new_range_iterator_rev(s_ref, e_ref).await?
+    } else {
+        tx.new_range_iterator(s_ref, e_ref).await?
+    };
     let mut results = Vec::new();
     while it.next().await {
         if let Some(item) = it.item() {
@@ -803,18 +818,18 @@ impl DbOp for XRangeOp {
                 }
                 Err(e) => return Err(e),
             };
-            let mut entries = scan_entries(
+            // XREVRANGE scans backward from the end of the range, so COUNT
+            // keeps the newest entries.
+            let entries = scan_entries(
                 tx,
                 &node_prefix,
                 meta.version,
                 start.as_ref(),
                 end.as_ref(),
                 count,
+                reverse,
             )
             .await?;
-            if reverse {
-                entries.reverse();
-            }
             let result: DbResult = Box::new(entries);
             Ok(result)
         })
@@ -922,6 +937,7 @@ async fn read_streams(
             scan_start.as_ref(),
             None,
             count,
+            false,
         )
         .await?;
         results.push((stream.name.clone(), entries));
