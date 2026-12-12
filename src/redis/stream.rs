@@ -332,6 +332,13 @@ fn entry_resp(id: &StreamEntryId, fields: &[(Vec<u8>, Vec<u8>)]) -> RespValue {
     RespValue::Array(Some(items))
 }
 
+/// Where a read of a stream's entries starts: at `start`, but never below the
+/// stream's `first_id`. Every entry below `first_id` has been deleted, so
+/// starting there skips only the tombstones trims and deletes left behind.
+fn scan_floor(start: Option<StreamEntryId>, meta: &StreamMeta) -> StreamEntryId {
+    start.unwrap_or(StreamEntryId::ZERO).max(meta.first_id)
+}
+
 /// Shared range-scan logic used by XRANGE, XREVRANGE, and XREAD.
 /// Returns at most `count` entries in ascending ID order, or, with
 /// `descending`, the last `count` entries of the range in descending order.
@@ -344,6 +351,11 @@ async fn scan_entries(
     count: usize,
     descending: bool,
 ) -> Result<Vec<(StreamEntryId, Vec<(Vec<u8>, Vec<u8>)>)>, DbError> {
+    if let (Some(start), Some(end)) = (start, end) {
+        if start > end {
+            return Ok(Vec::new());
+        }
+    }
     let prefix = entry_prefix(node_prefix, version);
     let prefix_len = prefix.len();
     let s = range_start_bound(node_prefix, version, start);
@@ -723,7 +735,10 @@ impl DbOp for XAddOp {
             meta.count += 1;
             meta.entries_added += 1;
             meta.last_id = id;
-            if is_first {
+            // `first_id` must never be above a live entry: scans and trims
+            // start there. An ID below it is possible after XSETID lowered
+            // the last ID.
+            if is_first || id < meta.first_id {
                 meta.first_id = id;
             }
             write_sentinel(tx, &public_key, &meta, &node_prefix).await?;
@@ -818,13 +833,21 @@ impl DbOp for XRangeOp {
                 }
                 Err(e) => return Err(e),
             };
+            // An empty stream has no entries to scan for, only tombstones.
+            if meta.count == 0 {
+                #[allow(clippy::box_default)]
+                let result: DbResult =
+                    Box::new(Vec::<(StreamEntryId, Vec<(Vec<u8>, Vec<u8>)>)>::new());
+                return Ok(result);
+            }
+            let start = scan_floor(start, &meta);
             // XREVRANGE scans backward from the end of the range, so COUNT
             // keeps the newest entries.
             let entries = scan_entries(
                 tx,
                 &node_prefix,
                 meta.version,
-                start.as_ref(),
+                Some(&start),
                 end.as_ref(),
                 count,
                 reverse,
@@ -926,9 +949,15 @@ async fn read_streams(
             }
             Err(e) => return Err(e),
         };
+        // An empty stream has no entries to scan for, only tombstones.
+        if meta.count == 0 {
+            results.push((stream.name.clone(), Vec::new()));
+            continue;
+        }
         // scan_entries is inclusive on the start bound, so bump seq by 1 to
-        // start from the next possible entry after `id_arg`.
-        let scan_start = id_arg.map(bump_seq);
+        // start from the next possible entry after `id_arg`, and never below
+        // the first live entry.
+        let scan_start = Some(scan_floor(id_arg.map(bump_seq), &meta));
         let node_prefix = resolve_prefix(tx, &stream.public_key, &stream.node_prefix).await?;
         let entries = scan_entries(
             tx,
@@ -1145,13 +1174,19 @@ async fn do_trim(
         if meta.count <= limit {
             return Ok(());
         }
-        // Delete the oldest (count - limit) entries.
+        // Delete the oldest (count - limit) entries. The scan starts at
+        // `first_id`, so it does not step over the tombstones earlier trims
+        // left below it, and stops at the first entry kept.
         let to_remove = meta.count - limit;
         let prefix = entry_prefix(node_prefix, meta.version);
         let prefix_len = prefix.len();
-        let prefix_ref: &[u8] = &prefix;
+        let start = range_start_bound(node_prefix, meta.version, Some(&meta.first_id));
+        let end = range_end_bound(node_prefix, meta.version, None);
         let mut it = tx
-            .new_range_iterator(Bound::Included(prefix_ref), Bound::Unbounded)
+            .new_range_iterator(
+                start.as_ref().map(|v| v.as_slice()),
+                end.as_ref().map(|v| v.as_slice()),
+            )
             .await?;
         let mut keys_to_delete: Vec<Vec<u8>> = Vec::new();
         let mut first_kept: Option<StreamEntryId> = None;
@@ -1164,8 +1199,9 @@ async fn do_trim(
                 seen += 1;
                 if seen <= to_remove {
                     keys_to_delete.push(item.key().to_vec());
-                } else if first_kept.is_none() {
+                } else {
                     first_kept = entry_id_from_key(item.key(), prefix_len);
+                    break;
                 }
             }
         }
@@ -1192,26 +1228,29 @@ async fn do_trim(
         if meta.count == 0 {
             return Ok(());
         }
-        // Delete all entries with ID < min_id.
-        let prefix = entry_prefix(node_prefix, meta.version);
-        let min_key = entry_key(node_prefix, meta.version, &min);
-        let prefix_ref: &[u8] = &prefix;
-        let min_key_ref: &[u8] = &min_key;
-        let mut it = tx
-            .new_range_iterator(Bound::Included(prefix_ref), Bound::Excluded(min_key_ref))
-            .await?;
+        // Delete all entries with ID < min_id. They all lie in
+        // [first_id, min_id), so the scan starts at `first_id` and skips the
+        // tombstones earlier trims left below it; when min_id <= first_id
+        // there is nothing to delete.
         let mut keys_to_delete: Vec<Vec<u8>> = Vec::new();
-        while it.next().await {
-            if let Some(item) = it.item() {
-                keys_to_delete.push(item.key().to_vec());
+        if min > meta.first_id {
+            let first_key = entry_key(node_prefix, meta.version, &meta.first_id);
+            let min_key = entry_key(node_prefix, meta.version, &min);
+            let mut it = tx
+                .new_range_iterator(Bound::Included(&first_key), Bound::Excluded(&min_key))
+                .await?;
+            while it.next().await {
+                if let Some(item) = it.item() {
+                    keys_to_delete.push(item.key().to_vec());
+                }
             }
-        }
-        let err = it.err().cloned();
-        if let Some(e) = err {
+            let err = it.err().cloned();
+            if let Some(e) = err {
+                it.close().await?;
+                return Err(DbError::Kv(e));
+            }
             it.close().await?;
-            return Err(DbError::Kv(e));
         }
-        it.close().await?;
         let removed = keys_to_delete.len() as u64;
         for key in &keys_to_delete {
             tx.delete(key)?;
