@@ -642,9 +642,9 @@ impl DbOp for XAddOp {
             // Resolve entry ID.
             let id = match explicit_id {
                 Some(id) => {
-                    if id.ms <= meta.last_id.ms
-                        && id.seq <= meta.last_id.seq
-                        && !(id.ms == 0 && id.seq == 0 && meta.last_id == StreamEntryId::ZERO)
+                    // Compare whole IDs, in (ms, seq) order: 4-9 is below 5-3.
+                    if id <= meta.last_id
+                        && !(id == StreamEntryId::ZERO && meta.last_id == StreamEntryId::ZERO)
                     {
                         return Err(DbError::Redis(
                             "ERR The ID specified in XADD is equal or smaller than the target stream top item".to_string(),
