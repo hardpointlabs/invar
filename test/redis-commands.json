@@ -2960,6 +2960,51 @@
     "setup": [["DEL", "stream_exp_higher"], ["XADD", "stream_exp_higher", "5-3", "f", "v"]]
   },
   {
+    "name": "XADD after XDEL empties a stream rejects a lower ID",
+    "command": ["XADD", "stream_emptied_xdel", "3-0", "f", "v"],
+    "expected": "equal or smaller than the target stream top item",
+    "type": "error",
+    "version": "5.0.0",
+    "description": "An emptied stream keeps its last generated ID (#225)",
+    "setup": [["DEL", "stream_emptied_xdel"], ["XADD", "stream_emptied_xdel", "5-0", "f", "v"], ["XDEL", "stream_emptied_xdel", "5-0"]]
+  },
+  {
+    "name": "XADD after XTRIM MAXLEN 0 rejects a lower ID",
+    "command": ["XADD", "stream_emptied_maxlen", "3-0", "f", "v"],
+    "expected": "equal or smaller than the target stream top item",
+    "type": "error",
+    "version": "5.0.0",
+    "description": "A stream emptied by a MAXLEN trim keeps its last generated ID (#225)",
+    "setup": [["DEL", "stream_emptied_maxlen"], ["XADD", "stream_emptied_maxlen", "5-0", "f", "v"], ["XTRIM", "stream_emptied_maxlen", "MAXLEN", "0"]]
+  },
+  {
+    "name": "XADD after XTRIM MINID empties a stream rejects a lower ID",
+    "command": ["XADD", "stream_emptied_minid", "3-0", "f", "v"],
+    "expected": "equal or smaller than the target stream top item",
+    "type": "error",
+    "version": "6.2.0",
+    "description": "A stream emptied by a MINID trim keeps its last generated ID (#225)",
+    "setup": [["DEL", "stream_emptied_minid"], ["XADD", "stream_emptied_minid", "5-0", "f", "v"], ["XTRIM", "stream_emptied_minid", "MINID", "10-0"]]
+  },
+  {
+    "name": "XADD after XDEL empties a stream accepts a higher ID",
+    "command": ["XADD", "stream_emptied_higher", "6-0", "f", "v"],
+    "expected": "6-0",
+    "type": "bulk_string",
+    "version": "5.0.0",
+    "description": "An emptied stream still accepts IDs above its last generated ID",
+    "setup": [["DEL", "stream_emptied_higher"], ["XADD", "stream_emptied_higher", "5-0", "f", "v"], ["XDEL", "stream_emptied_higher", "5-0"]]
+  },
+  {
+    "name": "XADD 0-0 on an emptied stream",
+    "command": ["XADD", "stream_emptied_zero", "0-0", "f", "v"],
+    "expected": "must be greater than 0-0",
+    "type": "error",
+    "version": "5.0.0",
+    "description": "0-0 is rejected as 0-0, not as below the last ID, on a stream that has been emptied",
+    "setup": [["DEL", "stream_emptied_zero"], ["XADD", "stream_emptied_zero", "5-0", "f", "v"], ["XDEL", "stream_emptied_zero", "5-0"]]
+  },
+  {
     "name": "XLEN missing key",
     "command": ["XLEN", "noexist_xlen"],
     "expected": 0,
