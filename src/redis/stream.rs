@@ -1356,12 +1356,31 @@ impl DbOp for XSetIdOp {
         let node_prefix = self.node_prefix.clone();
         let last_id = self.last_id;
         Box::pin(async move {
-            let node_prefix = resolve_prefix_for_write(tx, &public_key, &node_prefix).await?;
+            // As in Redis, XSETID needs an existing stream: it never creates
+            // one.
             let mut meta = match read_sentinel(tx, &public_key).await {
                 Ok(m) => m,
-                Err(DbError::Kv(KvError::KeyNotFound)) => StreamMeta::new(),
+                Err(DbError::Kv(KvError::KeyNotFound)) => {
+                    return Err(DbError::Redis("no such key".to_string()));
+                }
                 Err(e) => return Err(e),
             };
+            let node_prefix = resolve_prefix_for_write(tx, &public_key, &node_prefix).await?;
+            // The last ID may not go below the newest entry, or XADD could
+            // then add entries out of order. It may go below the last ID
+            // when the newest entries have been deleted.
+            if meta.count > 0 {
+                let newest =
+                    scan_entries(tx, &node_prefix, meta.version, None, None, 1, true).await?;
+                if let Some((top, _)) = newest.first() {
+                    if last_id < *top {
+                        return Err(DbError::Redis(
+                            "The ID specified in XSETID is smaller than the target stream top item"
+                                .to_string(),
+                        ));
+                    }
+                }
+            }
             meta.last_id = last_id;
             write_sentinel(tx, &public_key, &meta, &node_prefix).await?;
             let result: DbResult = Box::new(());
@@ -1715,7 +1734,6 @@ mod tests {
     async fn every_command_that_creates_a_stream_gives_it_a_namespace() {
         let s = test_session();
         crate::testutil::exec(&s, add(&s, "1-1", "a")).await;
-        crate::testutil::exec(&s, xsetid(&s, b"by_xsetid", id("5-0"))).await;
         crate::testutil::exec(
             &s,
             xadd(
@@ -1759,8 +1777,6 @@ mod tests {
             );
             assert!(seen.insert(ns), "{key}: namespaces must be unique");
         }
-        // XSETID on a missing key makes an empty stream, which still records a namespace.
-        assert!(seen.insert(crate::testutil::namespace_of(&s, b"by_xsetid").await));
     }
 
     #[tokio::test]
@@ -2447,8 +2463,24 @@ mod tests {
     // --- XSETID ---
 
     #[tokio::test]
-    async fn xsetid_creates_stream() {
+    async fn xsetid_on_a_missing_key_errors() {
         let session = test_session();
+        let r = exec(&session, xsetid(&session, b"s", StreamEntryId::new(100, 5))).await;
+        assert_eq!(expect_error(&r).as_ref(), b"ERR no such key");
+        assert_eq!(
+            crate::testutil::stored_type_byte(&session, &session.public_key(b"s")).await,
+            None,
+            "XSETID must not create a stream"
+        );
+    }
+
+    #[tokio::test]
+    async fn xsetid_on_an_empty_stream_sets_the_base_for_xadd() {
+        let session = test_session();
+        let fv = &[Bytes::from_static(b"f"), Bytes::from_static(b"v")];
+        let one = Some(StreamEntryId::new(1, 0));
+        exec(&session, xadd(&session, b"s", false, None, None, one, fv)).await;
+        exec(&session, xdel(&session, b"s", &[StreamEntryId::new(1, 0)])).await;
         let r = exec(&session, xsetid(&session, b"s", StreamEntryId::new(100, 5))).await;
         assert_eq!(r, RespValue::SimpleString(Bytes::from_static(b"OK")));
         assert_eq!(expect_int(&exec(&session, xlen(&session, b"s")).await), 0);
