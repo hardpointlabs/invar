@@ -4817,34 +4817,45 @@
     "name": "ANALYZE LPOP an:list",
     "command": ["ANALYZE", "LPOP", "an:list"],
     "setup": [["DEL", "an:list"], ["RPUSH", "an:list", "a", "b", "c"]],
-    "expected": ["a", ["keys_read", 5, "iterators", 0, "keys_scanned", 0, "keys_written", 2, "keys_deleted", 1, "bytes_read", 342, "bytes_written", 173, "attempts", 1]],
-    "expected_resp3": ["a", {"$map": [["keys_read", 5], ["iterators", 0], ["keys_scanned", 0], ["keys_written", 2], ["keys_deleted", 1], ["bytes_read", 342], ["bytes_written", 173], ["attempts", 1]]}],
+    "expected": ["a", ["keys_read", 2, "iterators", 0, "keys_scanned", 0, "keys_written", 2, "keys_deleted", 0, "bytes_read", 72, "bytes_written", 70, "attempts", 1]],
+    "expected_resp3": ["a", {"$map": [["keys_read", 2], ["iterators", 0], ["keys_scanned", 0], ["keys_written", 2], ["keys_deleted", 0], ["bytes_read", 72], ["bytes_written", 70], ["attempts", 1]]}],
     "type": "array",
     "type_resp3": "resp3",
     "version": "invar",
-    "description": "LPOP reads the sentinel and the end nodes"
+    "description": "LPOP reads the sentinel and the head page"
+  },
+  {
+    "name": "ANALYZE RPUSH an:list",
+    "command": ["ANALYZE", "RPUSH", "an:list", "d"],
+    "setup": [["DEL", "an:list"], ["RPUSH", "an:list", "a", "b", "c"]],
+    "expected": [4, ["keys_read", 2, "iterators", 0, "keys_scanned", 0, "keys_written", 2, "keys_deleted", 0, "bytes_read", 72, "bytes_written", 74, "attempts", 1]],
+    "expected_resp3": [4, {"$map": [["keys_read", 2], ["iterators", 0], ["keys_scanned", 0], ["keys_written", 2], ["keys_deleted", 0], ["bytes_read", 72], ["bytes_written", 74], ["attempts", 1]]}],
+    "type": "array",
+    "type_resp3": "resp3",
+    "version": "invar",
+    "description": "RPUSH reads the sentinel and the tail page"
   },
   {
     "name": "ANALYZE LRANGE an:list",
     "command": ["ANALYZE", "LRANGE", "an:list", "0", "-1"],
     "setup": [["DEL", "an:list"], ["RPUSH", "an:list", "a", "b", "c"]],
-    "expected": [["a", "b", "c"], ["keys_read", 5, "iterators", 0, "keys_scanned", 0, "keys_written", 0, "keys_deleted", 0, "bytes_read", 343, "bytes_written", 0, "attempts", 1]],
-    "expected_resp3": [["a", "b", "c"], {"$map": [["keys_read", 5], ["iterators", 0], ["keys_scanned", 0], ["keys_written", 0], ["keys_deleted", 0], ["bytes_read", 343], ["bytes_written", 0], ["attempts", 1]]}],
+    "expected": [["a", "b", "c"], ["keys_read", 1, "iterators", 1, "keys_scanned", 1, "keys_written", 0, "keys_deleted", 0, "bytes_read", 72, "bytes_written", 0, "attempts", 1]],
+    "expected_resp3": [["a", "b", "c"], {"$map": [["keys_read", 1], ["iterators", 1], ["keys_scanned", 1], ["keys_written", 0], ["keys_deleted", 0], ["bytes_read", 72], ["bytes_written", 0], ["attempts", 1]]}],
     "type": "array",
     "type_resp3": "resp3",
     "version": "invar",
-    "description": "LRANGE walks the linked list node by node"
+    "description": "LRANGE reads the pages with one iterator"
   },
   {
     "name": "ANALYZE LREM an:list",
     "command": ["ANALYZE", "LREM", "an:list", "0", "b"],
     "setup": [["DEL", "an:list"], ["RPUSH", "an:list", "a", "b", "c"]],
-    "expected": [1, ["keys_read", 6, "iterators", 0, "keys_scanned", 0, "keys_written", 3, "keys_deleted", 1, "bytes_read", 411, "bytes_written", 242, "attempts", 1]],
-    "expected_resp3": [1, {"$map": [["keys_read", 6], ["iterators", 0], ["keys_scanned", 0], ["keys_written", 3], ["keys_deleted", 1], ["bytes_read", 411], ["bytes_written", 242], ["attempts", 1]]}],
+    "expected": [1, ["keys_read", 1, "iterators", 1, "keys_scanned", 1, "keys_written", 2, "keys_deleted", 0, "bytes_read", 72, "bytes_written", 70, "attempts", 1]],
+    "expected_resp3": [1, {"$map": [["keys_read", 1], ["iterators", 1], ["keys_scanned", 1], ["keys_written", 2], ["keys_deleted", 0], ["bytes_read", 72], ["bytes_written", 70], ["attempts", 1]]}],
     "type": "array",
     "type_resp3": "resp3",
     "version": "invar",
-    "description": "LREM walks the list node by node"
+    "description": "LREM scans the pages and rewrites the one it changes"
   },
   {
     "name": "ANALYZE SADD an:set",
@@ -4905,8 +4916,8 @@
     "name": "ANALYZE LPUSH an:str (wrongtype)",
     "command": ["ANALYZE", "LPUSH", "an:str", "x"],
     "setup": [["DEL", "an:str"], ["SET", "an:str", "hello"]],
-    "expected": [{"error": true}, ["keys_read", 2, "iterators", 0, "keys_scanned", 0, "keys_written", 0, "keys_deleted", 0, "bytes_read", 26, "bytes_written", 0, "attempts", 1]],
-    "expected_resp3": [{"error": true}, {"$map": [["keys_read", 2], ["iterators", 0], ["keys_scanned", 0], ["keys_written", 0], ["keys_deleted", 0], ["bytes_read", 26], ["bytes_written", 0], ["attempts", 1]]}],
+    "expected": [{"error": true}, ["keys_read", 1, "iterators", 0, "keys_scanned", 0, "keys_written", 0, "keys_deleted", 0, "bytes_read", 13, "bytes_written", 0, "attempts", 1]],
+    "expected_resp3": [{"error": true}, {"$map": [["keys_read", 1], ["iterators", 0], ["keys_scanned", 0], ["keys_written", 0], ["keys_deleted", 0], ["bytes_read", 13], ["bytes_written", 0], ["attempts", 1]]}],
     "type": "array",
     "type_resp3": "resp3",
     "version": "invar",

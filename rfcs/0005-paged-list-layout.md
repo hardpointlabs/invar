@@ -1,6 +1,6 @@
 # Ordered, paged storage for lists, and what it means for sets and sorted sets
 
-Status: Draft
+Status: Accepted
 
 Authors:
 
@@ -26,6 +26,9 @@ iterator**.
 Out of scope, as agreed with the maintainer: streams, and forward or backward compatibility of key
 layouts. Values written in the current layouts are not readable after this change, and that is handled
 elsewhere.
+
+The parts are implemented one at a time, each in its own change: the descending iterator and the list
+layout first, then sorted sets, then sets.
 
 # Motivation
 
@@ -92,6 +95,27 @@ the per-entry costs above (these are estimates, to be checked by a prototype; se
 Push and pop stay O(1). Commands that Redis documents as O(N) (`LINDEX`, `LSET`, `LRANGE` offsets,
 `LREM`, `LPOS`, `LINSERT`) stay O(N) but with a much smaller constant. That matches Redis, whose
 quicklist also hops node by node.
+
+**Measured.** `src/redis/benches/collections.rs` on a release build, before and after the list layout
+change, N = 20,000 elements of about 12 bytes (about 156 per page, 128 pages). Point reads and scanned
+entries are from `ANALYZE` and the same on both backends; times are medians on a shared machine, so
+only a rough guide:
+
+| N = 20,000 | point reads (before → after) | entries scanned | memory, ms | fjall, ms |
+|---|---|---|---|---|
+| `LPUSH`, `RPUSH` | 4 → 2 | 0 | 0.022 → 0.016 | 0.010 → 0.009 |
+| `LPOP`, `RPOP` | 5 → 2 | 0 | 0.024 → 0.016 | 0.010 → 0.010 |
+| `RPOPLPUSH` (rotate) | 9 → 4 | 0 | 0.041 → 0.023 | 0.018 → 0.013 |
+| `LINDEX` middle | 10,002 → 1 | 0 → 65 | 38.9 → 0.10 | 12.7 → 0.04 |
+| `LSET` middle | 10,003 → 1 | 0 → 65 | 41.4 → 0.11 | 13.8 → 0.05 |
+| `LRANGE` middle, 10 elements | 10,002 → 1 | 0 → 65 | 40.6 → 0.10 | 12.6 → 0.04 |
+| `LINSERT` middle | 10,005 → 1 | 0 → 64 | 42.5 → 0.57 | 12.1 → 0.45 |
+| `LPOS` (last element) | 20,003 → 1 | 0 → 128 | 81.8 → 0.90 | 26.5 → 0.88 |
+| `LREM` (miss) | 20,002 → 1 | 0 → 128 | 93.3 → 1.06 | 34.4 → 0.97 |
+| `LREM` (one match, far end) | 20,002 → 1 | 0 → 128 | 95.4 → 1.27 | 43.7 → 1.09 |
+| `DEL` | 20,002 → 1 | 0 → 128 | 126.7 → 0.26 | 101.4 → 0.23 |
+
+The full scans now cost about 1 ms, mostly in decoding and comparing 20,000 elements, as estimated.
 
 ## Sets and sorted sets
 
@@ -174,7 +198,10 @@ already reads, so scanning the namespace adds no conflicts that would not otherw
 ## List layout
 
 **Namespace.** Every list has a generated namespace `+<db>:<16 random bytes>` (RFC 0001) holding nothing
-but its pages. Name-derived prefixes are not supported for lists any more.
+but its pages. Name-derived prefixes are not supported for lists any more. A list whose sentinel records
+no namespace, or a prefix that is not a generated namespace (a legacy list that was renamed), is in an
+unsupported layout: list commands fail with an internal error and leave it untouched, and `DEL` removes
+only its sentinel, because a prefix scan of a name-derived prefix would also match other keys' entries.
 
 **Sentinel** (public key, type byte `List | NAMESPACE_FLAG`):
 
@@ -275,7 +302,8 @@ the sentinel (type check, size, namespace), as today.
 `LREM`s) would otherwise end up as many small pages, losing the per-entry saving. When an operation leaves
 a page below `PAGE_TARGET_BYTES / 4` and an adjacent page it has already read in the same operation has
 room, the two are merged and the emptied key deleted. Merging never adds a read. End pages are not merged
-on pop, because they drain on their own.
+on pop, because they drain on their own. In practice this applies to `LREM`: `LTRIM` deletes the pages
+next to the ones it rewrites, and `LSET` and `LINSERT` rewrite a page without merging it.
 
 **Invariants**, checked by tests after every operation of the model tests:
 
@@ -486,15 +514,15 @@ Redis. Ordered page keys let a scan read the list in order, in either direction,
 
 # Unresolved Questions
 
-> **Open Question:** Page limits. 2 KiB and 512 elements are proposed from the micro-benchmarks. Should the
-> limits be configurable, like Redis's `list-max-listpack-size`, and should they be re-measured on S3-backed
-> SlateDB, where WAL bytes cost more than in memory?
+Resolved for the list layout:
 
-> **Open Question:** Merge policy. Is "below a quarter of the target, merge into an already-read neighbour"
-> enough to stop fragmentation under `LREM`-heavy workloads, or is a periodic compaction of pages needed?
-
-> **Open Question:** Should `LPOS`'s `RANK`, `COUNT` and `MAXLEN` options be implemented as part of this
-> change, or separately?
+* **Page limits** are fixed constants (2 KiB, 512 elements), not configurable. They can be re-measured on
+  S3-backed SlateDB, where WAL bytes cost more than in memory, if write volume becomes a concern.
+* **Merge policy**: "below a quarter of the target, merge into an already-read neighbour", as proposed.
+  A periodic compaction of pages is only considered if fragmentation shows up under `LREM`-heavy
+  workloads.
+* **`LPOS` options**: `RANK`, `COUNT` and `MAXLEN` are implemented separately. The list layout change does
+  not change what any list command returns.
 
 > **Open Question:** Sorted-set lex ranges when scores differ. Redis leaves the result undefined, and the
 > proposal seeks within the first entry's score. Is matching what Redis's skip-list walk happens to

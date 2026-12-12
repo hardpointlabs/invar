@@ -132,6 +132,15 @@ impl Tx for CountedTx {
         Ok(self.iterator(inner))
     }
 
+    async fn new_range_iterator_rev(
+        &self,
+        start: Bound<&[u8]>,
+        end: Bound<&[u8]>,
+    ) -> Result<Box<dyn KeyValueIterator>, Error> {
+        let inner = self.inner.new_range_iterator_rev(start, end).await?;
+        Ok(self.iterator(inner))
+    }
+
     async fn new_prefix_iterator(&self, prefix: &[u8]) -> Result<Box<dyn KeyValueIterator>, Error> {
         let inner = self.inner.new_prefix_iterator(prefix).await?;
         Ok(self.iterator(inner))

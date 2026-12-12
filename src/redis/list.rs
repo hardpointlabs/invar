@@ -1,58 +1,73 @@
 //! Redis list commands: `LPUSH`, `RPUSH`, `LPOP`, `RPOP`, `LLEN`, `LRANGE`,
-//! `LINDEX`, `LSET`, `LREM`, `LTRIM`, `LINSERT`, `LPUSHX` and `RPUSHX`.
+//! `LINDEX`, `LSET`, `LREM`, `LTRIM`, `LINSERT`, `LPUSHX`, `RPUSHX`,
+//! `RPOPLPUSH` and `LPOS`.
 //!
-//! Port of the Go `redis/list` package. A list is a doubly-linked chain of
-//! random-keyed nodes persisted under private keys, fronted by a small
-//! sentinel entry under the public key:
+//! # Layout (RFC 0005)
 //!
-//! * The **sentinel** (public key, metadata `ValueType::List`) holds the list
-//!   size (4-byte big-endian) plus the 16-byte head and tail node keys — 36
-//!   bytes total. See [`read_sentinel`]/[`write_sentinel`].
-//! * Each **node** lives under the private key derived from
-//!   `-<db>:<name>:<nodeKey>` (built from the captured session prefix by
-//!   [`node_key`]) and stores `value || prev(16) || next(16)`, where a
-//!   link of all-zero bytes means "no link". A value is never rewritten: only
-//!   the pages of the chain that changed are written on persist.
+//! A list is a sequence of **pages**, like Redis's quicklist laid out in the
+//! KV store. Each page is one entry holding a run of consecutive elements, and
+//! page keys sort in list order, so a list is read in order, from either end,
+//! with one range iterator and no links to follow.
 //!
-//! Node keys are 16 random bytes ([`random_key`]) so a push never collides
-//! with an existing key and existing nodes keep their storage keys. When a
-//! list empties out the public sentinel is deleted (mirroring Go, orphaned
-//! node entries are left behind).
+//! * The **sentinel** (public key, type byte `List | NAMESPACE_FLAG`) holds
+//!   `size (u64, big endian) || head_len (u8) || head page key || tail page
+//!   key`, then the namespace trailer (RFC 0001). See [`List`].
+//! * Every list has a generated namespace `+<db>:<16 random bytes>` holding
+//!   nothing but its pages. A **page** lives at `<namespace> ':' <position
+//!   key>` and stores `count (u16, big endian) || count × (len (LEB128) ||
+//!   element)`. See [`Page`].
+//! * **Position keys** ([`position`]) are order-preserving byte strings with
+//!   room between any two of them, so a page can be split in the middle of the
+//!   list without moving the others.
+//!
+//! A page always holds at least one element (an emptied page is deleted), at
+//! most [`PAGE_MAX_ELEMENTS`] of them, and is not grown past
+//! [`PAGE_TARGET_BYTES`] by adding an element; an element larger than that
+//! gets a page to itself.
+//!
+//! Lists written in the earlier linked-node layout, including any list whose
+//! elements are addressed by its name, are not readable: commands on them fail
+//! with an error and leave them untouched (compatibility is handled outside
+//! this module, see RFC 0005).
 //!
 //! Every command returns a [`QueuedOp`] with a [`DbOp`] half that loads and
 //! mutates the list inside the session-managed transaction and a [`WireOp`]
 //! half that renders the result to RESP.
-//!
-//! # Where the entries live (RFC 0001)
-//!
-//! The `-<db>:<name>` prefix in the layout above is the *legacy* one, derived
-//! from the key's name, which is how values written by earlier releases are
-//! stored. A value created by this release records a **namespace** instead
-//! (see [`crate::common::namespace`]): its sentinel carries the prefix its
-//! entries live under (`+<db>:` and a random id), so the name plays no part in
-//! where the data is stored and the value can be renamed without moving it.
-//! The suffixes appended to the prefix are the same either way.
 
-use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::collections::VecDeque;
+use std::ops::Bound;
 
 use bytes::Bytes;
-use kv::kv::{BoxFuture, Entry, Error as KvError, Tx};
+use kv::kv::{BoxFuture, Entry, Error as KvError, Item, KeyValueIterator, Tx};
 
-use crate::common::namespace::{
-    self, base_type, resolve_prefix, resolve_prefix_for_write, ElementPrefix,
-};
+use crate::common::namespace::ElementPrefix;
+use crate::common::namespace::{self, base_type, encode_sentinel, new_namespace, prefix_of};
 use crate::common::op::{err_resp, DbError, DbOp, DbResult, QueuedOp, WireOp};
 use crate::common::session::Session;
 use crate::common::ValueType;
 use crate::resp::RespValue;
 use smallvec::smallvec;
 
-/// Byte length of a node key.
-const KEY_LENGTH: usize = 16;
-/// Bytes of the sentinel entry: size (4) + head (16) + tail (16).
-const SENTINEL_LENGTH: usize = 36;
+/// A page is not grown past this many encoded bytes by adding an element.
+#[cfg(not(test))]
+const PAGE_TARGET_BYTES: usize = 2048;
+/// The most elements a page holds.
+#[cfg(not(test))]
+const PAGE_MAX_ELEMENTS: usize = 512;
+/// Unit tests use tiny pages, so that splits, merges and operations spanning
+/// many pages are exercised by small lists.
+#[cfg(test)]
+const PAGE_TARGET_BYTES: usize = 48;
+#[cfg(test)]
+const PAGE_MAX_ELEMENTS: usize = 4;
+/// A page an operation leaves smaller than this is merged into an adjacent
+/// page that the operation has already read, if the two fit in one.
+const MERGE_BELOW_BYTES: usize = PAGE_TARGET_BYTES / 4;
+/// Longest position key a split may create before the pages next to it are
+/// re-keyed (see [`write_split`]).
+const MAX_POSITION_KEY: usize = 32;
+/// Bytes of a page's element count.
+const PAGE_HEADER: usize = 2;
 /// Metadata type byte stamped on every list entry, matching `ValueType::List`.
 const TYPE_LIST: u8 = ValueType::List as u8;
 
@@ -62,725 +77,1057 @@ fn internal_error() -> RespValue {
     RespValue::Error(Bytes::from_static(b"ERR internal error"))
 }
 
-/// Monotonic counter mixed into [`random_key`] so successive calls in the
-/// same nanosecond still differ.
-static NODE_KEY_COUNTER: AtomicU64 = AtomicU64::new(0);
+/// A sentinel or page that does not decode, or that disagrees with the rest
+/// of the list.
+fn corrupt() -> DbError {
+    DbError::Redis("internal error: corrupt list".into())
+}
 
-/// Generates a 16-byte random node key, mirroring Go's `randomKey`. A
-/// xorshift sequence seeded from the wall clock and a process-local counter
-/// guarantees freshness across calls; all-zero output (which would read as a
-/// missing link) is forced nonzero.
-fn random_key() -> [u8; KEY_LENGTH] {
-    let epoch = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0);
-    let count = NODE_KEY_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let mut state = epoch ^ count.wrapping_mul(0x9e37_79b9_7f4a_7c15);
-    let mut next = || {
-        state ^= state >> 12;
-        state ^= state << 25;
-        state ^= state >> 27;
-        state.wrapping_mul(0x2545_f491_bf4d_2d2d)
-    };
-    let mut key = [0u8; KEY_LENGTH];
-    key[0..8].copy_from_slice(&next().to_be_bytes());
-    key[8..16].copy_from_slice(&next().to_be_bytes());
-    if is_zero_key(&key) {
-        key[0] = 1;
+/// A list in a layout this release does not read.
+fn unsupported() -> DbError {
+    DbError::Redis("internal error: list stored in an unsupported layout".into())
+}
+
+// --- Position keys ---
+
+/// Order-preserving page keys with room between any two (fractional
+/// indexing):
+///
+/// ```text
+/// position key = integer part || fraction
+/// integer part = one header byte (0x80 + n for a non-negative value of n
+///                magnitude bytes, 0x80 - n for a negative one, whose magnitude
+///                bytes are stored complemented), then the n big-endian
+///                magnitude bytes without leading zeros
+/// fraction     = zero or more bytes, never ending in 0x00
+/// ```
+///
+/// Keys compare bytewise in list order, and an empty fraction sorts before any
+/// non-empty one with the same integer part, as `n` sorts before `n.x`.
+mod position {
+    /// The key of integer `n` with an empty fraction.
+    pub(super) fn from_int(n: i64) -> Vec<u8> {
+        with_fraction(n, &[])
     }
-    key
-}
 
-/// Whether every byte of `key` is zero — the on-disk "no link" marker.
-fn is_zero_key(key: &[u8]) -> bool {
-    key.iter().all(|&b| b == 0)
-}
-
-/// Converts a 16-byte link read off disk into an `Option` key, treating
-/// all-zero bytes as "no link".
-fn to_opt_key(bytes: &[u8]) -> Option<[u8; KEY_LENGTH]> {
-    if is_zero_key(bytes) {
-        None
-    } else {
-        let mut key = [0u8; KEY_LENGTH];
-        key.copy_from_slice(bytes);
-        Some(key)
-    }
-}
-
-/// A single element of a list chain.
-struct ListNode {
-    key: [u8; KEY_LENGTH],
-    value: Vec<u8>,
-    prev: Option<[u8; KEY_LENGTH]>,
-    next: Option<[u8; KEY_LENGTH]>,
-}
-
-/// A node key plus its resolved prev/next links, produced while loading.
-type ResolvedLinks = (
-    [u8; KEY_LENGTH],
-    Option<[u8; KEY_LENGTH]>,
-    Option<[u8; KEY_LENGTH]>,
-);
-
-/// A doubly-linked list, the Rust analogue of Go's `linkedList`. Nodes are
-/// keyed by their random keys in a map; head/tail keys delimit the chain.
-struct Linked {
-    size: u32,
-    head: Option<[u8; KEY_LENGTH]>,
-    tail: Option<[u8; KEY_LENGTH]>,
-    nodes: HashMap<[u8; KEY_LENGTH], ListNode>,
-    /// Nodes taken out of the chain since the list was loaded. Their stored
-    /// entries must be deleted when the list is persisted, or they are left
-    /// behind forever.
-    removed: Vec<[u8; KEY_LENGTH]>,
-    /// Nodes created or whose value/links changed since load. Only these are
-    /// written by [`persist_list`]; every other loaded node is already stored
-    /// exactly as it is in memory.
-    dirty: HashSet<[u8; KEY_LENGTH]>,
-}
-
-impl Linked {
-    fn new_empty() -> Self {
-        Self {
-            size: 0,
-            head: None,
-            tail: None,
-            nodes: HashMap::new(),
-            removed: Vec::new(),
-            dirty: HashSet::new(),
+    fn with_fraction(n: i64, fraction: &[u8]) -> Vec<u8> {
+        let magnitude = n.unsigned_abs().to_be_bytes();
+        let zeros = magnitude.iter().take_while(|&&b| b == 0).count();
+        let magnitude = &magnitude[zeros..];
+        let mut out = Vec::with_capacity(1 + magnitude.len() + fraction.len());
+        if n >= 0 {
+            out.push(0x80 + magnitude.len() as u8);
+            out.extend_from_slice(magnitude);
+        } else {
+            out.push(0x80 - magnitude.len() as u8);
+            out.extend(magnitude.iter().map(|b| !b));
         }
+        out.extend_from_slice(fraction);
+        out
     }
 
-    /// Sets a loaded node's `prev` link, marking it dirty if it changed.
-    fn set_prev(&mut self, key: [u8; KEY_LENGTH], prev: Option<[u8; KEY_LENGTH]>) {
-        if let Some(n) = self.nodes.get_mut(&key) {
-            if n.prev != prev {
-                n.prev = prev;
-                self.dirty.insert(key);
+    /// Splits a key into its integer part and its fraction, or `None` if it
+    /// is not a well-formed position key.
+    pub(super) fn split(key: &[u8]) -> Option<(i64, &[u8])> {
+        let (&header, rest) = key.split_first()?;
+        let negative = header < 0x80;
+        let n = if negative {
+            0x80 - header
+        } else {
+            header - 0x80
+        } as usize;
+        if n > 8 || rest.len() < n {
+            return None;
+        }
+        let mut magnitude = 0u64;
+        for (i, &b) in rest[..n].iter().enumerate() {
+            let b = if negative { !b } else { b };
+            if i == 0 && b == 0 {
+                return None; // leading zero: not the canonical encoding
             }
+            magnitude = magnitude << 8 | u64::from(b);
         }
-    }
-
-    /// Sets the link pointing away from the walk's start: `next` when walking
-    /// forward, `prev` when walking backward.
-    fn set_fwd(&mut self, key: [u8; KEY_LENGTH], v: Option<[u8; KEY_LENGTH]>, fwd: bool) {
-        if fwd {
-            self.set_next(key, v)
-        } else {
-            self.set_prev(key, v)
-        }
-    }
-
-    /// Sets the link pointing back towards the walk's start.
-    fn set_back(&mut self, key: [u8; KEY_LENGTH], v: Option<[u8; KEY_LENGTH]>, fwd: bool) {
-        self.set_fwd(key, v, !fwd)
-    }
-
-    /// Sets a loaded node's `next` link, marking it dirty if it changed.
-    fn set_next(&mut self, key: [u8; KEY_LENGTH], next: Option<[u8; KEY_LENGTH]>) {
-        if let Some(n) = self.nodes.get_mut(&key) {
-            if n.next != next {
-                n.next = next;
-                self.dirty.insert(key);
+        let value = if negative {
+            if n == 0 || magnitude > 1 << 63 {
+                return None;
             }
-        }
-    }
-
-    /// Deletes the stored entries of every node removed from this list.
-    fn delete_removed_nodes(&self, tx: &dyn Tx, node_prefix: &[u8]) -> Result<(), DbError> {
-        for key in &self.removed {
-            tx.delete(&node_key(node_prefix, key))?;
-        }
-        Ok(())
-    }
-
-    /// Deletes the stored entries of every node of this list, live or removed.
-    fn delete_all_nodes(&self, tx: &dyn Tx, node_prefix: &[u8]) -> Result<(), DbError> {
-        self.delete_removed_nodes(tx, node_prefix)?;
-        for key in self.nodes.keys() {
-            tx.delete(&node_key(node_prefix, key))?;
-        }
-        Ok(())
-    }
-
-    /// The node keys in chain order, head to tail (fully loaded lists only).
-    #[cfg(test)]
-    fn ordered_keys(&self) -> Vec<[u8; KEY_LENGTH]> {
-        let mut keys = Vec::with_capacity(self.size as usize);
-        let mut cur = self.head;
-        while let Some(k) = cur {
-            keys.push(k);
-            cur = self.nodes.get(&k).and_then(|n| n.next);
-        }
-        keys
-    }
-
-    /// Prepends `value`, returning the new size. The current head, if any,
-    /// must be loaded.
-    fn add_first(&mut self, value: Vec<u8>) -> u32 {
-        let key = random_key();
-        let next = self.head;
-        if let Some(old) = next {
-            self.set_prev(old, Some(key));
+            0u64.wrapping_sub(magnitude) as i64
         } else {
-            self.tail = Some(key);
-        }
-        self.nodes.insert(
-            key,
-            ListNode {
-                key,
-                value,
-                prev: None,
-                next,
-            },
-        );
-        self.dirty.insert(key);
-        self.head = Some(key);
-        self.size += 1;
-        self.size
-    }
-
-    /// Appends `value`, returning the new size. The current tail, if any,
-    /// must be loaded.
-    fn add_last(&mut self, value: Vec<u8>) -> u32 {
-        let key = random_key();
-        let prev = self.tail;
-        if let Some(old) = prev {
-            self.set_next(old, Some(key));
-        } else {
-            self.head = Some(key);
-        }
-        self.nodes.insert(
-            key,
-            ListNode {
-                key,
-                value,
-                prev,
-                next: None,
-            },
-        );
-        self.dirty.insert(key);
-        self.tail = Some(key);
-        self.size += 1;
-        self.size
-    }
-
-    /// Removes and returns the head element, if any. The head and its
-    /// successor must be loaded.
-    fn remove_first(&mut self) -> Option<Vec<u8>> {
-        let head = self.head?;
-        let node = self.nodes.remove(&head)?;
-        self.removed.push(head);
-        let value = node.value;
-        let new_head = node.next;
-        self.head = new_head;
-        match new_head {
-            Some(nh) => self.set_prev(nh, None),
-            None => self.tail = None,
-        }
-        self.size = self.size.saturating_sub(1);
-        Some(value)
-    }
-
-    /// Removes and returns the tail element, if any. The tail and its
-    /// predecessor must be loaded.
-    fn remove_last(&mut self) -> Option<Vec<u8>> {
-        let tail = self.tail?;
-        let node = self.nodes.remove(&tail)?;
-        self.removed.push(tail);
-        let value = node.value;
-        let new_tail = node.prev;
-        self.tail = new_tail;
-        match new_tail {
-            Some(nt) => self.set_next(nt, None),
-            None => self.head = None,
-        }
-        self.size = self.size.saturating_sub(1);
-        Some(value)
-    }
-
-    /// Inserts `value` before or after the loaded node `pivot_key`. The
-    /// pivot's neighbour on the insertion side must be loaded too, if any.
-    fn insert_at(&mut self, pivot_key: [u8; KEY_LENGTH], before: bool, value: Vec<u8>) {
-        let (pivot_prev, pivot_next) = {
-            let p = self.nodes.get(&pivot_key).expect("pivot present");
-            (p.prev, p.next)
+            i64::try_from(magnitude).ok()?
         };
-        let new_key = random_key();
-        self.nodes.insert(
-            new_key,
-            ListNode {
-                key: new_key,
-                value,
-                prev: if before { pivot_prev } else { Some(pivot_key) },
-                next: if before { Some(pivot_key) } else { pivot_next },
-            },
-        );
-        self.dirty.insert(new_key);
-        if before {
-            match pivot_prev {
-                Some(pp) => self.set_next(pp, Some(new_key)),
-                None => self.head = Some(new_key),
-            }
-            self.set_prev(pivot_key, Some(new_key));
-        } else {
-            match pivot_next {
-                Some(pn) => self.set_prev(pn, Some(new_key)),
-                None => self.tail = Some(new_key),
-            }
-            self.set_next(pivot_key, Some(new_key));
+        let fraction = &rest[n..];
+        if fraction.last() == Some(&0) {
+            return None;
         }
-        self.size += 1;
+        Some((value, fraction))
+    }
+
+    /// A key sorting before `key`, with nothing required in between: the
+    /// integer part alone when `key` has a fraction, otherwise the previous
+    /// integer. So pushes at the head only ever create integer keys.
+    pub(super) fn before(key: &[u8]) -> Option<Vec<u8>> {
+        let (n, fraction) = split(key)?;
+        if fraction.is_empty() {
+            n.checked_sub(1).map(from_int)
+        } else {
+            Some(from_int(n))
+        }
+    }
+
+    /// The next integer after `key`'s integer part, which sorts after `key`.
+    pub(super) fn after(key: &[u8]) -> Option<Vec<u8>> {
+        let (n, _) = split(key)?;
+        n.checked_add(1).map(from_int)
+    }
+
+    /// A key sorting strictly between `lo` and `hi` (`lo < hi`): an integer
+    /// when one fits, otherwise `lo`'s integer part with a fraction between
+    /// theirs.
+    pub(super) fn between(lo: &[u8], hi: &[u8]) -> Option<Vec<u8>> {
+        if lo >= hi {
+            return None;
+        }
+        let (a, fa) = split(lo)?;
+        let (b, fb) = split(hi)?;
+        let gap = i128::from(b) - i128::from(a);
+        Some(if gap >= 2 {
+            from_int(a + 1)
+        } else if gap == 1 && !fb.is_empty() {
+            from_int(b)
+        } else if gap == 1 {
+            with_fraction(a, &midpoint(fa, None))
+        } else {
+            with_fraction(a, &midpoint(fa, Some(fb)))
+        })
+    }
+
+    /// A fraction strictly between `lo` and `hi` (no `hi`: below 1.0), read as
+    /// base-256 digits after the point. Neither input ends in a zero digit,
+    /// and neither does the result.
+    fn midpoint(lo: &[u8], hi: Option<&[u8]>) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut i = 0;
+        if let Some(hi) = hi {
+            while i < hi.len() && lo.get(i).copied().unwrap_or(0) == hi[i] {
+                out.push(hi[i]);
+                i += 1;
+            }
+        }
+        let lo = lo.get(i..).unwrap_or(&[]);
+        let hi = hi.map(|h| &h[i..]);
+        let low = u16::from(lo.first().copied().unwrap_or(0));
+        let high = hi.and_then(|h| h.first()).map_or(256, |&d| u16::from(d));
+        if high - low > 1 {
+            out.push(((low + high) / 2) as u8);
+        } else if let Some(hi) = hi.filter(|h| h.len() > 1) {
+            out.push(hi[0]);
+        } else {
+            out.push(low as u8);
+            out.extend(midpoint(lo.get(1..).unwrap_or(&[]), None));
+        }
+        out
     }
 }
 
-// --- Storage layout ---
+// --- Pages ---
 
-/// Builds the private storage key of a node from the captured
-/// `-<db>:<name>` prefix and the node key, i.e. `-<db>:<name>:<nodeKey>`.
-fn node_key(node_prefix: &[u8], node_key: &[u8]) -> Vec<u8> {
-    let mut key = Vec::with_capacity(node_prefix.len() + 1 + KEY_LENGTH);
-    key.extend_from_slice(node_prefix);
+/// The storage key of the page at position `pos` of the list whose
+/// namespace is `prefix`.
+fn page_key(prefix: &[u8], pos: &[u8]) -> Vec<u8> {
+    let mut key = Vec::with_capacity(prefix.len() + 1 + pos.len());
+    key.extend_from_slice(prefix);
     key.push(b':');
-    key.extend_from_slice(node_key);
+    key.extend_from_slice(pos);
     key
 }
 
-/// Re-keys every node of the list whose sentinel lives at `public_key` from
-/// `from_prefix` to `to_prefix` (both the prefix of the node keys, without the
-/// `:<node key>` suffix). Nodes are found by walking the chain from the
-/// sentinel's head, because a prefix scan would also match the entries of
-/// unrelated keys such as `<name>:other`. Links store only the 16-byte node
-/// key, so node contents are copied unchanged.
-pub(crate) async fn move_nodes(
-    tx: &dyn Tx,
-    public_key: &[u8],
-    from_prefix: &[u8],
-    to_prefix: &[u8],
-) -> Result<(), DbError> {
-    let (size, head, _tail) = read_sentinel(tx, public_key).await?;
-    let mut current = head;
-    for _ in 0..size {
-        if current == [0u8; KEY_LENGTH] {
-            break;
-        }
-        let from = node_key(from_prefix, &current);
-        let item = tx.get(&from).await?;
-        let value = item.value();
-        if value.len() < 2 * KEY_LENGTH {
-            return Err(DbError::Kv(KvError::KeyNotFound));
-        }
-        let mut next = [0u8; KEY_LENGTH];
-        next.copy_from_slice(&value[value.len() - KEY_LENGTH..]);
-        tx.set(
-            Entry::new(node_key(to_prefix, &current), value.to_vec()).metadata(item.metadata()),
-        )?;
-        tx.delete(&from)?;
-        current = next;
+fn put_varint(out: &mut Vec<u8>, mut n: usize) {
+    while n >= 0x80 {
+        out.push(n as u8 | 0x80);
+        n >>= 7;
     }
-    Ok(())
+    out.push(n as u8);
 }
 
-/// Deletes every node of the list whose sentinel lives at `public_key`, for
-/// `DEL`. Nodes are found by walking the chain from the sentinel's head,
-/// because a prefix scan on `-<db>:<name>:` would also match the entries of
-/// unrelated keys such as `<name>:other`.
-pub(crate) async fn delete_nodes(
-    tx: &dyn Tx,
-    public_key: &[u8],
-    node_prefix: &[u8],
-) -> Result<(), DbError> {
-    let (size, head, _tail) = read_sentinel(tx, public_key).await?;
-    let mut current = head;
-    for _ in 0..size {
-        if current == [0u8; KEY_LENGTH] {
-            break;
-        }
-        let key = node_key(node_prefix, &current);
-        let item = tx.get(&key).await?;
-        let value = item.value();
-        if value.len() < 2 * KEY_LENGTH {
-            return Err(DbError::Kv(KvError::KeyNotFound));
-        }
-        let mut next = [0u8; KEY_LENGTH];
-        next.copy_from_slice(&value[value.len() - KEY_LENGTH..]);
-        tx.delete(&key)?;
-        current = next;
+fn varint_len(mut n: usize) -> usize {
+    let mut len = 1;
+    while n >= 0x80 {
+        len += 1;
+        n >>= 7;
     }
-    Ok(())
+    len
 }
 
-/// Reads the list sentinel (size + head + tail), verifying the entry is a
-/// list. A missing key or a value too short to be a sentinel maps to
-/// [`KvError::KeyNotFound`]; a key holding any other type is
-/// [`DbError::WrongType`].
-async fn read_sentinel(
-    tx: &dyn Tx,
-    public_key: &[u8],
-) -> Result<(u32, [u8; KEY_LENGTH], [u8; KEY_LENGTH]), DbError> {
-    let item = tx.get(public_key).await?;
-    if base_type(item.metadata()) != TYPE_LIST {
-        return Err(DbError::WrongType);
+/// Decodes a LEB128 length, returning it and the bytes it took.
+fn get_varint(buf: &[u8]) -> Option<(usize, usize)> {
+    let mut value = 0u64;
+    for (i, &b) in buf.iter().enumerate().take(10) {
+        value |= u64::from(b & 0x7f).checked_shl(7 * i as u32)?;
+        if b & 0x80 == 0 {
+            return Some((usize::try_from(value).ok()?, i + 1));
+        }
     }
-    let val = namespace::payload(&item)?;
-    if val.len() < SENTINEL_LENGTH {
-        return Err(DbError::Kv(KvError::KeyNotFound));
-    }
-    let size = u32::from_be_bytes(val[0..4].try_into().expect("slice in range"));
-    let mut head = [0u8; KEY_LENGTH];
-    head.copy_from_slice(&val[4..20]);
-    let mut tail = [0u8; KEY_LENGTH];
-    tail.copy_from_slice(&val[20..36]);
-    Ok((size, head, tail))
+    None
 }
 
-/// Writes the list sentinel entry with list metadata. `prefix` is the prefix
-/// the list's nodes are stored under; the sentinel records it when it is a
-/// namespace and keeps the key's TTL.
-async fn write_sentinel(
-    tx: &dyn Tx,
-    public_key: &[u8],
-    head: Option<[u8; KEY_LENGTH]>,
-    tail: Option<[u8; KEY_LENGTH]>,
-    size: u32,
-    prefix: &ElementPrefix,
-) -> Result<(), DbError> {
-    let mut buf = [0u8; SENTINEL_LENGTH];
-    buf[0..4].copy_from_slice(&size.to_be_bytes());
-    if let Some(h) = head {
-        buf[4..20].copy_from_slice(&h);
-    }
-    if let Some(t) = tail {
-        buf[20..36].copy_from_slice(&t);
-    }
-    namespace::write_sentinel(tx, public_key, buf.to_vec(), TYPE_LIST, prefix).await
+/// Encoded bytes one element takes in a page.
+fn element_cost(element: &[u8]) -> usize {
+    varint_len(element.len()) + element.len()
 }
 
-/// Loads a list from the store, mirroring Go's `loadList`: traverse from the
-/// head following next links (guarding against cycles) and link each node's
-/// prev/next against the keys actually present.
-async fn load_list(tx: &dyn Tx, public_key: &[u8], node_prefix: &[u8]) -> Result<Linked, DbError> {
-    let (size, head_key, tail_key) = read_sentinel(tx, public_key).await?;
-    let mut ll = Linked::new_empty();
-    ll.size = size;
-
-    let mut current = head_key;
-    while !is_zero_key(&current) {
-        if ll.nodes.contains_key(&current) {
-            break; // cycle detection
-        }
-        let item = tx.get(&node_key(node_prefix, &current)).await?;
-        let val = item.value();
-        if val.len() < 2 * KEY_LENGTH {
-            return Err(DbError::Kv(KvError::KeyNotFound));
-        }
-        let split = val.len() - 2 * KEY_LENGTH;
-        let node = ListNode {
-            key: current,
-            value: val[..split].to_vec(),
-            prev: to_opt_key(&val[split..split + KEY_LENGTH]),
-            next: to_opt_key(&val[split + KEY_LENGTH..]),
-        };
-        let next = node.next;
-        ll.nodes.insert(current, node);
-        match next {
-            Some(nx) => current = nx,
-            None => break,
-        }
-    }
-
-    // Only resolve links that point at nodes we actually hold. Computed in a
-    // separate pass because the looks-up and the writes borrow the map
-    // disjunctively.
-    let mut resolve: Vec<ResolvedLinks> = Vec::with_capacity(ll.nodes.len());
-    for (k, node) in &ll.nodes {
-        let prev = node.prev.filter(|pk| ll.nodes.contains_key(pk));
-        let next = node.next.filter(|nk| ll.nodes.contains_key(nk));
-        resolve.push((*k, prev, next));
-    }
-    for (k, prev, next) in resolve {
-        if let Some(node) = ll.nodes.get_mut(&k) {
-            if node.prev != prev || node.next != next {
-                node.prev = prev;
-                node.next = next;
-                ll.dirty.insert(k);
-            }
-        }
-    }
-
-    ll.head = ll.nodes.contains_key(&head_key).then_some(head_key);
-    ll.tail = ll.nodes.contains_key(&tail_key).then_some(tail_key);
-    Ok(ll)
+/// One page: a run of consecutive elements, in list order.
+#[derive(Debug, Clone)]
+struct Page {
+    pos: Vec<u8>,
+    elements: VecDeque<Vec<u8>>,
+    /// Encoded bytes of the elements (without the count).
+    bytes: usize,
 }
 
-/// Reads and decodes one node. A missing or truncated entry is
-/// [`KvError::KeyNotFound`], as in [`load_list`].
-async fn read_node(
-    tx: &dyn Tx,
-    node_prefix: &[u8],
-    key: [u8; KEY_LENGTH],
-) -> Result<ListNode, DbError> {
-    let item = tx.get(&node_key(node_prefix, &key)).await?;
-    let val = item.value();
-    if val.len() < 2 * KEY_LENGTH {
-        return Err(DbError::Kv(KvError::KeyNotFound));
-    }
-    let split = val.len() - 2 * KEY_LENGTH;
-    Ok(ListNode {
-        key,
-        value: val[..split].to_vec(),
-        prev: to_opt_key(&val[split..split + KEY_LENGTH]),
-        next: to_opt_key(&val[split + KEY_LENGTH..]),
-    })
-}
-
-/// Loads only the nodes at one end of the list: up to `depth` nodes starting
-/// from the head (following `next`) or the tail (following `prev`). The
-/// sentinel already records both end keys, so operations touching only the
-/// ends need not walk the whole chain. `depth` 0 loads just the sentinel
-/// (size, head, tail). `depth` 1 suffices for a push (the old end node gets a
-/// new link); a pop needs 2 (the node being removed and its neighbour).
-/// The result must only be mutated at the loaded end.
-async fn load_end(
-    tx: &dyn Tx,
-    public_key: &[u8],
-    node_prefix: &[u8],
-    from_tail: bool,
-    depth: usize,
-) -> Result<Linked, DbError> {
-    let (size, head_key, tail_key) = read_sentinel(tx, public_key).await?;
-    let mut ll = Linked::new_empty();
-    ll.size = size;
-    ll.head = to_opt_key(&head_key);
-    ll.tail = to_opt_key(&tail_key);
-
-    let mut current = if from_tail { ll.tail } else { ll.head };
-    for _ in 0..depth {
-        let Some(key) = current else { break };
-        let node = read_node(tx, node_prefix, key).await?;
-        current = if from_tail { node.prev } else { node.next };
-        if ll.nodes.insert(key, node).is_some() {
-            break; // cycle
+impl Page {
+    fn new(pos: Vec<u8>) -> Self {
+        Self {
+            pos,
+            elements: VecDeque::new(),
+            bytes: 0,
         }
     }
-    Ok(ll)
-}
 
-/// Reads the node at `index` (which must be below `ll.size`), walking from
-/// whichever end is nearer, like Redis. `ll` need only carry the sentinel.
-async fn node_at(
-    tx: &dyn Tx,
-    node_prefix: &[u8],
-    ll: &Linked,
-    index: usize,
-) -> Result<ListNode, DbError> {
-    let back = ll.size as usize - 1 - index;
-    let (mut cur, steps, fwd) = if index <= back {
-        (ll.head, index, true)
-    } else {
-        (ll.tail, back, false)
-    };
-    for i in 0..=steps {
-        let key = cur.ok_or(DbError::Kv(KvError::KeyNotFound))?;
-        let node = read_node(tx, node_prefix, key).await?;
-        if i == steps {
-            return Ok(node);
-        }
-        cur = if fwd { node.next } else { node.prev };
-    }
-    Err(DbError::Kv(KvError::KeyNotFound))
-}
-
-/// Reads the values at indices `start..=stop` (already clamped to the list),
-/// walking from whichever end makes for fewer skipped nodes.
-async fn values_in_range(
-    tx: &dyn Tx,
-    node_prefix: &[u8],
-    ll: &Linked,
-    start: usize,
-    stop: usize,
-) -> Result<Vec<Vec<u8>>, DbError> {
-    let len = stop - start + 1;
-    let back = ll.size as usize - 1 - stop;
-    let fwd = start <= back;
-    let (mut cur, skip) = if fwd {
-        (ll.head, start)
-    } else {
-        (ll.tail, back)
-    };
-    let mut out = Vec::with_capacity(len);
-    for i in 0..skip + len {
-        let key = cur.ok_or(DbError::Kv(KvError::KeyNotFound))?;
-        let node = read_node(tx, node_prefix, key).await?;
-        cur = if fwd { node.next } else { node.prev };
-        if i >= skip {
-            out.push(node.value);
+    fn with_elements(pos: Vec<u8>, elements: impl IntoIterator<Item = Vec<u8>>) -> Self {
+        let elements: VecDeque<Vec<u8>> = elements.into_iter().collect();
+        let bytes = elements.iter().map(|e| element_cost(e)).sum();
+        Self {
+            pos,
+            elements,
+            bytes,
         }
     }
-    if !fwd {
-        out.reverse();
-    }
-    Ok(out)
-}
 
-/// Walks forward from the head until a node holds `value`, returning its
-/// position and the node. Stops at the first match.
-async fn find_first(
-    tx: &dyn Tx,
-    node_prefix: &[u8],
-    ll: &Linked,
-    value: &[u8],
-) -> Result<Option<(usize, ListNode)>, DbError> {
-    let mut cur = ll.head;
-    for pos in 0..ll.size as usize {
-        let Some(key) = cur else { break };
-        let node = read_node(tx, node_prefix, key).await?;
-        if node.value == value {
-            return Ok(Some((pos, node)));
+    fn decode(pos: Vec<u8>, value: &[u8]) -> Result<Self, DbError> {
+        let count = page_count(value)?;
+        let mut elements = VecDeque::with_capacity(count);
+        let mut rest = &value[PAGE_HEADER..];
+        for _ in 0..count {
+            let (len, used) = get_varint(rest).ok_or_else(corrupt)?;
+            let end = used.checked_add(len).filter(|&end| end <= rest.len());
+            let end = end.ok_or_else(corrupt)?;
+            elements.push_back(rest[used..end].to_vec());
+            rest = &rest[end..];
         }
-        cur = node.next;
+        if !rest.is_empty() || elements.is_empty() {
+            return Err(corrupt());
+        }
+        Ok(Self {
+            pos,
+            bytes: value.len() - PAGE_HEADER,
+            elements,
+        })
     }
-    Ok(None)
-}
 
-/// Removes elements equal to `value`, walking from the head (`fwd`) or the
-/// tail and stopping once `limit` have been removed (`None` removes all).
-/// Only the visited nodes, and the one node after the last visited, are
-/// loaded. `ll` need only carry the sentinel. Returns how many were removed.
-async fn remove_matching_walk(
-    tx: &dyn Tx,
-    node_prefix: &[u8],
-    ll: &mut Linked,
-    fwd: bool,
-    limit: Option<usize>,
-    value: &[u8],
-) -> Result<i64, DbError> {
-    let total = ll.size as usize;
-    let mut cur = if fwd { ll.head } else { ll.tail };
-    // Last retained node on the start side, and the first one.
-    let mut prev_kept: Option<[u8; KEY_LENGTH]> = None;
-    let mut first_kept: Option<[u8; KEY_LENGTH]> = None;
-    let mut removed = 0usize;
-    let mut visited = 0usize;
-    while let Some(k) = cur {
-        if visited >= total || limit.is_some_and(|l| removed >= l) {
-            break;
+    fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(PAGE_HEADER + self.bytes);
+        out.extend_from_slice(&(self.elements.len() as u16).to_be_bytes());
+        for element in &self.elements {
+            put_varint(&mut out, element.len());
+            out.extend_from_slice(element);
         }
-        visited += 1;
-        let node = read_node(tx, node_prefix, k).await?;
-        let onward = if fwd { node.next } else { node.prev };
-        let is_match = node.value == value;
-        ll.nodes.insert(k, node);
-        // Re-point at the previous retained node (a no-op unless a removal
-        // happened in between).
-        ll.set_back(k, prev_kept, fwd);
-        if is_match {
-            if let Some(p) = prev_kept {
-                ll.set_fwd(p, onward, fwd);
-            }
-            ll.nodes.remove(&k);
-            ll.removed.push(k);
-            ll.size = ll.size.saturating_sub(1);
-            removed += 1;
+        out
+    }
+
+    fn len(&self) -> usize {
+        self.elements.len()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.elements.is_empty()
+    }
+
+    fn encoded_len(&self) -> usize {
+        PAGE_HEADER + self.bytes
+    }
+
+    /// Whether `element` can be added without breaking the page limits.
+    fn fits(&self, element: &[u8]) -> bool {
+        self.len() < PAGE_MAX_ELEMENTS
+            && self.encoded_len() + element_cost(element) <= PAGE_TARGET_BYTES
+    }
+
+    /// Whether the page breaks the limits and must be split before it is
+    /// written. A single element over the byte target is allowed.
+    fn oversized(&self) -> bool {
+        self.len() > PAGE_MAX_ELEMENTS || (self.len() > 1 && self.encoded_len() > PAGE_TARGET_BYTES)
+    }
+
+    /// Whether this page and `other` fit in one page.
+    fn can_merge(&self, other: &Page) -> bool {
+        self.len() + other.len() <= PAGE_MAX_ELEMENTS
+            && PAGE_HEADER + self.bytes + other.bytes <= PAGE_TARGET_BYTES
+    }
+
+    fn push(&mut self, element: Vec<u8>, at_back: bool) {
+        self.bytes += element_cost(&element);
+        if at_back {
+            self.elements.push_back(element);
         } else {
-            first_kept.get_or_insert(k);
-            prev_kept = Some(k);
-        }
-        cur = onward;
-    }
-    if removed == 0 {
-        return Ok(0);
-    }
-    // `cur` is now the first unvisited node, if any; its back link must skip
-    // whatever was removed before it.
-    if let Some(rest) = cur {
-        let node = read_node(tx, node_prefix, rest).await?;
-        ll.nodes.insert(rest, node);
-        ll.set_back(rest, prev_kept, fwd);
-    }
-    let start_end = first_kept.or(cur);
-    let far_end = if cur.is_none() { Some(prev_kept) } else { None };
-    if fwd {
-        ll.head = start_end;
-        if let Some(t) = far_end {
-            ll.tail = t;
-        }
-    } else {
-        ll.tail = start_end;
-        if let Some(h) = far_end {
-            ll.head = h;
+            self.elements.push_front(element);
         }
     }
-    Ok(removed as i64)
-}
 
-/// Trims the list to indices `[start, stop]` (clamped, and not the whole
-/// list), loading only the nodes being removed plus the two new ends. `ll`
-/// need only carry the sentinel.
-async fn trim_ends(
-    tx: &dyn Tx,
-    node_prefix: &[u8],
-    ll: &mut Linked,
-    start: usize,
-    stop: usize,
-) -> Result<(), DbError> {
-    let size = ll.size as usize;
-    let (old_head, old_tail) = (ll.head, ll.tail);
-    if start > 0 {
-        let mut cur = old_head;
-        for _ in 0..start {
-            let k = cur.ok_or(DbError::Kv(KvError::KeyNotFound))?;
-            cur = read_node(tx, node_prefix, k).await?.next;
-            ll.removed.push(k);
-        }
-        let k = cur.ok_or(DbError::Kv(KvError::KeyNotFound))?;
-        let node = read_node(tx, node_prefix, k).await?;
-        ll.nodes.insert(k, node);
-        ll.set_prev(k, None);
-        ll.head = Some(k);
+    fn pop(&mut self, at_back: bool) -> Option<Vec<u8>> {
+        let element = if at_back {
+            self.elements.pop_back()
+        } else {
+            self.elements.pop_front()
+        }?;
+        self.bytes -= element_cost(&element);
+        Some(element)
     }
-    if stop + 1 < size {
-        let mut cur = old_tail;
-        for _ in 0..size - 1 - stop {
-            let k = cur.ok_or(DbError::Kv(KvError::KeyNotFound))?;
-            cur = read_node(tx, node_prefix, k).await?.prev;
-            ll.removed.push(k);
-        }
-        let k = cur.ok_or(DbError::Kv(KvError::KeyNotFound))?;
-        if !ll.nodes.contains_key(&k) {
-            let node = read_node(tx, node_prefix, k).await?;
-            ll.nodes.entry(k).or_insert(node);
-        }
-        ll.set_next(k, None);
-        ll.tail = Some(k);
-    }
-    ll.size = (stop - start + 1) as u32;
-    Ok(())
-}
 
-/// Persists the sentinel and the nodes that were created or changed since
-/// load, and deletes removed nodes. Untouched nodes are not rewritten.
-async fn persist_list(
-    tx: &dyn Tx,
-    public_key: &[u8],
-    node_prefix: &ElementPrefix,
-    ll: &Linked,
-) -> Result<(), DbError> {
-    write_sentinel(tx, public_key, ll.head, ll.tail, ll.size, node_prefix).await?;
-    ll.delete_removed_nodes(tx, node_prefix)?;
-    for key in &ll.dirty {
-        let Some(node) = ll.nodes.get(key) else {
-            continue; // created and removed within the same operation
+    fn insert(&mut self, index: usize, element: Vec<u8>) {
+        self.bytes += element_cost(&element);
+        self.elements.insert(index, element);
+    }
+
+    fn replace(&mut self, index: usize, element: Vec<u8>) {
+        self.bytes = self.bytes - element_cost(&self.elements[index]) + element_cost(&element);
+        self.elements[index] = element;
+    }
+
+    /// Keeps only the elements at `range` (indexes into this page).
+    fn keep(&mut self, range: std::ops::Range<usize>) {
+        self.elements.truncate(range.end);
+        self.elements.drain(..range.start);
+        self.bytes = self.elements.iter().map(|e| element_cost(e)).sum();
+    }
+
+    /// Removes up to `limit` (`None`: all) elements equal to `value`, the
+    /// ones nearest the front first (`from_front`) or the back. Returns how
+    /// many were removed.
+    fn remove_matching(&mut self, value: &[u8], from_front: bool, limit: Option<u64>) -> u64 {
+        let mut drop = vec![false; self.len()];
+        let mut removed = 0u64;
+        let order: Box<dyn Iterator<Item = usize>> = if from_front {
+            Box::new(0..self.len())
+        } else {
+            Box::new((0..self.len()).rev())
         };
-        let mut buf = Vec::with_capacity(node.value.len() + 2 * KEY_LENGTH);
-        buf.extend_from_slice(&node.value);
-        buf.extend_from_slice(&node.prev.unwrap_or([0u8; KEY_LENGTH]));
-        buf.extend_from_slice(&node.next.unwrap_or([0u8; KEY_LENGTH]));
-        tx.set(Entry::new(node_key(node_prefix, &node.key), buf).metadata(TYPE_LIST))?;
+        for i in order {
+            if limit.is_some_and(|l| removed >= l) {
+                break;
+            }
+            if self.elements[i] == value {
+                drop[i] = true;
+                removed += 1;
+            }
+        }
+        if removed > 0 {
+            let mut i = 0;
+            self.elements.retain(|_| {
+                let keep = !drop[i];
+                i += 1;
+                keep
+            });
+            self.bytes = self.elements.iter().map(|e| element_cost(e)).sum();
+        }
+        removed
     }
-    Ok(())
+}
+
+/// The element count of an encoded page, without decoding its elements.
+fn page_count(value: &[u8]) -> Result<usize, DbError> {
+    let header = value.get(..PAGE_HEADER).ok_or_else(corrupt)?;
+    Ok(u16::from_be_bytes([header[0], header[1]]) as usize)
+}
+
+/// A page as stored, decoded only on demand.
+struct RawPage {
+    pos: Vec<u8>,
+    value: Vec<u8>,
+}
+
+impl RawPage {
+    fn count(&self) -> Result<usize, DbError> {
+        page_count(&self.value)
+    }
+
+    fn decode(self) -> Result<Page, DbError> {
+        Page::decode(self.pos, &self.value)
+    }
+}
+
+/// Splits `elements` in halves until every part fits in a page.
+fn split_elements(elements: Vec<Vec<u8>>) -> Vec<Vec<Vec<u8>>> {
+    let page = Page::with_elements(Vec::new(), elements);
+    if !page.oversized() {
+        return vec![page.elements.into()];
+    }
+    let mut first: Vec<Vec<u8>> = page.elements.into();
+    let second = first.split_off(first.len() / 2);
+    let mut parts = split_elements(first);
+    parts.extend(split_elements(second));
+    parts
+}
+
+/// The pages of one list, in list order from the head (`forward`) or the
+/// tail, read with one range iterator.
+struct Pages {
+    iter: Box<dyn KeyValueIterator>,
+    skip: usize,
+}
+
+impl Pages {
+    /// Opens an iterator over the pages of the list in namespace `prefix`,
+    /// from the head (`forward`) or the tail. With `beyond`, it starts after
+    /// that position in the direction of iteration.
+    async fn open(
+        tx: &dyn Tx,
+        prefix: &[u8],
+        forward: bool,
+        beyond: Option<&[u8]>,
+    ) -> Result<Self, DbError> {
+        let low = page_key(prefix, &[]);
+        let mut high = prefix.to_vec();
+        high.push(b':' + 1);
+        let beyond = beyond.map(|pos| page_key(prefix, pos));
+        let iter = if forward {
+            let start = match &beyond {
+                Some(key) => Bound::Excluded(key.as_slice()),
+                None => Bound::Included(low.as_slice()),
+            };
+            tx.new_range_iterator(start, Bound::Excluded(&high)).await?
+        } else {
+            let end = match &beyond {
+                Some(key) => Bound::Excluded(key.as_slice()),
+                None => Bound::Excluded(high.as_slice()),
+            };
+            tx.new_range_iterator_rev(Bound::Included(&low), end)
+                .await?
+        };
+        Ok(Self {
+            iter,
+            skip: low.len(),
+        })
+    }
+
+    async fn next(&mut self) -> Result<Option<RawPage>, DbError> {
+        if !self.iter.next().await {
+            return match self.iter.err() {
+                Some(e) => Err(DbError::Kv(e.clone())),
+                None => Ok(None),
+            };
+        }
+        let item = self.iter.item().ok_or_else(corrupt)?;
+        let pos = item.key().get(self.skip..).ok_or_else(corrupt)?;
+        if position::split(pos).is_none() {
+            return Err(corrupt());
+        }
+        Ok(Some(RawPage {
+            pos: pos.to_vec(),
+            value: item.value().to_vec(),
+        }))
+    }
+
+    async fn close(mut self) -> Result<(), DbError> {
+        self.iter.close().await.map_err(DbError::Kv)
+    }
+}
+
+// --- The list ---
+
+/// A list's sentinel: its size, the positions of its end pages and the
+/// namespace its pages live under. Operations change it in memory and
+/// [`List::save`] writes it back.
+struct List {
+    prefix: ElementPrefix,
+    size: u64,
+    head: Vec<u8>,
+    tail: Vec<u8>,
+    /// The sentinel as read, for its TTL; `None` for a list being created.
+    sentinel: Option<Item>,
+}
+
+impl List {
+    /// Reads the list at `public_key`. `None` if there is no such key, and
+    /// `WRONGTYPE` if it holds something else. `legacy` is the name-derived
+    /// prefix of the key, only used to tell that a list is in an unsupported
+    /// layout.
+    async fn load(tx: &dyn Tx, public_key: &[u8], legacy: &[u8]) -> Result<Option<Self>, DbError> {
+        let item = match tx.get(public_key).await {
+            Ok(item) => item,
+            Err(KvError::KeyNotFound) => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        if base_type(item.metadata()) != TYPE_LIST {
+            return Err(DbError::WrongType);
+        }
+        let prefix = prefix_of(&item, legacy)?;
+        if !prefix.is_explicit() || prefix.first() != Some(&b'+') {
+            return Err(unsupported());
+        }
+        let payload = namespace::payload(&item)?;
+        let (size, rest) = payload.split_at_checked(8).ok_or_else(corrupt)?;
+        let size = u64::from_be_bytes(size.try_into().expect("8 bytes"));
+        let (&head_len, rest) = rest.split_first().ok_or_else(corrupt)?;
+        let (head, tail) = rest
+            .split_at_checked(head_len as usize)
+            .ok_or_else(corrupt)?;
+        if size == 0 || position::split(head).is_none() || position::split(tail).is_none() {
+            return Err(corrupt());
+        }
+        let (head, tail) = (head.to_vec(), tail.to_vec());
+        Ok(Some(Self {
+            prefix,
+            size,
+            head,
+            tail,
+            sentinel: Some(item),
+        }))
+    }
+
+    /// A new, empty list for the key whose name-derived prefix is `legacy`,
+    /// in a namespace of its own.
+    fn create(legacy: &[u8]) -> Result<Self, DbError> {
+        Ok(Self {
+            prefix: new_namespace(legacy)?,
+            size: 0,
+            head: Vec::new(),
+            tail: Vec::new(),
+            sentinel: None,
+        })
+    }
+
+    /// Writes the sentinel back, keeping the key's TTL, or deletes it if the
+    /// list is empty.
+    fn save(&self, tx: &dyn Tx, public_key: &[u8]) -> Result<(), DbError> {
+        if self.size == 0 {
+            return tx.delete(public_key).map_err(DbError::from);
+        }
+        let mut payload = Vec::with_capacity(9 + self.head.len() + self.tail.len());
+        payload.extend_from_slice(&self.size.to_be_bytes());
+        payload.push(self.head.len() as u8);
+        payload.extend_from_slice(&self.head);
+        payload.extend_from_slice(&self.tail);
+        let (value, metadata) = encode_sentinel(payload, TYPE_LIST, &self.prefix);
+        let mut entry = Entry::new(public_key.to_vec(), value).metadata(metadata);
+        if let Some(item) = &self.sentinel {
+            entry = entry.keep_ttl_of(item);
+        }
+        tx.set(entry).map_err(DbError::from)
+    }
+
+    async fn read_page(&self, tx: &dyn Tx, pos: &[u8]) -> Result<Page, DbError> {
+        match tx.get(&page_key(&self.prefix, pos)).await {
+            Ok(item) => Page::decode(pos.to_vec(), item.value()),
+            Err(KvError::KeyNotFound) => Err(corrupt()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn write_page(&self, tx: &dyn Tx, page: &Page) -> Result<(), DbError> {
+        debug_assert!(!page.is_empty() && !page.oversized());
+        let entry =
+            Entry::new(page_key(&self.prefix, &page.pos), page.encode()).metadata(TYPE_LIST);
+        tx.set(entry).map_err(DbError::from)
+    }
+
+    fn delete_page(&self, tx: &dyn Tx, pos: &[u8]) -> Result<(), DbError> {
+        tx.delete(&page_key(&self.prefix, pos))
+            .map_err(DbError::from)
+    }
+
+    async fn pages(
+        &self,
+        tx: &dyn Tx,
+        forward: bool,
+        beyond: Option<&[u8]>,
+    ) -> Result<Pages, DbError> {
+        Pages::open(tx, &self.prefix, forward, beyond).await
+    }
+
+    /// Pushes `values` one at a time at the tail (`at_tail`) or the head:
+    /// they go into the end page while it has room, then into new pages.
+    async fn push(
+        &mut self,
+        tx: &dyn Tx,
+        values: &[Vec<u8>],
+        at_tail: bool,
+    ) -> Result<(), DbError> {
+        let mut page = if self.size == 0 {
+            let pos = position::from_int(0);
+            self.head = pos.clone();
+            self.tail = pos.clone();
+            Page::new(pos)
+        } else {
+            let end = if at_tail { &self.tail } else { &self.head };
+            self.read_page(tx, end).await?
+        };
+        // A full end page is left as it is.
+        let mut changed = false;
+        for value in values {
+            if !page.is_empty() && !page.fits(value) {
+                if changed {
+                    self.write_page(tx, &page)?;
+                }
+                let pos = if at_tail {
+                    position::after(&page.pos)
+                } else {
+                    position::before(&page.pos)
+                };
+                let pos = pos.ok_or_else(corrupt)?;
+                if at_tail {
+                    self.tail = pos.clone();
+                } else {
+                    self.head = pos.clone();
+                }
+                page = Page::new(pos);
+            }
+            page.push(value.clone(), at_tail);
+            changed = true;
+            self.size += 1;
+        }
+        if changed {
+            self.write_page(tx, &page)?;
+        }
+        Ok(())
+    }
+
+    /// Removes and returns the element at the tail (`from_tail`) or the
+    /// head. When its page empties, the page is deleted and the next one is
+    /// found with an iterator from that end.
+    async fn pop(&mut self, tx: &dyn Tx, from_tail: bool) -> Result<Option<Vec<u8>>, DbError> {
+        if self.size == 0 {
+            return Ok(None);
+        }
+        let end = if from_tail { &self.tail } else { &self.head };
+        let mut page = self.read_page(tx, end).await?;
+        let value = page.pop(from_tail).ok_or_else(corrupt)?;
+        self.size -= 1;
+        if !page.is_empty() {
+            self.write_page(tx, &page)?;
+            return Ok(Some(value));
+        }
+        self.delete_page(tx, &page.pos)?;
+        if self.size == 0 {
+            self.head.clear();
+            self.tail.clear();
+            return Ok(Some(value));
+        }
+        let mut pages = self.pages(tx, !from_tail, Some(&page.pos)).await?;
+        let next = pages.next().await?.ok_or_else(corrupt)?;
+        pages.close().await?;
+        if from_tail {
+            self.tail = next.pos;
+        } else {
+            self.head = next.pos;
+        }
+        Ok(Some(value))
+    }
+
+    /// Finds the page holding element `index` (below the size), iterating
+    /// from the nearer end and skipping whole pages by their count.
+    async fn locate(&self, tx: &dyn Tx, index: u64) -> Result<Located, DbError> {
+        let forward = index <= self.size - 1 - index;
+        let mut cursor = self.pages(tx, forward, None).await?;
+        let mut previous = None;
+        // Forward: index of the page's first element. Backward: one past the
+        // index of the page's last element.
+        let mut edge = if forward { 0 } else { self.size };
+        loop {
+            let raw = cursor.next().await?.ok_or_else(corrupt)?;
+            let count = raw.count()? as u64;
+            let first = if forward {
+                edge
+            } else {
+                edge.checked_sub(count).ok_or_else(corrupt)?
+            };
+            if (first..first + count).contains(&index) {
+                return Ok(Located {
+                    page: raw.decode()?,
+                    first,
+                    forward,
+                    previous,
+                    cursor,
+                });
+            }
+            edge = if forward { first + count } else { first };
+            previous = Some(raw.pos);
+        }
+    }
+
+    /// Writes `page`, which may have outgrown the limits: it is split in
+    /// halves, the first keeping its key and the others getting keys between
+    /// it and `next`, the position of the page after it (`None` at the tail,
+    /// which then moves). `first` is the index of the page's first element.
+    ///
+    /// If a new key would be longer than [`MAX_POSITION_KEY`], which takes
+    /// thousands of splits at one spot, the pages from the split point to the
+    /// nearer end are re-keyed to consecutive integers instead. Toward the
+    /// head they end just below `next`'s integer part, toward the tail they
+    /// start just above `page`'s, so no page outside the run moves.
+    async fn write_split(
+        &mut self,
+        tx: &dyn Tx,
+        page: Page,
+        next: Option<Vec<u8>>,
+        first: u64,
+    ) -> Result<(), DbError> {
+        if !page.oversized() {
+            return self.write_page(tx, &page);
+        }
+        let page_len = page.len() as u64;
+        let mut parts = split_elements(page.elements.into()).into_iter();
+        let head_part = Page::with_elements(page.pos, parts.next().ok_or_else(corrupt)?);
+        let mut new_pages = Vec::new();
+        let mut last = head_part.pos.clone();
+        for part in parts {
+            let pos = match &next {
+                Some(next) => position::between(&last, next),
+                None => position::after(&last),
+            };
+            let pos = pos.ok_or_else(corrupt)?;
+            last = pos.clone();
+            new_pages.push(Page::with_elements(pos, part));
+        }
+        if new_pages.iter().all(|p| p.pos.len() <= MAX_POSITION_KEY) {
+            self.write_page(tx, &head_part)?;
+            for p in &new_pages {
+                self.write_page(tx, p)?;
+            }
+            if next.is_none() {
+                self.tail = last;
+            }
+            return Ok(());
+        }
+        // Only `between` makes long keys, so there is a page after this one.
+        let next = next.ok_or_else(corrupt)?;
+        let after = self.size - first - page_len;
+        if first <= after {
+            // Re-key from the head up to the split, ending below `next`.
+            let mut run = Vec::new();
+            let mut cursor = self.pages(tx, true, None).await?;
+            loop {
+                let raw = cursor.next().await?.ok_or_else(corrupt)?;
+                if raw.pos == head_part.pos {
+                    break;
+                }
+                run.push(raw.decode()?);
+            }
+            cursor.close().await?;
+            for p in &run {
+                self.delete_page(tx, &p.pos)?;
+            }
+            self.delete_page(tx, &head_part.pos)?;
+            run.push(head_part);
+            run.extend(new_pages);
+            let (limit, _) = position::split(&next).ok_or_else(corrupt)?;
+            let start = limit.checked_sub(run.len() as i64).ok_or_else(corrupt)?;
+            for (i, mut p) in run.into_iter().enumerate() {
+                p.pos = position::from_int(start + i as i64);
+                self.write_page(tx, &p)?;
+            }
+            self.head = position::from_int(start);
+        } else {
+            // Re-key from the split to the tail, starting above this page.
+            let mut run = new_pages;
+            let mut cursor = self.pages(tx, true, Some(&head_part.pos)).await?;
+            while let Some(raw) = cursor.next().await? {
+                let p = raw.decode()?;
+                self.delete_page(tx, &p.pos)?;
+                run.push(p);
+            }
+            cursor.close().await?;
+            self.write_page(tx, &head_part)?;
+            let (base, _) = position::split(&head_part.pos).ok_or_else(corrupt)?;
+            let mut pos = Vec::new();
+            for (i, mut p) in run.into_iter().enumerate() {
+                let n = base.checked_add(i as i64 + 1).ok_or_else(corrupt)?;
+                pos = position::from_int(n);
+                p.pos = pos.clone();
+                self.write_page(tx, &p)?;
+            }
+            self.tail = pos;
+        }
+        Ok(())
+    }
+
+    /// Reads the elements at `start..=stop` (within the list), iterating from
+    /// whichever end skips fewer elements.
+    async fn range(&self, tx: &dyn Tx, start: u64, stop: u64) -> Result<Vec<Vec<u8>>, DbError> {
+        let forward = start <= self.size - 1 - stop;
+        let mut cursor = self.pages(tx, forward, None).await?;
+        let mut chunks: Vec<Vec<Vec<u8>>> = Vec::new();
+        let mut edge = if forward { 0 } else { self.size };
+        loop {
+            let raw = cursor.next().await?.ok_or_else(corrupt)?;
+            let count = raw.count()? as u64;
+            let first = if forward {
+                edge
+            } else {
+                edge.checked_sub(count).ok_or_else(corrupt)?
+            };
+            let end = first + count; // one past the page's last index
+            if end > start && first <= stop {
+                let page = raw.decode()?;
+                let from = (start.max(first) - first) as usize;
+                let to = (end.min(stop + 1) - first) as usize;
+                chunks.push(page.elements.range(from..to).cloned().collect());
+            }
+            if (forward && end > stop) || (!forward && first <= start) {
+                break;
+            }
+            edge = if forward { end } else { first };
+        }
+        cursor.close().await?;
+        if !forward {
+            chunks.reverse();
+        }
+        Ok(chunks.into_iter().flatten().collect())
+    }
+
+    /// The index of the first element equal to `value`, from the head.
+    async fn position_of(&self, tx: &dyn Tx, value: &[u8]) -> Result<Option<u64>, DbError> {
+        let mut cursor = self.pages(tx, true, None).await?;
+        let mut first = 0u64;
+        while let Some(raw) = cursor.next().await? {
+            let page = raw.decode()?;
+            if let Some(i) = page.elements.iter().position(|e| e == value) {
+                cursor.close().await?;
+                return Ok(Some(first + i as u64));
+            }
+            first += page.len() as u64;
+        }
+        cursor.close().await?;
+        Ok(None)
+    }
+
+    /// Removes elements equal to `value`, from the head (`forward`) or the
+    /// tail, stopping once `limit` are removed (`None`: all). Pages that
+    /// lose elements are rewritten, or deleted when emptied, and a page left
+    /// small is merged into the adjacent page read just before it.
+    async fn remove(
+        &mut self,
+        tx: &dyn Tx,
+        forward: bool,
+        limit: Option<u64>,
+        value: &[u8],
+    ) -> Result<u64, DbError> {
+        let far_end = if forward { &self.tail } else { &self.head }.clone();
+        let mut cursor = self.pages(tx, forward, None).await?;
+        let mut removed = 0u64;
+        // The last surviving page visited, not written yet, and whether it
+        // changed.
+        let mut pending: Option<(Page, bool)> = None;
+        let mut first_survivor: Option<Vec<u8>> = None;
+        let mut reached_far_end = false;
+        while limit.is_none_or(|l| removed < l) {
+            let Some(raw) = cursor.next().await? else {
+                break;
+            };
+            reached_far_end |= raw.pos == far_end;
+            let mut page = raw.decode()?;
+            let n = page.remove_matching(value, forward, limit.map(|l| l - removed));
+            removed += n;
+            self.size = self.size.checked_sub(n).ok_or_else(corrupt)?;
+            let changed = n > 0;
+            if page.is_empty() {
+                self.delete_page(tx, &page.pos)?;
+                continue;
+            }
+            if let Some((mut kept, kept_changed)) = pending.take() {
+                let small =
+                    |p: &Page, changed: bool| changed && p.encoded_len() < MERGE_BELOW_BYTES;
+                if (small(&page, changed) || small(&kept, kept_changed)) && kept.can_merge(&page) {
+                    // `kept` keeps its key; the pages between them are gone.
+                    self.delete_page(tx, &page.pos)?;
+                    if forward {
+                        page.elements.into_iter().for_each(|e| kept.push(e, true));
+                    } else {
+                        page.elements
+                            .into_iter()
+                            .rev()
+                            .for_each(|e| kept.push(e, false));
+                    }
+                    pending = Some((kept, true));
+                    continue;
+                }
+                if kept_changed {
+                    self.write_page(tx, &kept)?;
+                }
+            }
+            first_survivor.get_or_insert_with(|| page.pos.clone());
+            pending = Some((page, changed));
+        }
+        let last_survivor = pending.as_ref().map(|(p, _)| p.pos.clone());
+        if let Some((kept, true)) = &pending {
+            self.write_page(tx, kept)?;
+        }
+        if removed > 0 && self.size > 0 {
+            let start_end = match first_survivor {
+                Some(pos) => pos,
+                None if !reached_far_end => cursor.next().await?.ok_or_else(corrupt)?.pos,
+                None => return Err(corrupt()),
+            };
+            if forward {
+                self.head = start_end;
+            } else {
+                self.tail = start_end;
+            }
+            if reached_far_end {
+                let far = last_survivor.ok_or_else(corrupt)?;
+                if forward {
+                    self.tail = far;
+                } else {
+                    self.head = far;
+                }
+            }
+        }
+        cursor.close().await?;
+        Ok(removed)
+    }
+
+    /// Inserts `value` next to the first element equal to `pivot`. Returns
+    /// whether the pivot was found.
+    async fn insert(
+        &mut self,
+        tx: &dyn Tx,
+        before: bool,
+        pivot: &[u8],
+        value: Vec<u8>,
+    ) -> Result<bool, DbError> {
+        let mut cursor = self.pages(tx, true, None).await?;
+        let mut first = 0u64;
+        while let Some(raw) = cursor.next().await? {
+            let mut page = raw.decode()?;
+            let Some(i) = page.elements.iter().position(|e| e == pivot) else {
+                first += page.len() as u64;
+                continue;
+            };
+            page.insert(if before { i } else { i + 1 }, value);
+            self.size += 1;
+            let next = if page.oversized() {
+                cursor.next().await?.map(|raw| raw.pos)
+            } else {
+                None
+            };
+            cursor.close().await?;
+            self.write_split(tx, page, next, first).await?;
+            return Ok(true);
+        }
+        cursor.close().await?;
+        Ok(false)
+    }
+
+    /// Replaces the element at `index` (below the size).
+    async fn set(&mut self, tx: &dyn Tx, index: u64, value: Vec<u8>) -> Result<(), DbError> {
+        let Located {
+            mut page,
+            first,
+            forward,
+            previous,
+            mut cursor,
+        } = self.locate(tx, index).await?;
+        page.replace((index - first) as usize, value);
+        let next = match (page.oversized(), forward) {
+            (false, _) => None,
+            (true, true) => cursor.next().await?.map(|raw| raw.pos),
+            (true, false) => previous,
+        };
+        cursor.close().await?;
+        self.write_split(tx, page, next, first).await
+    }
+
+    /// Keeps only `start..=stop` (within the list, and not all of it):
+    /// whole pages outside the range are deleted from each end and at most
+    /// two boundary pages are rewritten.
+    async fn trim(&mut self, tx: &dyn Tx, start: u64, stop: u64) -> Result<(), DbError> {
+        let mut head_page = None;
+        if start > 0 {
+            let mut cursor = self.pages(tx, true, None).await?;
+            let mut first = 0u64;
+            loop {
+                let raw = cursor.next().await?.ok_or_else(corrupt)?;
+                let count = raw.count()? as u64;
+                if first + count <= start {
+                    self.delete_page(tx, &raw.pos)?;
+                    first += count;
+                    continue;
+                }
+                let mut page = raw.decode()?;
+                let end = (first + count).min(stop + 1);
+                page.keep((start - first) as usize..(end - first) as usize);
+                self.write_page(tx, &page)?;
+                self.head = page.pos.clone();
+                head_page = Some(page.pos);
+                break;
+            }
+            cursor.close().await?;
+        }
+        if stop + 1 < self.size {
+            let mut cursor = self.pages(tx, false, None).await?;
+            let mut end = self.size;
+            loop {
+                let raw = cursor.next().await?.ok_or_else(corrupt)?;
+                if head_page.as_ref() == Some(&raw.pos) {
+                    // Trimmed on both sides already.
+                    self.tail = raw.pos;
+                    break;
+                }
+                let count = raw.count()? as u64;
+                let first = end.checked_sub(count).ok_or_else(corrupt)?;
+                if first > stop {
+                    self.delete_page(tx, &raw.pos)?;
+                    end = first;
+                    continue;
+                }
+                let mut page = raw.decode()?;
+                page.keep(0..(stop + 1 - first) as usize);
+                self.write_page(tx, &page)?;
+                self.tail = page.pos;
+                break;
+            }
+            cursor.close().await?;
+        }
+        self.size = stop - start + 1;
+        Ok(())
+    }
+
+    /// Deletes every page and the sentinel.
+    async fn delete(self, tx: &dyn Tx, public_key: &[u8]) -> Result<(), DbError> {
+        let mut cursor = self.pages(tx, true, None).await?;
+        while let Some(raw) = cursor.next().await? {
+            self.delete_page(tx, &raw.pos)?;
+        }
+        cursor.close().await?;
+        tx.delete(public_key).map_err(DbError::from)
+    }
+}
+
+/// The page holding an element, found by [`List::locate`].
+struct Located {
+    page: Page,
+    /// Index of the page's first element.
+    first: u64,
+    /// Whether the cursor iterates from the head.
+    forward: bool,
+    /// The page visited just before this one (in the cursor's direction).
+    previous: Option<Vec<u8>>,
+    cursor: Pages,
+}
+
+/// Normalises an `LRANGE`/`LTRIM` style range against `size`, returning the
+/// clamped indexes or `None` when it selects nothing.
+fn clamp_range(start: i64, stop: i64, size: u64) -> Option<(u64, u64)> {
+    let size = size as i64;
+    let start = if start < 0 { start + size } else { start }.max(0);
+    let stop = if stop < 0 { stop + size } else { stop }.min(size - 1);
+    (start <= stop && start < size).then_some((start as u64, stop as u64))
+}
+
+/// Normalises an `LINDEX`/`LSET` index against `size`.
+fn clamp_index(index: i64, size: u64) -> Option<u64> {
+    let size = size as i64;
+    let index = if index < 0 { index + size } else { index };
+    (0..size).contains(&index).then_some(index as u64)
 }
 
 // --- Command functions ---
@@ -790,7 +1137,7 @@ pub fn lpush(session: &Session, key: &[u8], values: &[Bytes]) -> QueuedOp {
     QueuedOp {
         db_op: Box::new(PushOp {
             public_key: session.public_key(key),
-            node_prefix: session.private_key(key),
+            legacy_prefix: session.private_key(key),
             values: values.iter().map(|b| b.to_vec()).collect(),
             at_tail: false,
             only_if_exists: false,
@@ -808,7 +1155,7 @@ pub fn rpush(session: &Session, key: &[u8], values: &[Bytes]) -> QueuedOp {
     QueuedOp {
         db_op: Box::new(PushOp {
             public_key: session.public_key(key),
-            node_prefix: session.private_key(key),
+            legacy_prefix: session.private_key(key),
             values: values.iter().map(|b| b.to_vec()).collect(),
             at_tail: true,
             only_if_exists: false,
@@ -827,7 +1174,7 @@ pub fn lpushx(session: &Session, key: &[u8], value: &[u8]) -> QueuedOp {
     QueuedOp {
         db_op: Box::new(PushOp {
             public_key: session.public_key(key),
-            node_prefix: session.private_key(key),
+            legacy_prefix: session.private_key(key),
             values: vec![value.to_vec()],
             at_tail: false,
             only_if_exists: true,
@@ -846,7 +1193,7 @@ pub fn rpushx(session: &Session, key: &[u8], value: &[u8]) -> QueuedOp {
     QueuedOp {
         db_op: Box::new(PushOp {
             public_key: session.public_key(key),
-            node_prefix: session.private_key(key),
+            legacy_prefix: session.private_key(key),
             values: vec![value.to_vec()],
             at_tail: true,
             only_if_exists: true,
@@ -864,7 +1211,7 @@ pub fn lpop(session: &Session, key: &[u8]) -> QueuedOp {
     QueuedOp {
         db_op: Box::new(PopOp {
             public_key: session.public_key(key),
-            node_prefix: session.private_key(key),
+            legacy_prefix: session.private_key(key),
             from_tail: false,
         }),
         wire_op: Box::new(NullableBulkWire),
@@ -880,7 +1227,7 @@ pub fn rpop(session: &Session, key: &[u8]) -> QueuedOp {
     QueuedOp {
         db_op: Box::new(PopOp {
             public_key: session.public_key(key),
-            node_prefix: session.private_key(key),
+            legacy_prefix: session.private_key(key),
             from_tail: true,
         }),
         wire_op: Box::new(NullableBulkWire),
@@ -896,6 +1243,7 @@ pub fn llen(session: &Session, key: &[u8]) -> QueuedOp {
     QueuedOp {
         db_op: Box::new(LLenOp {
             public_key: session.public_key(key),
+            legacy_prefix: session.private_key(key),
         }),
         wire_op: Box::new(IntWire),
         is_mutating: false,
@@ -911,7 +1259,7 @@ pub fn lrange(session: &Session, key: &[u8], start: i64, stop: i64) -> QueuedOp 
     QueuedOp {
         db_op: Box::new(LRangeOp {
             public_key: session.public_key(key),
-            node_prefix: session.private_key(key),
+            legacy_prefix: session.private_key(key),
             start,
             stop,
         }),
@@ -929,7 +1277,7 @@ pub fn lindex(session: &Session, key: &[u8], index: i64) -> QueuedOp {
     QueuedOp {
         db_op: Box::new(LIndexOp {
             public_key: session.public_key(key),
-            node_prefix: session.private_key(key),
+            legacy_prefix: session.private_key(key),
             index,
         }),
         wire_op: Box::new(NullableBulkWire),
@@ -946,7 +1294,7 @@ pub fn lset(session: &Session, key: &[u8], index: i64, value: &[u8]) -> QueuedOp
     QueuedOp {
         db_op: Box::new(LSetOp {
             public_key: session.public_key(key),
-            node_prefix: session.private_key(key),
+            legacy_prefix: session.private_key(key),
             index,
             value: value.to_vec(),
         }),
@@ -964,7 +1312,7 @@ pub fn lrem(session: &Session, key: &[u8], count: i64, value: &[u8]) -> QueuedOp
     QueuedOp {
         db_op: Box::new(LRemOp {
             public_key: session.public_key(key),
-            node_prefix: session.private_key(key),
+            legacy_prefix: session.private_key(key),
             count,
             value: value.to_vec(),
         }),
@@ -981,7 +1329,7 @@ pub fn ltrim(session: &Session, key: &[u8], start: i64, stop: i64) -> QueuedOp {
     QueuedOp {
         db_op: Box::new(LTrimOp {
             public_key: session.public_key(key),
-            node_prefix: session.private_key(key),
+            legacy_prefix: session.private_key(key),
             start,
             stop,
         }),
@@ -1005,7 +1353,7 @@ pub fn linsert(
     QueuedOp {
         db_op: Box::new(LInsertOp {
             public_key: session.public_key(key),
-            node_prefix: session.private_key(key),
+            legacy_prefix: session.private_key(key),
             before,
             pivot: pivot.to_vec(),
             value: value.to_vec(),
@@ -1025,9 +1373,9 @@ pub fn rpoplpush(session: &Session, source: &[u8], destination: &[u8]) -> Queued
     QueuedOp {
         db_op: Box::new(RPopLPushOp {
             src_public: session.public_key(source),
-            src_node_prefix: session.private_key(source),
+            src_legacy_prefix: session.private_key(source),
             dst_public: session.public_key(destination),
-            dst_node_prefix: session.private_key(destination),
+            dst_legacy_prefix: session.private_key(destination),
         }),
         wire_op: Box::new(NullableBulkWire),
         is_mutating: true,
@@ -1047,7 +1395,7 @@ pub fn lpos(session: &Session, key: &[u8], element: &[u8]) -> QueuedOp {
     QueuedOp {
         db_op: Box::new(LPosOp {
             public_key: session.public_key(key),
-            node_prefix: session.private_key(key),
+            legacy_prefix: session.private_key(key),
             element: element.to_vec(),
         }),
         wire_op: Box::new(NullableIntWire),
@@ -1062,7 +1410,7 @@ pub fn lpos(session: &Session, key: &[u8], element: &[u8]) -> QueuedOp {
 
 struct PushOp {
     public_key: Vec<u8>,
-    node_prefix: Vec<u8>,
+    legacy_prefix: Vec<u8>,
     values: Vec<Vec<u8>>,
     at_tail: bool,
     only_if_exists: bool,
@@ -1070,33 +1418,18 @@ struct PushOp {
 
 impl DbOp for PushOp {
     fn run<'a>(&'a self, tx: &'a dyn Tx) -> BoxFuture<'a, Result<DbResult, DbError>> {
-        let public_key = self.public_key.clone();
-        let node_prefix = self.node_prefix.clone();
-        let values = self.values.clone();
-        let at_tail = self.at_tail;
-        let only_if_exists = self.only_if_exists;
         Box::pin(async move {
-            let node_prefix = resolve_prefix_for_write(tx, &public_key, &node_prefix).await?;
-            let mut ll = match load_end(tx, &public_key, &node_prefix, at_tail, 1).await {
-                Ok(ll) => ll,
-                Err(DbError::Kv(KvError::KeyNotFound)) => {
-                    if only_if_exists {
-                        let result: DbResult = Box::new(0i64);
-                        return Ok(result);
-                    }
-                    Linked::new_empty()
+            let mut list = match List::load(tx, &self.public_key, &self.legacy_prefix).await? {
+                Some(list) => list,
+                None if self.only_if_exists => {
+                    let result: DbResult = Box::new(0i64);
+                    return Ok(result);
                 }
-                Err(e) => return Err(e),
+                None => List::create(&self.legacy_prefix)?,
             };
-            for value in &values {
-                if at_tail {
-                    ll.add_last(value.clone());
-                } else {
-                    ll.add_first(value.clone());
-                }
-            }
-            persist_list(tx, &public_key, &node_prefix, &ll).await?;
-            let result: DbResult = Box::new(ll.size as i64);
+            list.push(tx, &self.values, self.at_tail).await?;
+            list.save(tx, &self.public_key)?;
+            let result: DbResult = Box::new(list.size as i64);
             Ok(result)
         })
     }
@@ -1104,36 +1437,20 @@ impl DbOp for PushOp {
 
 struct PopOp {
     public_key: Vec<u8>,
-    node_prefix: Vec<u8>,
+    legacy_prefix: Vec<u8>,
     from_tail: bool,
 }
 
 impl DbOp for PopOp {
     fn run<'a>(&'a self, tx: &'a dyn Tx) -> BoxFuture<'a, Result<DbResult, DbError>> {
-        let public_key = self.public_key.clone();
-        let node_prefix = self.node_prefix.clone();
-        let from_tail = self.from_tail;
         Box::pin(async move {
-            let node_prefix = resolve_prefix(tx, &public_key, &node_prefix).await?;
-            let mut ll = match load_end(tx, &public_key, &node_prefix, from_tail, 2).await {
-                Ok(ll) => ll,
-                Err(DbError::Kv(KvError::KeyNotFound)) => {
-                    let result: DbResult = Box::new(None::<Vec<u8>>);
-                    return Ok(result);
-                }
-                Err(e) => return Err(e),
+            let Some(mut list) = List::load(tx, &self.public_key, &self.legacy_prefix).await?
+            else {
+                let result: DbResult = Box::new(None::<Vec<u8>>);
+                return Ok(result);
             };
-            let value = if from_tail {
-                ll.remove_last()
-            } else {
-                ll.remove_first()
-            };
-            if ll.size == 0 {
-                ll.delete_removed_nodes(tx, &node_prefix)?;
-                tx.delete(&public_key)?;
-            } else {
-                persist_list(tx, &public_key, &node_prefix, &ll).await?;
-            }
+            let value = list.pop(tx, self.from_tail).await?;
+            list.save(tx, &self.public_key)?;
             let result: DbResult = Box::new(value);
             Ok(result)
         })
@@ -1142,72 +1459,37 @@ impl DbOp for PopOp {
 
 struct LLenOp {
     public_key: Vec<u8>,
+    legacy_prefix: Vec<u8>,
 }
 
 impl DbOp for LLenOp {
     fn run<'a>(&'a self, tx: &'a dyn Tx) -> BoxFuture<'a, Result<DbResult, DbError>> {
-        let public_key = self.public_key.clone();
         Box::pin(async move {
-            match read_sentinel(tx, &public_key).await {
-                Ok((size, _, _)) => {
-                    let result: DbResult = Box::new(size as i64);
-                    Ok(result)
-                }
-                Err(DbError::Kv(KvError::KeyNotFound)) => {
-                    let result: DbResult = Box::new(0i64);
-                    Ok(result)
-                }
-                Err(e) => Err(e),
-            }
+            let list = List::load(tx, &self.public_key, &self.legacy_prefix).await?;
+            let result: DbResult = Box::new(list.map_or(0, |l| l.size as i64));
+            Ok(result)
         })
     }
 }
 
 struct LRangeOp {
     public_key: Vec<u8>,
-    node_prefix: Vec<u8>,
+    legacy_prefix: Vec<u8>,
     start: i64,
     stop: i64,
 }
 
 impl DbOp for LRangeOp {
     fn run<'a>(&'a self, tx: &'a dyn Tx) -> BoxFuture<'a, Result<DbResult, DbError>> {
-        let public_key = self.public_key.clone();
-        let node_prefix = self.node_prefix.clone();
-        let start = self.start;
-        let stop = self.stop;
         Box::pin(async move {
-            let node_prefix = resolve_prefix(tx, &public_key, &node_prefix).await?;
-            let ll = match load_end(tx, &public_key, &node_prefix, false, 0).await {
-                Ok(ll) => ll,
-                Err(DbError::Kv(KvError::KeyNotFound)) => {
-                    let empty: Vec<Vec<u8>> = Vec::new();
-                    let result: DbResult = Box::new(empty);
-                    return Ok(result);
-                }
-                Err(e) => return Err(e),
+            let list = List::load(tx, &self.public_key, &self.legacy_prefix).await?;
+            let range = list
+                .as_ref()
+                .and_then(|l| clamp_range(self.start, self.stop, l.size));
+            let out = match (list, range) {
+                (Some(list), Some((start, stop))) => list.range(tx, start, stop).await?,
+                _ => Vec::new(),
             };
-            let size = ll.size as i64;
-            let mut start = start;
-            let mut stop = stop;
-            if start < 0 {
-                start += size;
-            }
-            if stop < 0 {
-                stop += size;
-            }
-            if start < 0 {
-                start = 0;
-            }
-            if stop >= size {
-                stop = size - 1;
-            }
-            if start > stop || start >= size {
-                let empty: Vec<Vec<u8>> = Vec::new();
-                let result: DbResult = Box::new(empty);
-                return Ok(result);
-            }
-            let out = values_in_range(tx, &node_prefix, &ll, start as usize, stop as usize).await?;
             let result: DbResult = Box::new(out);
             Ok(result)
         })
@@ -1216,36 +1498,24 @@ impl DbOp for LRangeOp {
 
 struct LIndexOp {
     public_key: Vec<u8>,
-    node_prefix: Vec<u8>,
+    legacy_prefix: Vec<u8>,
     index: i64,
 }
 
 impl DbOp for LIndexOp {
     fn run<'a>(&'a self, tx: &'a dyn Tx) -> BoxFuture<'a, Result<DbResult, DbError>> {
-        let public_key = self.public_key.clone();
-        let node_prefix = self.node_prefix.clone();
-        let index = self.index;
         Box::pin(async move {
-            let node_prefix = resolve_prefix(tx, &public_key, &node_prefix).await?;
-            let ll = match load_end(tx, &public_key, &node_prefix, false, 0).await {
-                Ok(ll) => ll,
-                Err(DbError::Kv(KvError::KeyNotFound)) => {
-                    let result: DbResult = Box::new(None::<Vec<u8>>);
-                    return Ok(result);
+            let list = List::load(tx, &self.public_key, &self.legacy_prefix).await?;
+            let index = list.as_ref().and_then(|l| clamp_index(self.index, l.size));
+            let value = match (list, index) {
+                (Some(list), Some(index)) => {
+                    let found = list.locate(tx, index).await?;
+                    found.cursor.close().await?;
+                    Some(found.page.elements[(index - found.first) as usize].clone())
                 }
-                Err(e) => return Err(e),
+                _ => None,
             };
-            let size = ll.size as i64;
-            let mut index = index;
-            if index < 0 {
-                index += size;
-            }
-            if index < 0 || index >= size {
-                let result: DbResult = Box::new(None::<Vec<u8>>);
-                return Ok(result);
-            }
-            let value = node_at(tx, &node_prefix, &ll, index as usize).await?.value;
-            let result: DbResult = Box::new(Some(value));
+            let result: DbResult = Box::new(value);
             Ok(result)
         })
     }
@@ -1253,40 +1523,22 @@ impl DbOp for LIndexOp {
 
 struct LSetOp {
     public_key: Vec<u8>,
-    node_prefix: Vec<u8>,
+    legacy_prefix: Vec<u8>,
     index: i64,
     value: Vec<u8>,
 }
 
 impl DbOp for LSetOp {
     fn run<'a>(&'a self, tx: &'a dyn Tx) -> BoxFuture<'a, Result<DbResult, DbError>> {
-        let public_key = self.public_key.clone();
-        let node_prefix = self.node_prefix.clone();
-        let index = self.index;
-        let value = self.value.clone();
         Box::pin(async move {
-            let node_prefix = resolve_prefix(tx, &public_key, &node_prefix).await?;
-            let mut ll = match load_end(tx, &public_key, &node_prefix, false, 0).await {
-                Ok(ll) => ll,
-                Err(DbError::Kv(KvError::KeyNotFound)) => {
-                    return Err(DbError::Kv(KvError::KeyNotFound))
-                }
-                Err(e) => return Err(e),
-            };
-            let size = ll.size as i64;
-            let mut index = index;
-            if index < 0 {
-                index += size;
-            }
-            if index < 0 || index >= size {
-                return Err(DbError::Kv(KvError::KeyNotFound));
-            }
-            let mut node = node_at(tx, &node_prefix, &ll, index as usize).await?;
-            let k = node.key;
-            node.value = value;
-            ll.nodes.insert(k, node);
-            ll.dirty.insert(k);
-            persist_list(tx, &public_key, &node_prefix, &ll).await?;
+            // A missing key or an index out of range: `ERR no such key`.
+            let no_such_key = || DbError::Kv(KvError::KeyNotFound);
+            let mut list = List::load(tx, &self.public_key, &self.legacy_prefix)
+                .await?
+                .ok_or_else(no_such_key)?;
+            let index = clamp_index(self.index, list.size).ok_or_else(no_such_key)?;
+            list.set(tx, index, self.value.clone()).await?;
+            list.save(tx, &self.public_key)?;
             let result: DbResult = Box::new(());
             Ok(result)
         })
@@ -1295,39 +1547,25 @@ impl DbOp for LSetOp {
 
 struct LRemOp {
     public_key: Vec<u8>,
-    node_prefix: Vec<u8>,
+    legacy_prefix: Vec<u8>,
     count: i64,
     value: Vec<u8>,
 }
 
 impl DbOp for LRemOp {
     fn run<'a>(&'a self, tx: &'a dyn Tx) -> BoxFuture<'a, Result<DbResult, DbError>> {
-        let public_key = self.public_key.clone();
-        let node_prefix = self.node_prefix.clone();
-        let count = self.count;
-        let value = self.value.clone();
         Box::pin(async move {
-            let node_prefix = resolve_prefix(tx, &public_key, &node_prefix).await?;
-            let mut ll = match load_end(tx, &public_key, &node_prefix, false, 0).await {
-                Ok(ll) => ll,
-                Err(DbError::Kv(KvError::KeyNotFound)) => {
-                    let result: DbResult = Box::new(0i64);
-                    return Ok(result);
-                }
-                Err(e) => return Err(e),
+            let Some(mut list) = List::load(tx, &self.public_key, &self.legacy_prefix).await?
+            else {
+                let result: DbResult = Box::new(0i64);
+                return Ok(result);
             };
-            let limit = (count != 0).then(|| count.unsigned_abs() as usize);
-            let removed =
-                remove_matching_walk(tx, &node_prefix, &mut ll, count >= 0, limit, &value).await?;
-            if removed == 0 {
-                // Nothing changed: skip the write entirely.
-            } else if ll.size == 0 {
-                ll.delete_removed_nodes(tx, &node_prefix)?;
-                tx.delete(&public_key)?;
-            } else {
-                persist_list(tx, &public_key, &node_prefix, &ll).await?;
+            let limit = (self.count != 0).then(|| self.count.unsigned_abs());
+            let removed = list.remove(tx, self.count >= 0, limit, &self.value).await?;
+            if removed > 0 {
+                list.save(tx, &self.public_key)?;
             }
-            let result: DbResult = Box::new(removed);
+            let result: DbResult = Box::new(removed as i64);
             Ok(result)
         })
     }
@@ -1335,57 +1573,27 @@ impl DbOp for LRemOp {
 
 struct LTrimOp {
     public_key: Vec<u8>,
-    node_prefix: Vec<u8>,
+    legacy_prefix: Vec<u8>,
     start: i64,
     stop: i64,
 }
 
 impl DbOp for LTrimOp {
     fn run<'a>(&'a self, tx: &'a dyn Tx) -> BoxFuture<'a, Result<DbResult, DbError>> {
-        let public_key = self.public_key.clone();
-        let node_prefix = self.node_prefix.clone();
-        let start = self.start;
-        let stop = self.stop;
         Box::pin(async move {
-            let node_prefix = resolve_prefix(tx, &public_key, &node_prefix).await?;
-            let mut ll = match load_end(tx, &public_key, &node_prefix, false, 0).await {
-                Ok(ll) => ll,
-                Err(DbError::Kv(KvError::KeyNotFound)) => {
-                    let result: DbResult = Box::new(());
-                    return Ok(result);
-                }
-                Err(e) => return Err(e),
-            };
-            let size = ll.size as i64;
-            let mut start = start;
-            let mut stop = stop;
-            if start < 0 {
-                start += size;
-            }
-            if stop < 0 {
-                stop += size;
-            }
-            if start < 0 {
-                start = 0;
-            }
-            if stop >= size {
-                stop = size - 1;
-            }
-            if start > stop || start >= size {
-                // Everything goes, so every node has to be visited anyway.
-                let ll = load_list(tx, &public_key, &node_prefix).await?;
-                ll.delete_all_nodes(tx, &node_prefix)?;
-                tx.delete(&public_key)?;
-                let result: DbResult = Box::new(());
-                return Ok(result);
-            }
-            if start == 0 && stop == size - 1 {
-                let result: DbResult = Box::new(());
-                return Ok(result); // nothing to trim
-            }
-            trim_ends(tx, &node_prefix, &mut ll, start as usize, stop as usize).await?;
-            persist_list(tx, &public_key, &node_prefix, &ll).await?;
             let result: DbResult = Box::new(());
+            let Some(mut list) = List::load(tx, &self.public_key, &self.legacy_prefix).await?
+            else {
+                return Ok(result);
+            };
+            match clamp_range(self.start, self.stop, list.size) {
+                None => list.delete(tx, &self.public_key).await?,
+                Some((0, stop)) if stop == list.size - 1 => {} // nothing to trim
+                Some((start, stop)) => {
+                    list.trim(tx, start, stop).await?;
+                    list.save(tx, &self.public_key)?;
+                }
+            }
             Ok(result)
         })
     }
@@ -1393,7 +1601,7 @@ impl DbOp for LTrimOp {
 
 struct LInsertOp {
     public_key: Vec<u8>,
-    node_prefix: Vec<u8>,
+    legacy_prefix: Vec<u8>,
     before: bool,
     pivot: Vec<u8>,
     value: Vec<u8>,
@@ -1401,40 +1609,22 @@ struct LInsertOp {
 
 impl DbOp for LInsertOp {
     fn run<'a>(&'a self, tx: &'a dyn Tx) -> BoxFuture<'a, Result<DbResult, DbError>> {
-        let public_key = self.public_key.clone();
-        let node_prefix = self.node_prefix.clone();
-        let before = self.before;
-        let pivot = self.pivot.clone();
-        let value = self.value.clone();
         Box::pin(async move {
-            let node_prefix = resolve_prefix(tx, &public_key, &node_prefix).await?;
-            let mut ll = match load_end(tx, &public_key, &node_prefix, false, 0).await {
-                Ok(ll) => ll,
-                Err(DbError::Kv(KvError::KeyNotFound)) => {
-                    let result: DbResult = Box::new(-1i64);
-                    return Ok(result);
-                }
-                Err(e) => return Err(e),
-            };
-            let Some((_, pivot_node)) = find_first(tx, &node_prefix, &ll, &pivot).await? else {
+            let Some(mut list) = List::load(tx, &self.public_key, &self.legacy_prefix).await?
+            else {
                 let result: DbResult = Box::new(-1i64);
                 return Ok(result);
             };
-            // The neighbour on the insertion side gets a new link too.
-            let pivot_key = pivot_node.key;
-            let neighbour = if before {
-                pivot_node.prev
+            let found = list
+                .insert(tx, self.before, &self.pivot, self.value.clone())
+                .await?;
+            let reply = if found {
+                list.save(tx, &self.public_key)?;
+                list.size as i64
             } else {
-                pivot_node.next
+                -1
             };
-            ll.nodes.insert(pivot_key, pivot_node);
-            if let Some(nk) = neighbour {
-                let n = read_node(tx, &node_prefix, nk).await?;
-                ll.nodes.insert(nk, n);
-            }
-            ll.insert_at(pivot_key, before, value);
-            persist_list(tx, &public_key, &node_prefix, &ll).await?;
-            let result: DbResult = Box::new(ll.size as i64);
+            let result: DbResult = Box::new(reply);
             Ok(result)
         })
     }
@@ -1442,52 +1632,32 @@ impl DbOp for LInsertOp {
 
 struct RPopLPushOp {
     src_public: Vec<u8>,
-    src_node_prefix: Vec<u8>,
+    src_legacy_prefix: Vec<u8>,
     dst_public: Vec<u8>,
-    dst_node_prefix: Vec<u8>,
+    dst_legacy_prefix: Vec<u8>,
 }
 
 impl DbOp for RPopLPushOp {
     fn run<'a>(&'a self, tx: &'a dyn Tx) -> BoxFuture<'a, Result<DbResult, DbError>> {
-        let src_public = self.src_public.clone();
-        let src_prefix = self.src_node_prefix.clone();
-        let dst_public = self.dst_public.clone();
-        let dst_prefix = self.dst_node_prefix.clone();
         Box::pin(async move {
-            let src_prefix = resolve_prefix(tx, &src_public, &src_prefix).await?;
-            // Pop tail of source.
-            let mut src_ll = match load_end(tx, &src_public, &src_prefix, true, 2).await {
-                Ok(ll) => ll,
-                Err(DbError::Kv(KvError::KeyNotFound)) => {
-                    let result: DbResult = Box::new(None::<Vec<u8>>);
-                    return Ok(result);
-                }
-                Err(e) => return Err(e),
+            let Some(mut src) = List::load(tx, &self.src_public, &self.src_legacy_prefix).await?
+            else {
+                let result: DbResult = Box::new(None::<Vec<u8>>);
+                return Ok(result);
             };
-            let value = match src_ll.remove_last() {
-                Some(v) => v,
-                None => {
-                    let result: DbResult = Box::new(None::<Vec<u8>>);
-                    return Ok(result);
-                }
+            let Some(value) = src.pop(tx, true).await? else {
+                let result: DbResult = Box::new(None::<Vec<u8>>);
+                return Ok(result);
             };
-            // Save source list.
-            if src_ll.size == 0 {
-                src_ll.delete_removed_nodes(tx, &src_prefix)?;
-                tx.delete(&src_public)?;
-            } else {
-                persist_list(tx, &src_public, &src_prefix, &src_ll).await?;
-            }
-            // Push to head of destination. Resolved only now: it may be the
-            // source list, whose sentinel was just rewritten or deleted.
-            let dst_prefix = resolve_prefix_for_write(tx, &dst_public, &dst_prefix).await?;
-            let mut dst_ll = match load_end(tx, &dst_public, &dst_prefix, false, 1).await {
-                Ok(ll) => ll,
-                Err(DbError::Kv(KvError::KeyNotFound)) => Linked::new_empty(),
-                Err(e) => return Err(e),
+            src.save(tx, &self.src_public)?;
+            // Loaded only now: it may be the source list, whose sentinel was
+            // just rewritten or deleted.
+            let mut dst = match List::load(tx, &self.dst_public, &self.dst_legacy_prefix).await? {
+                Some(list) => list,
+                None => List::create(&self.dst_legacy_prefix)?,
             };
-            dst_ll.add_first(value.clone());
-            persist_list(tx, &dst_public, &dst_prefix, &dst_ll).await?;
+            dst.push(tx, std::slice::from_ref(&value), false).await?;
+            dst.save(tx, &self.dst_public)?;
             let result: DbResult = Box::new(Some(value));
             Ok(result)
         })
@@ -1496,34 +1666,17 @@ impl DbOp for RPopLPushOp {
 
 struct LPosOp {
     public_key: Vec<u8>,
-    node_prefix: Vec<u8>,
+    legacy_prefix: Vec<u8>,
     element: Vec<u8>,
 }
 
 impl DbOp for LPosOp {
     fn run<'a>(&'a self, tx: &'a dyn Tx) -> BoxFuture<'a, Result<DbResult, DbError>> {
-        let public_key = self.public_key.clone();
-        let node_prefix = self.node_prefix.clone();
-        let element = self.element.clone();
         Box::pin(async move {
-            let node_prefix = resolve_prefix(tx, &public_key, &node_prefix).await?;
-            // Check key type first (WRONGTYPE on non-list).
-            if let Ok(item) = tx.get(&public_key).await {
-                if base_type(item.metadata()) != TYPE_LIST {
-                    return Err(DbError::WrongType);
-                }
-            }
-            let ll = match load_end(tx, &public_key, &node_prefix, false, 0).await {
-                Ok(ll) => ll,
-                Err(DbError::Kv(KvError::KeyNotFound)) => {
-                    let result: DbResult = Box::new(None::<i64>);
-                    return Ok(result);
-                }
-                Err(e) => return Err(e),
+            let pos = match List::load(tx, &self.public_key, &self.legacy_prefix).await? {
+                Some(list) => list.position_of(tx, &self.element).await?.map(|p| p as i64),
+                None => None,
             };
-            let pos = find_first(tx, &node_prefix, &ll, &element)
-                .await?
-                .map(|(pos, _)| pos as i64);
             let result: DbResult = Box::new(pos);
             Ok(result)
         })
@@ -1636,76 +1789,111 @@ impl WireOp for NullableIntWire {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
     use crate::testutil::test_session;
     use kv::kv::TxIsolation;
+    use kv::stats::{CountedTx, TxCounters, TxStats};
 
     /// Runs one op through its own transaction and commits if it mutates,
-    /// then renders the reply (the unit-test equivalent of Go's
-    /// `kvs.Update`/`kvs.Read` calls).
+    /// then renders the reply.
     async fn exec(session: &Session, op: QueuedOp) -> RespValue {
-        let store = session.store();
-        let tx = store
+        crate::testutil::exec(session, op).await
+    }
+
+    /// Runs one op like [`exec`] and also returns the KV operations it made.
+    async fn counted(session: &Session, op: QueuedOp) -> (RespValue, TxStats) {
+        let counters = Arc::new(TxCounters::default());
+        let inner = session
+            .store()
             .begin(op.is_mutating, TxIsolation::Snapshot)
             .await
             .expect("tx");
+        let tx: Box<dyn Tx> = Box::new(CountedTx::new(inner, counters.clone()));
         let outcome = op.db_op.run(&*tx).await;
         if op.is_mutating {
             tx.commit().await.expect("commit");
+        } else {
+            tx.discard();
         }
-        op.wire_op.reply(outcome)
+        (op.wire_op.reply(outcome), counters.stats())
     }
 
-    /// Loads the list stored under `key` for direct inspection.
-    async fn load(session: &Session, key: &[u8]) -> Linked {
-        let store = session.store();
-        let tx = store
-            .begin(false, TxIsolation::Snapshot)
-            .await
-            .expect("read tx");
-        let public_key = session.public_key(key);
-        let node_prefix = resolve_prefix(&*tx, &public_key, &session.private_key(key))
-            .await
-            .expect("prefix");
-        let ll = load_list(&*tx, &public_key, &node_prefix)
+    /// Reads the list at `key` straight from storage, checks the layout
+    /// invariants of RFC 0005 and returns its elements (none if there is no
+    /// such key):
+    ///
+    /// * pages in key order, concatenated, are the list
+    /// * the page counts add up to the sentinel's size
+    /// * the sentinel's head and tail are the first and last page keys
+    /// * no page is empty or over the limits, and every position key is well
+    ///   formed (so no fraction ends in 0x00) and at most `MAX_POSITION_KEY`
+    ///   bytes long
+    /// * nothing but pages lives under the namespace
+    async fn stored(s: &Session, key: &[u8]) -> Vec<Vec<u8>> {
+        let store = s.store();
+        let tx = store.begin(false, TxIsolation::Snapshot).await.expect("tx");
+        let list = List::load(&*tx, &s.public_key(key), &s.private_key(key))
             .await
             .expect("load");
-        drop(tx);
-        ll
-    }
-
-    /// The element values in chain order.
-    fn values(ll: &Linked) -> Vec<Vec<u8>> {
-        let mut out = Vec::with_capacity(ll.size as usize);
-        let mut cur = ll.head;
-        while let Some(k) = cur {
-            let node = ll.nodes.get(&k).expect("node present");
-            out.push(node.value.clone());
-            cur = node.next;
+        let Some(list) = list else {
+            return Vec::new();
+        };
+        let mut it = tx.new_prefix_iterator(&list.prefix).await.expect("iter");
+        let mut elements = Vec::new();
+        let mut positions = Vec::new();
+        while it.next().await {
+            let item = it.item().expect("item");
+            let rest = &item.key()[list.prefix.len()..];
+            assert_eq!(
+                rest.first(),
+                Some(&b':'),
+                "a non-page entry under the namespace"
+            );
+            let pos = rest[1..].to_vec();
+            assert!(
+                position::split(&pos).is_some(),
+                "malformed position {pos:?}"
+            );
+            assert!(pos.len() <= MAX_POSITION_KEY, "position {pos:?} too long");
+            assert_eq!(item.metadata(), TYPE_LIST);
+            let page = Page::decode(pos.clone(), item.value()).expect("page decodes");
+            assert!(
+                !page.is_empty() && !page.oversized(),
+                "page {pos:?}: {page:?}"
+            );
+            elements.extend(page.elements);
+            positions.push(pos);
         }
-        out
+        assert!(it.err().is_none());
+        it.close().await.expect("close");
+        assert_eq!(list.size as usize, elements.len(), "sentinel size");
+        assert_eq!(Some(&list.head), positions.first(), "sentinel head");
+        assert_eq!(Some(&list.tail), positions.last(), "sentinel tail");
+        elements
     }
 
-    fn expect_int(replies: &[RespValue]) -> i64 {
-        match &replies[0] {
+    fn expect_int(reply: &RespValue) -> i64 {
+        match reply {
             RespValue::Integer(n) => *n,
             other => panic!("expected integer, got {other:?}"),
         }
     }
 
-    fn expect_bulk(replies: &[RespValue]) -> Option<Bytes> {
-        match &replies[0] {
-            RespValue::BulkString(b) => b.clone(),
+    fn expect_bulk(reply: &RespValue) -> Option<Vec<u8>> {
+        match reply {
+            RespValue::BulkString(b) => b.as_ref().map(|b| b.to_vec()),
             other => panic!("expected bulk string, got {other:?}"),
         }
     }
 
-    fn expect_bulk_array(replies: &[RespValue]) -> Vec<Bytes> {
-        match &replies[0] {
+    fn expect_bulk_array(reply: &RespValue) -> Vec<Vec<u8>> {
+        match reply {
             RespValue::Array(Some(items)) => items
                 .iter()
                 .map(|r| match r {
-                    RespValue::BulkString(b) => b.clone().expect("non-null element"),
+                    RespValue::BulkString(Some(b)) => b.to_vec(),
                     other => panic!("expected bulk string element, got {other:?}"),
                 })
                 .collect(),
@@ -1713,108 +1901,180 @@ mod tests {
         }
     }
 
-    fn expect_error(replies: &[RespValue]) -> Bytes {
-        match &replies[0] {
+    fn expect_error(reply: &RespValue) -> Bytes {
+        match reply {
             RespValue::Error(e) => e.clone(),
             other => panic!("expected error, got {other:?}"),
         }
     }
 
-    /// Builds a list with the given values, mirroring Go's `makeNewList`.
-    fn make_list(values: &[&[u8]]) -> Linked {
-        let mut ll = Linked::new_empty();
-        for v in values {
-            ll.add_last(v.to_vec());
-        }
-        ll
+    fn bs(parts: &[&str]) -> Vec<Bytes> {
+        parts
+            .iter()
+            .map(|p| Bytes::copy_from_slice(p.as_bytes()))
+            .collect()
     }
 
-    #[test]
-    fn make_new_list_structure() {
-        let ll = make_list(&[b"value1", b"value2", b"value3"]);
-        assert_eq!(ll.size, 3);
-        let head = ll.nodes.get(&ll.head.expect("head")).expect("node");
-        assert_eq!(head.value, b"value1");
-        assert_eq!(head.prev, None);
-        let tail = ll.nodes.get(&ll.tail.expect("tail")).expect("node");
-        assert_eq!(tail.value, b"value3");
-        assert_eq!(tail.next, None);
+    fn vs(parts: &[&str]) -> Vec<Vec<u8>> {
+        parts.iter().map(|p| p.as_bytes().to_vec()).collect()
     }
 
-    #[test]
-    fn iteration_visits_every_node() {
-        let ll = make_list(&[b"value1", b"value2", b"value3"]);
-        let mut count = 0;
-        for &k in &ll.ordered_keys() {
-            let node = ll.nodes.get(&k).expect("node present");
-            assert!(!node.value.is_empty());
-            count += 1;
-        }
-        assert_eq!(count, 3);
-    }
-
-    #[test]
-    fn add_first_links_head() {
-        let mut ll = make_list(&[b"value1", b"value2"]);
-        assert_eq!(ll.add_first(b"newhead".to_vec()), 3);
-        let head = ll.nodes.get(&ll.head.expect("head")).expect("node");
-        assert_eq!(head.value, b"newhead");
-        let next = ll.nodes.get(&head.next.expect("next")).expect("node");
-        assert_eq!(next.value, b"value1");
-    }
-
-    #[test]
-    fn add_last_links_tail() {
-        let mut ll = make_list(&[b"value1", b"value2"]);
-        assert_eq!(ll.add_last(b"newtail".to_vec()), 3);
-        let tail = ll.nodes.get(&ll.tail.expect("tail")).expect("node");
-        assert_eq!(tail.value, b"newtail");
-        let prev = ll.nodes.get(&tail.prev.expect("prev")).expect("node");
-        assert_eq!(prev.value, b"value2");
-    }
-
-    #[test]
-    fn remove_first_pops_head() {
-        let mut ll = make_list(&[b"value1", b"value2", b"value3"]);
-        assert_eq!(ll.remove_first().as_deref(), Some(&b"value1"[..]));
-        assert_eq!(ll.size, 2);
-        let head = ll.nodes.get(&ll.head.expect("head")).expect("node");
-        assert_eq!(head.value, b"value2");
-    }
-
-    #[test]
-    fn remove_last_pops_tail() {
-        let mut ll = make_list(&[b"value1", b"value2", b"value3"]);
-        assert_eq!(ll.remove_last().as_deref(), Some(&b"value3"[..]));
-        assert_eq!(ll.size, 2);
-        let tail = ll.nodes.get(&ll.tail.expect("tail")).expect("node");
-        assert_eq!(tail.value, b"value2");
-    }
-
-    #[test]
-    fn random_keys_are_unique_and_nonzero() {
-        let mut seen = std::collections::HashSet::new();
-        for _ in 0..1000 {
-            let key = random_key();
-            assert!(!is_zero_key(&key));
-            assert!(seen.insert(key), "duplicate key");
-        }
-    }
-
-    /// Mixed head/tail ops (which load only the list ends and write only
-    /// dirty nodes) must leave the stored chain identical to a model deque.
-    #[tokio::test]
-    async fn end_ops_match_model_and_keep_chain_consistent() {
-        use std::collections::VecDeque;
-        let s = test_session();
-        let mut model: VecDeque<Vec<u8>> = VecDeque::new();
-        let mut seed = 12345u64;
-        for i in 0..400u32 {
+    /// A small deterministic generator: `rnd(n)` is in `0..n`.
+    fn rng(mut seed: u64) -> impl FnMut(u64) -> u64 {
+        move |n| {
             seed = seed
                 .wrapping_mul(6364136223846793005)
                 .wrapping_add(1442695040888963407);
-            let v = format!("v{}", i % 7).into_bytes();
-            match (seed >> 33) % 6 {
+            (seed >> 33) % n
+        }
+    }
+
+    // --- position keys ---
+
+    #[test]
+    fn integer_positions_sort_like_the_integers() {
+        let mut ints: Vec<i64> = vec![i64::MIN, i64::MIN + 1, i64::MAX, i64::MAX - 1];
+        for n in [0i64, 1, 127, 128, 255, 256, 65535, 65536, 1 << 40] {
+            ints.extend([n, -n, n + 1, -n - 1, n - 1, 1 - n]);
+        }
+        ints.sort_unstable();
+        ints.dedup();
+        let keys: Vec<Vec<u8>> = ints.iter().map(|&n| position::from_int(n)).collect();
+        for (n, key) in ints.iter().zip(&keys) {
+            assert_eq!(position::split(key), Some((*n, &[][..])), "{n}");
+        }
+        for pair in keys.windows(2) {
+            assert!(pair[0] < pair[1], "{pair:?}");
+        }
+        assert_eq!(position::from_int(0), vec![0x80]);
+        assert_eq!(position::from_int(1), vec![0x81, 1]);
+        assert_eq!(position::from_int(-1), vec![0x7f, 0xfe]);
+    }
+
+    #[test]
+    fn malformed_positions_are_rejected() {
+        for bad in [
+            &[][..],
+            &[0x81],                            // truncated magnitude
+            &[0x81, 0],                         // leading zero
+            &[0x7f, 0xff],                      // negative zero
+            &[0x80, 5, 0],                      // fraction ending in 0x00
+            &[0x89, 1, 0, 0, 0, 0, 0, 0, 0, 0], // more than 8 bytes
+            &[0x88, 0x80, 0, 0, 0, 0, 0, 0, 0], // above i64::MAX
+        ] {
+            assert_eq!(position::split(bad), None, "{bad:?}");
+        }
+        assert!(position::split(&[0x80, 5]).is_some());
+    }
+
+    #[test]
+    fn before_after_and_between_keep_order() {
+        let mut rnd = rng(42);
+        let mut keys = vec![position::from_int(0)];
+        for _ in 0..3000 {
+            let i = rnd(keys.len() as u64 + 1) as usize;
+            let key = if i == 0 {
+                position::before(&keys[0]).unwrap()
+            } else if i == keys.len() {
+                position::after(&keys[i - 1]).unwrap()
+            } else {
+                position::between(&keys[i - 1], &keys[i]).unwrap()
+            };
+            assert!(position::split(&key).is_some(), "{key:?}");
+            if i > 0 {
+                assert!(keys[i - 1] < key, "{:?} < {key:?}", keys[i - 1]);
+            }
+            if i < keys.len() {
+                assert!(key < keys[i], "{key:?} < {:?}", keys[i]);
+            }
+            keys.insert(i, key);
+        }
+        assert_eq!(position::between(&keys[1], &keys[0]), None);
+        assert_eq!(position::between(&keys[0], &keys[0]), None);
+    }
+
+    /// Repeated splits at one spot lengthen keys by about one byte per 8.
+    #[test]
+    fn keys_grow_slowly_at_one_spot() {
+        for toward_low in [true, false] {
+            let (mut lo, mut hi) = (position::from_int(7), position::from_int(8));
+            for _ in 0..800 {
+                let mid = position::between(&lo, &hi).unwrap();
+                assert!(lo < mid && mid < hi);
+                if toward_low {
+                    hi = mid;
+                } else {
+                    lo = mid;
+                }
+            }
+            let longest = lo.len().max(hi.len());
+            assert!(
+                longest <= 2 + 800 / 8 + 2,
+                "toward_low={toward_low}: {longest}"
+            );
+        }
+        // Push-only growth stays on integers.
+        let mut key = position::from_int(0);
+        for _ in 0..100_000 {
+            key = position::after(&key).unwrap();
+        }
+        assert_eq!(position::split(&key), Some((100_000, &[][..])));
+        assert_eq!(position::before(&[0x80, 9]), Some(vec![0x80]));
+    }
+
+    // --- pages ---
+
+    #[test]
+    fn pages_round_trip_and_split_within_the_limits() {
+        let elements = vs(&["", "a", &"x".repeat(200), "bc"]);
+        let page = Page::with_elements(vec![0x80], elements.clone());
+        let decoded = Page::decode(vec![0x80], &page.encode()).unwrap();
+        assert_eq!(Vec::from(decoded.elements), elements);
+        assert_eq!(decoded.bytes, page.bytes);
+        assert_eq!(page.encode().len(), page.encoded_len());
+        assert!(Page::decode(vec![0x80], &[0, 0]).is_err(), "an empty page");
+        assert!(
+            Page::decode(vec![0x80], &[0, 1, 5, b'a']).is_err(),
+            "truncated"
+        );
+        assert!(
+            Page::decode(vec![0x80], &[0, 1, 1, b'a', b'b']).is_err(),
+            "trailing bytes"
+        );
+
+        let parts = split_elements(elements.clone());
+        assert_eq!(parts.concat(), elements);
+        for part in &parts {
+            assert!(
+                !Page::with_elements(vec![], part.clone()).oversized(),
+                "{part:?}"
+            );
+        }
+    }
+
+    // --- model tests ---
+
+    /// The values the model tests push: short ones, and some over the page
+    /// target, which always get a page to themselves.
+    fn value(n: u64) -> Vec<u8> {
+        match n {
+            4 => format!("long-{}", "x".repeat(40)).into_bytes(),
+            5 => format!("huge-{}", "y".repeat(90)).into_bytes(),
+            n => format!("v{n}").into_bytes(),
+        }
+    }
+
+    /// Mixed head and tail operations must leave exactly what a model deque
+    /// holds, in a layout that keeps every invariant.
+    #[tokio::test]
+    async fn end_ops_match_model() {
+        use std::collections::VecDeque;
+        let s = test_session();
+        let mut model: VecDeque<Vec<u8>> = VecDeque::new();
+        let mut rnd = rng(12345);
+        for i in 0..500u32 {
+            let v = value(rnd(6));
+            match rnd(7) {
                 0 => {
                     exec(&s, lpush(&s, b"m", &[Bytes::from(v.clone())])).await;
                     model.push_front(v);
@@ -1825,19 +2085,37 @@ mod tests {
                 }
                 2 => {
                     let r = exec(&s, lpop(&s, b"m")).await;
-                    let want = model.pop_front();
-                    assert_eq!(expect_bulk(&[r]).map(|b| b.to_vec()), want);
+                    assert_eq!(expect_bulk(&r), model.pop_front(), "step {i}");
                 }
                 3 => {
                     let r = exec(&s, rpop(&s, b"m")).await;
-                    let want = model.pop_back();
-                    assert_eq!(expect_bulk(&[r]).map(|b| b.to_vec()), want);
+                    assert_eq!(expect_bulk(&r), model.pop_back(), "step {i}");
                 }
                 4 => {
                     exec(&s, rpoplpush(&s, b"m", b"m")).await;
                     if let Some(x) = model.pop_back() {
                         model.push_front(x);
                     }
+                }
+                5 => {
+                    let n = rnd(9) as usize + 1;
+                    let values: Vec<Vec<u8>> = (0..n).map(|_| value(rnd(6))).collect();
+                    let args: Vec<Bytes> = values.iter().cloned().map(Bytes::from).collect();
+                    let at_tail = rnd(2) == 0;
+                    let op = if at_tail {
+                        rpush(&s, b"m", &args)
+                    } else {
+                        lpush(&s, b"m", &args)
+                    };
+                    let r = exec(&s, op).await;
+                    for v in values {
+                        if at_tail {
+                            model.push_back(v);
+                        } else {
+                            model.push_front(v);
+                        }
+                    }
+                    assert_eq!(expect_int(&r), model.len() as i64, "step {i}");
                 }
                 _ => {
                     exec(&s, lrem(&s, b"m", 1, &v)).await;
@@ -1846,157 +2124,108 @@ mod tests {
                     }
                 }
             }
-            if model.is_empty() {
-                let r = exec(&s, llen(&s, b"m")).await;
-                assert_eq!(expect_int(&[r]), 0);
-            } else {
-                let ll = load(&s, b"m").await;
-                assert_eq!(values(&ll), Vec::from(model.clone()), "step {i}");
-                assert_eq!(ll.size as usize, model.len());
-                // The tail must be reachable by following prev links too.
-                let mut back = Vec::new();
-                let mut cur = ll.tail;
-                while let Some(k) = cur {
-                    let n = ll.nodes.get(&k).expect("node");
-                    back.push(n.value.clone());
-                    cur = n.prev;
-                }
-                back.reverse();
-                assert_eq!(back, Vec::from(model.clone()), "step {i} (reverse)");
-            }
+            assert_eq!(stored(&s, b"m").await, Vec::from(model.clone()), "step {i}");
         }
     }
 
-    /// Asserts the stored chain equals `model` forwards and backwards.
-    async fn assert_chain(s: &Session, model: &[Vec<u8>], ctx: &str) {
-        if model.is_empty() {
-            let r = exec(s, llen(s, b"w")).await;
-            assert_eq!(expect_int(&[r]), 0, "{ctx}");
-            return;
-        }
-        let ll = load(s, b"w").await;
-        assert_eq!(values(&ll), model, "{ctx}");
-        assert_eq!(ll.size as usize, model.len(), "{ctx}");
-        let mut back = Vec::new();
-        let mut cur = ll.tail;
-        while let Some(k) = cur {
-            let n = ll.nodes.get(&k).expect("node");
-            back.push(n.value.clone());
-            cur = n.prev;
-        }
-        back.reverse();
-        assert_eq!(back, model, "{ctx} (reverse)");
-    }
-
-    /// Index/range/insert/rem/trim ops, which walk lazily from the nearer
-    /// end, must agree with a plain `Vec` model and leave a consistent chain.
-    #[tokio::test]
-    async fn bounded_scan_ops_match_model() {
-        let s = test_session();
-        let mut model: Vec<Vec<u8>> = Vec::new();
-        let mut seed = 987654321u64;
-        let mut rnd = move |n: u64| {
-            seed = seed
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
-            (seed >> 33) % n
+    /// Applies `LREM key count v` to the model, returning how many go.
+    fn model_lrem(model: &mut Vec<Vec<u8>>, count: i64, v: &[u8]) -> i64 {
+        let limit = if count == 0 {
+            usize::MAX
+        } else {
+            count.unsigned_abs() as usize
         };
-        for i in 0..600u32 {
-            let v = format!("v{}", rnd(6)).into_bytes();
-            let len = model.len() as i64;
-            let ctx = format!("step {i}");
-            match rnd(9) {
-                0 | 1 => {
-                    exec(&s, rpush(&s, b"w", &[Bytes::from(v.clone())])).await;
-                    model.push(v);
-                }
-                2 => {
-                    exec(&s, lpush(&s, b"w", &[Bytes::from(v.clone())])).await;
-                    model.insert(0, v);
-                }
-                3 => {
-                    let idx = rnd(12) as i64 - 6;
-                    let r = exec(&s, lindex(&s, b"w", idx)).await;
-                    let j = if idx < 0 { idx + len } else { idx };
-                    let want = (0..len).contains(&j).then(|| model[j as usize].clone());
-                    assert_eq!(expect_bulk(&[r]).map(|b| b.to_vec()), want, "{ctx}");
-                }
-                4 => {
-                    let (a, b) = (rnd(14) as i64 - 7, rnd(14) as i64 - 7);
-                    let r = exec(&s, lrange(&s, b"w", a, b)).await;
-                    let norm = |x: i64| if x < 0 { x + len } else { x };
-                    let (a, b) = (norm(a).max(0), norm(b).min(len - 1));
-                    let want: Vec<Vec<u8>> = if a > b || a >= len {
-                        vec![]
-                    } else {
-                        model[a as usize..=b as usize].to_vec()
-                    };
-                    let got: Vec<Vec<u8>> =
-                        expect_bulk_array(&[r]).iter().map(|b| b.to_vec()).collect();
-                    assert_eq!(got, want, "{ctx}");
-                }
-                5 => {
-                    let idx = rnd(12) as i64 - 6;
-                    let r = exec(&s, lset(&s, b"w", idx, &v)).await;
-                    let j = if idx < 0 { idx + len } else { idx };
-                    if (0..len).contains(&j) {
-                        model[j as usize] = v;
-                        assert!(matches!(r, RespValue::SimpleString(_)), "{ctx}");
-                    } else {
-                        assert!(matches!(r, RespValue::Error(_)), "{ctx}");
+        let order: Vec<usize> = if count >= 0 {
+            (0..model.len()).collect()
+        } else {
+            (0..model.len()).rev().collect()
+        };
+        let mut drop: Vec<usize> = order
+            .into_iter()
+            .filter(|&i| model[i] == v)
+            .take(limit)
+            .collect();
+        drop.sort_unstable_by(|a, b| b.cmp(a));
+        for &i in &drop {
+            model.remove(i);
+        }
+        drop.len() as i64
+    }
+
+    /// Every list command against a plain `Vec`, with pages small enough
+    /// that operations span, split and merge pages, checking the invariants
+    /// after each step.
+    #[tokio::test]
+    async fn all_ops_match_model() {
+        for seed in [987654321u64, 5, 77] {
+            let s = test_session();
+            let mut model: Vec<Vec<u8>> = Vec::new();
+            let mut rnd = rng(seed);
+            for i in 0..700u32 {
+                let v = value(rnd(6));
+                let len = model.len() as i64;
+                let ctx = format!("seed {seed} step {i}");
+                let norm = |x: i64| if x < 0 { x + len } else { x };
+                match rnd(12) {
+                    0..=2 => {
+                        let n = rnd(4) as usize + 1;
+                        let values: Vec<Vec<u8>> = (0..n).map(|_| value(rnd(6))).collect();
+                        let args: Vec<Bytes> = values.iter().cloned().map(Bytes::from).collect();
+                        exec(&s, rpush(&s, b"w", &args)).await;
+                        model.extend(values);
                     }
-                }
-                6 => {
-                    let count = rnd(7) as i64 - 3;
-                    let r = exec(&s, lrem(&s, b"w", count, &v)).await;
-                    let mut want = 0i64;
-                    let limit = if count == 0 {
-                        usize::MAX
-                    } else {
-                        count.unsigned_abs() as usize
-                    };
-                    let idxs: Vec<usize> = if count >= 0 {
-                        (0..model.len()).collect()
-                    } else {
-                        (0..model.len()).rev().collect()
-                    };
-                    let mut drop = Vec::new();
-                    for ix in idxs {
-                        if (want as usize) < limit && model[ix] == v {
-                            drop.push(ix);
-                            want += 1;
-                        }
+                    3 => {
+                        exec(&s, lpush(&s, b"w", &[Bytes::from(v.clone())])).await;
+                        model.insert(0, v);
                     }
-                    drop.sort_unstable_by(|a, b| b.cmp(a));
-                    for ix in drop {
-                        model.remove(ix);
+                    4 => {
+                        let idx = rnd(len as u64 * 2 + 4) as i64 - len - 2;
+                        let r = exec(&s, lindex(&s, b"w", idx)).await;
+                        let j = norm(idx);
+                        let want = (0..len).contains(&j).then(|| model[j as usize].clone());
+                        assert_eq!(expect_bulk(&r), want, "{ctx}");
                     }
-                    assert_eq!(expect_int(&[r]), want, "{ctx}");
-                }
-                7 => {
-                    let before = rnd(2) == 0;
-                    let pivot = format!("v{}", rnd(6)).into_bytes();
-                    let r = exec(&s, linsert(&s, b"w", before, &pivot, &v)).await;
-                    match model.iter().position(|x| *x == pivot) {
-                        Some(p) => {
-                            model.insert(if before { p } else { p + 1 }, v);
-                            assert_eq!(expect_int(&[r]), model.len() as i64, "{ctx}");
-                        }
-                        None => assert_eq!(expect_int(&[r]), -1, "{ctx}"),
-                    }
-                }
-                _ => {
-                    if rnd(3) == 0 {
-                        let (a, b) = (rnd(10) as i64 - 4, rnd(10) as i64 - 4);
-                        exec(&s, ltrim(&s, b"w", a, b)).await;
-                        let norm = |x: i64| if x < 0 { x + len } else { x };
+                    5 => {
+                        let span = len as u64 * 2 + 6;
+                        let (a, b) = (rnd(span) as i64 - len - 3, rnd(span) as i64 - len - 3);
+                        let r = exec(&s, lrange(&s, b"w", a, b)).await;
                         let (a, b) = (norm(a).max(0), norm(b).min(len - 1));
-                        model = if a > b || a >= len {
+                        let want: Vec<Vec<u8>> = if a > b || a >= len {
                             vec![]
                         } else {
                             model[a as usize..=b as usize].to_vec()
                         };
-                    } else {
+                        assert_eq!(expect_bulk_array(&r), want, "{ctx}");
+                    }
+                    6 => {
+                        let idx = rnd(len as u64 * 2 + 4) as i64 - len - 2;
+                        let r = exec(&s, lset(&s, b"w", idx, &v)).await;
+                        let j = norm(idx);
+                        if (0..len).contains(&j) {
+                            model[j as usize] = v;
+                            assert!(matches!(r, RespValue::SimpleString(_)), "{ctx}: {r:?}");
+                        } else {
+                            assert!(matches!(r, RespValue::Error(_)), "{ctx}: {r:?}");
+                        }
+                    }
+                    7 => {
+                        let count = rnd(7) as i64 - 3;
+                        let r = exec(&s, lrem(&s, b"w", count, &v)).await;
+                        assert_eq!(expect_int(&r), model_lrem(&mut model, count, &v), "{ctx}");
+                    }
+                    8 | 9 => {
+                        let before = rnd(2) == 0;
+                        let pivot = value(rnd(6));
+                        let r = exec(&s, linsert(&s, b"w", before, &pivot, &v)).await;
+                        match model.iter().position(|x| *x == pivot) {
+                            Some(p) => {
+                                model.insert(if before { p } else { p + 1 }, v);
+                                assert_eq!(expect_int(&r), model.len() as i64, "{ctx}");
+                            }
+                            None => assert_eq!(expect_int(&r), -1, "{ctx}"),
+                        }
+                    }
+                    10 => {
                         let r = exec(&s, lpos(&s, b"w", &v)).await;
                         let want = model.iter().position(|x| *x == v).map(|p| p as i64);
                         match (&r, want) {
@@ -2005,186 +2234,461 @@ mod tests {
                             other => panic!("{ctx}: lpos mismatch {other:?}"),
                         }
                     }
+                    _ => {
+                        // Mostly trims that keep most of the list.
+                        let (a, b) = if rnd(4) == 0 {
+                            (rnd(10) as i64 - 4, rnd(10) as i64 - 4)
+                        } else {
+                            (rnd(3) as i64, -(rnd(3) as i64) - 1)
+                        };
+                        exec(&s, ltrim(&s, b"w", a, b)).await;
+                        let (a, b) = (norm(a).max(0), norm(b).min(len - 1));
+                        model = if a > b || a >= len {
+                            vec![]
+                        } else {
+                            model[a as usize..=b as usize].to_vec()
+                        };
+                    }
                 }
+                assert_eq!(stored(&s, b"w").await, model, "{ctx}");
+                let r = exec(&s, llen(&s, b"w")).await;
+                assert_eq!(expect_int(&r), model.len() as i64, "{ctx}");
             }
-            assert_chain(&s, &model, &ctx).await;
         }
     }
 
-    /// Ops that only need the ends or a prefix of the list must not read the
-    /// nodes in the middle: with a middle node's entry removed from the
-    /// store they still succeed, while one that has to cross it fails.
+    /// Removing most of a long list from the middle merges what is left
+    /// into few pages instead of leaving one small page per survivor.
     #[tokio::test]
-    async fn bounded_ops_do_not_read_untouched_nodes() {
+    async fn lrem_merges_the_pages_it_shrinks() {
         let s = test_session();
-        let items: Vec<Bytes> = (0..10).map(|i| Bytes::from(format!("e{i}"))).collect();
-        exec(&s, rpush(&s, b"w", &items)).await;
-        let ll = load(&s, b"w").await;
-        let victim = ll.ordered_keys()[5]; // index 5 of 0..10: 5 steps from head, 4 from tail
+        let values: Vec<String> = (0..64).map(|i| format!("{}", i % 4)).collect();
+        let values: Vec<&str> = values.iter().map(String::as_str).collect();
+        exec(&s, rpush(&s, b"l", &bs(&values))).await;
+        let ns = crate::testutil::namespace_of(&s, b"l").await;
+        assert_eq!(crate::testutil::entries_under(&s, &ns).await, 16);
+        for v in ["1", "2", "3"] {
+            exec(&s, lrem(&s, b"l", 0, v.as_bytes())).await;
+        }
+        assert_eq!(stored(&s, b"l").await, vec![b"0".to_vec(); 16]);
+        assert_eq!(
+            crate::testutil::entries_under(&s, &ns).await,
+            4,
+            "16 one-byte elements fill 4 pages"
+        );
+    }
+
+    /// Thousands of inserts at one spot exhaust the room between two keys;
+    /// the pages up to the nearer end are then re-keyed, keeping every key
+    /// short. Run with the spot near the head and near the tail.
+    #[tokio::test]
+    async fn repeated_inserts_at_one_spot_rekey_the_nearer_end() {
+        for near_head in [true, false] {
+            let s = test_session();
+            let mut model: Vec<Vec<u8>> = Vec::new();
+            let filler: Vec<String> = (0..40).map(|i| format!("f{i}")).collect();
+            let filler: Vec<Vec<u8>> = filler.iter().map(|f| f.as_bytes().to_vec()).collect();
+            // Near the head: insert after P at the head. Near the tail:
+            // insert before P, which sits just before the tail page.
+            if near_head {
+                model.push(b"P".to_vec());
+                model.extend(filler.iter().cloned());
+            } else {
+                model.extend(filler.iter().cloned());
+                model.extend(vs(&["P", "z1", "z2", "z3"]));
+            }
+            let args: Vec<Bytes> = model.iter().cloned().map(Bytes::from).collect();
+            exec(&s, rpush(&s, b"l", &args)).await;
+            let p = model.iter().position(|v| v == b"P").unwrap();
+            let mut longest = 0;
+            for i in 0..1200 {
+                let v = format!("i{i}").into_bytes();
+                let r = exec(&s, linsert(&s, b"l", !near_head, b"P", &v)).await;
+                let at = if near_head { p + 1 } else { model.len() - 4 };
+                model.insert(at, v);
+                assert_eq!(expect_int(&r), model.len() as i64);
+                if i % 50 == 49 {
+                    assert_eq!(stored(&s, b"l").await, model, "near_head={near_head} {i}");
+                    let ns = crate::testutil::namespace_of(&s, b"l").await;
+                    for (key, _) in crate::testutil::entries_snapshot(&s, &ns).await {
+                        longest = longest.max(key.len() - ns.len() - 1);
+                    }
+                }
+            }
+            assert_eq!(stored(&s, b"l").await, model);
+            assert!(longest > 8, "near_head={near_head}: no fractions were made");
+        }
+    }
+
+    /// Element bytes of any length, including ones whose length takes a
+    /// multi-byte varint, survive pushes and pops.
+    #[tokio::test]
+    async fn elements_of_any_size_round_trip() {
+        let s = test_session();
+        let values: Vec<Vec<u8>> = [0usize, 1, 127, 128, 300, 20_000]
+            .iter()
+            .map(|&n| (0..n).map(|i| (i % 251) as u8).collect())
+            .collect();
+        let args: Vec<Bytes> = values.iter().cloned().map(Bytes::from).collect();
+        exec(&s, rpush(&s, b"l", &args)).await;
+        assert_eq!(stored(&s, b"l").await, values);
+        for v in values.iter().rev() {
+            assert_eq!(
+                expect_bulk(&exec(&s, rpop(&s, b"l")).await).as_ref(),
+                Some(v)
+            );
+        }
+    }
+
+    // --- KV operations ---
+
+    /// Pushes and pops read the sentinel and one end page; nothing reads
+    /// one entry per element.
+    #[tokio::test]
+    async fn commands_read_pages_not_elements() {
+        let s = test_session();
+        let values: Vec<String> = (0..100).map(|i| format!("{i:02}")).collect();
+        let values: Vec<&str> = values.iter().map(String::as_str).collect();
+        exec(&s, rpush(&s, b"l", &bs(&values))).await;
+
+        // The tail page is full: the push starts a new page and leaves it be.
+        let (_, st) = counted(&s, rpush(&s, b"l", &bs(&["x"]))).await;
+        assert_eq!(
+            (st.keys_read, st.iterators, st.keys_written),
+            (2, 0, 2),
+            "RPUSH {st:?}"
+        );
+        // Popping empties that page: the new tail is one step of an iterator.
+        let (r, st) = counted(&s, rpop(&s, b"l")).await;
+        assert_eq!(expect_bulk(&r), Some(b"x".to_vec()));
+        assert_eq!(
+            (st.keys_read, st.iterators, st.keys_scanned, st.keys_deleted),
+            (2, 1, 1, 1),
+            "RPOP {st:?}"
+        );
+        exec(&s, rpush(&s, b"l", &bs(&["y"]))).await;
+        let (_, st) = counted(&s, rpush(&s, b"l", &bs(&["z"]))).await;
+        assert_eq!(
+            (st.keys_read, st.iterators, st.keys_written),
+            (2, 0, 2),
+            "RPUSH {st:?}"
+        );
+        let (r, st) = counted(&s, lpop(&s, b"l")).await;
+        assert_eq!(expect_bulk(&r), Some(b"00".to_vec()));
+        assert_eq!(
+            (st.keys_read, st.iterators, st.keys_written),
+            (2, 0, 2),
+            "LPOP {st:?}"
+        );
+        // Now 01..99, y, z in 26 pages.
+        let pages = 26;
+
+        let (_, st) = counted(&s, llen(&s, b"l")).await;
+        assert_eq!((st.keys_read, st.iterators), (1, 0), "LLEN {st:?}");
+        let (r, st) = counted(&s, lindex(&s, b"l", 50)).await;
+        assert_eq!(expect_bulk(&r), Some(b"51".to_vec()));
+        assert_eq!((st.keys_read, st.iterators), (1, 1), "LINDEX {st:?}");
+        assert!(st.keys_scanned <= pages / 2 + 1, "LINDEX {st:?}");
+        let (r, st) = counted(&s, lindex(&s, b"l", -2)).await;
+        assert_eq!(expect_bulk(&r), Some(b"y".to_vec()));
+        assert_eq!(
+            (st.keys_read, st.keys_scanned),
+            (1, 1),
+            "LINDEX from the tail {st:?}"
+        );
+        let (r, st) = counted(&s, lrange(&s, b"l", -3, -1)).await;
+        assert_eq!(expect_bulk_array(&r), vs(&["99", "y", "z"]));
+        assert_eq!((st.keys_read, st.keys_scanned), (1, 2), "LRANGE {st:?}");
+        let (r, st) = counted(&s, lrem(&s, b"l", 0, b"missing")).await;
+        assert_eq!(expect_int(&r), 0);
+        assert_eq!(
+            (st.keys_read, st.keys_scanned, st.keys_written),
+            (1, pages, 0),
+            "LREM miss {st:?}"
+        );
+        let (r, st) = counted(&s, lrem(&s, b"l", -1, b"98")).await;
+        assert_eq!(expect_int(&r), 1);
+        assert_eq!(
+            (st.keys_read, st.keys_scanned),
+            (1, 2),
+            "LREM from the tail {st:?}"
+        );
+    }
+
+    // --- commands ---
+
+    #[tokio::test]
+    async fn lpush_rpush_persist_and_reload() {
+        let s = test_session();
+        let r = exec(&s, lpush(&s, b"mylist", &bs(&["b", "a"]))).await;
+        assert_eq!(expect_int(&r), 2);
+        assert_eq!(stored(&s, b"mylist").await, vs(&["a", "b"]));
+        let r = exec(&s, rpush(&s, b"mylist", &bs(&["c", "d"]))).await;
+        assert_eq!(expect_int(&r), 4);
+        assert_eq!(stored(&s, b"mylist").await, vs(&["a", "b", "c", "d"]));
+    }
+
+    #[tokio::test]
+    async fn lpop_rpop_remove_ends() {
+        let s = test_session();
+        exec(&s, lpush(&s, b"mylist", &bs(&["c", "b", "a"]))).await;
+        let r = exec(&s, lpop(&s, b"mylist")).await;
+        assert_eq!(expect_bulk(&r), Some(b"a".to_vec()));
+        let r = exec(&s, rpop(&s, b"mylist")).await;
+        assert_eq!(expect_bulk(&r), Some(b"c".to_vec()));
+        assert_eq!(stored(&s, b"mylist").await, vs(&["b"]));
+    }
+
+    #[tokio::test]
+    async fn lpop_missing_key_is_null() {
+        let s = test_session();
+        assert_eq!(expect_bulk(&exec(&s, lpop(&s, b"nonexistent")).await), None);
+    }
+
+    #[tokio::test]
+    async fn llen_reports_size() {
+        let s = test_session();
+        assert_eq!(expect_int(&exec(&s, llen(&s, b"nonexistent")).await), 0);
+        exec(&s, lpush(&s, b"mylist", &bs(&["a", "b"]))).await;
+        assert_eq!(expect_int(&exec(&s, llen(&s, b"mylist")).await), 2);
+    }
+
+    #[tokio::test]
+    async fn lrange_full_and_partial() {
+        let s = test_session();
+        exec(&s, rpush(&s, b"mylist", &bs(&["a", "b", "c", "d", "e"]))).await;
+        let r = exec(&s, lrange(&s, b"mylist", 0, -1)).await;
+        assert_eq!(expect_bulk_array(&r), vs(&["a", "b", "c", "d", "e"]));
+        let r = exec(&s, lrange(&s, b"mylist", 1, 3)).await;
+        assert_eq!(expect_bulk_array(&r), vs(&["b", "c", "d"]));
+        let r = exec(&s, lrange(&s, b"mylist", -2, -1)).await;
+        assert_eq!(expect_bulk_array(&r), vs(&["d", "e"]));
+    }
+
+    #[tokio::test]
+    async fn lrange_missing_key_is_empty() {
+        let s = test_session();
+        let r = exec(&s, lrange(&s, b"nonexistent", 0, -1)).await;
+        assert!(expect_bulk_array(&r).is_empty());
+    }
+
+    #[tokio::test]
+    async fn lindex_valid_negative_and_out_of_range() {
+        let s = test_session();
+        exec(&s, rpush(&s, b"mylist", &bs(&["a", "b", "c"]))).await;
+        assert_eq!(
+            expect_bulk(&exec(&s, lindex(&s, b"mylist", 1)).await),
+            Some(b"b".to_vec())
+        );
+        assert_eq!(
+            expect_bulk(&exec(&s, lindex(&s, b"mylist", -1)).await),
+            Some(b"c".to_vec())
+        );
+        assert_eq!(
+            expect_bulk(&exec(&s, lindex(&s, b"mylist", 10)).await),
+            None
+        );
+        assert_eq!(
+            expect_bulk(&exec(&s, lindex(&s, b"mylist", -10)).await),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn lset_updates_and_errors_on_out_of_range() {
+        let s = test_session();
+        exec(&s, rpush(&s, b"mylist", &bs(&["a", "b", "c"]))).await;
+        let r = exec(&s, lset(&s, b"mylist", 1, b"x")).await;
+        assert_eq!(r, RespValue::SimpleString(Bytes::from_static(b"OK")));
+        assert_eq!(stored(&s, b"mylist").await, vs(&["a", "x", "c"]));
+        let r = exec(&s, lset(&s, b"mylist", 10, b"x")).await;
+        assert_eq!(expect_error(&r), Bytes::from_static(b"ERR no such key"));
+        let r = exec(&s, lset(&s, b"nokey", 0, b"x")).await;
+        assert_eq!(expect_error(&r), Bytes::from_static(b"ERR no such key"));
+    }
+
+    #[tokio::test]
+    async fn lrem_removes_all_matches() {
+        let s = test_session();
+        exec(&s, rpush(&s, b"mylist", &bs(&["a", "b", "b", "c"]))).await;
+        assert_eq!(expect_int(&exec(&s, lrem(&s, b"mylist", 0, b"b")).await), 2);
+        assert_eq!(stored(&s, b"mylist").await, vs(&["a", "c"]));
+    }
+
+    #[tokio::test]
+    async fn lrem_positive_and_negative_counts() {
+        let s = test_session();
+        exec(&s, rpush(&s, b"mylist", &bs(&["a", "b", "b", "c", "b"]))).await;
+        assert_eq!(expect_int(&exec(&s, lrem(&s, b"mylist", 1, b"b")).await), 1);
+        assert_eq!(stored(&s, b"mylist").await, vs(&["a", "b", "c", "b"]));
+        assert_eq!(
+            expect_int(&exec(&s, lrem(&s, b"mylist", -1, b"b")).await),
+            1
+        );
+        assert_eq!(stored(&s, b"mylist").await, vs(&["a", "b", "c"]));
+    }
+
+    #[tokio::test]
+    async fn lrem_missing_key_is_zero() {
+        let s = test_session();
+        assert_eq!(expect_int(&exec(&s, lrem(&s, b"nokey", 0, b"x")).await), 0);
+    }
+
+    #[tokio::test]
+    async fn ltrim_keeps_range() {
+        let s = test_session();
+        exec(&s, rpush(&s, b"mylist", &bs(&["a", "b", "c", "d", "e"]))).await;
+        let r = exec(&s, ltrim(&s, b"mylist", 1, 3)).await;
+        assert_eq!(r, RespValue::SimpleString(Bytes::from_static(b"OK")));
+        assert_eq!(stored(&s, b"mylist").await, vs(&["b", "c", "d"]));
+    }
+
+    #[tokio::test]
+    async fn ltrim_out_of_range_deletes_list() {
+        let s = test_session();
+        exec(&s, rpush(&s, b"mylist", &bs(&["a", "b"]))).await;
+        let ns = crate::testutil::namespace_of(&s, b"mylist").await;
+        let r = exec(&s, ltrim(&s, b"mylist", 5, 10)).await;
+        assert_eq!(r, RespValue::SimpleString(Bytes::from_static(b"OK")));
+        assert_eq!(expect_int(&exec(&s, llen(&s, b"mylist")).await), 0);
+        assert_eq!(crate::testutil::entries_under(&s, &ns).await, 0);
+    }
+
+    #[tokio::test]
+    async fn linsert_before_after_and_missing_pivot() {
+        let s = test_session();
+        exec(&s, rpush(&s, b"mylist", &bs(&["a", "c"]))).await;
+        assert_eq!(
+            expect_int(&exec(&s, linsert(&s, b"mylist", true, b"c", b"b")).await),
+            3
+        );
+        assert_eq!(stored(&s, b"mylist").await, vs(&["a", "b", "c"]));
+        assert_eq!(
+            expect_int(&exec(&s, linsert(&s, b"mylist", false, b"c", b"d")).await),
+            4
+        );
+        assert_eq!(stored(&s, b"mylist").await, vs(&["a", "b", "c", "d"]));
+        assert_eq!(
+            expect_int(&exec(&s, linsert(&s, b"mylist", true, b"zzz", b"x")).await),
+            -1
+        );
+        assert_eq!(
+            expect_int(&exec(&s, linsert(&s, b"nokey", true, b"a", b"x")).await),
+            -1
+        );
+    }
+
+    #[tokio::test]
+    async fn lpushx_rpushx_noop_on_missing_key() {
+        let s = test_session();
+        assert_eq!(expect_int(&exec(&s, lpushx(&s, b"mylist", b"a")).await), 0);
+        exec(&s, lpush(&s, b"mylist", &bs(&["a"]))).await;
+        assert_eq!(expect_int(&exec(&s, lpushx(&s, b"mylist", b"x")).await), 2);
+        assert_eq!(expect_int(&exec(&s, rpushx(&s, b"other", b"a")).await), 0);
+        assert_eq!(expect_int(&exec(&s, rpushx(&s, b"mylist", b"y")).await), 3);
+        assert_eq!(
+            crate::testutil::stored_type_byte(&s, &s.public_key(b"other")).await,
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn wrong_type_on_string_key() {
+        let s = test_session();
+        exec(&s, crate::strings::set(&s, b"strkey", b"hi", None)).await;
+        let wrong = Bytes::from_static(
+            b"WRONGTYPE Operation against a key holding the wrong kind of value",
+        );
+        for op in [
+            lpush(&s, b"strkey", &bs(&["a"])),
+            llen(&s, b"strkey"),
+            lpushx(&s, b"strkey", b"a"),
+            lrange(&s, b"strkey", 0, -1),
+            lpos(&s, b"strkey", b"a"),
+            rpoplpush(&s, b"strkey", b"other"),
+        ] {
+            assert_eq!(expect_error(&exec(&s, op).await), wrong);
+        }
+    }
+
+    // --- layout ---
+
+    /// A new list's sentinel and page have exactly the layout of RFC 0005.
+    #[tokio::test]
+    async fn sentinel_and_page_layout() {
+        let s = test_session();
+        exec(&s, rpush(&s, b"l", &bs(&["ab", "", "c"]))).await;
+
+        let store = s.store();
+        let tx = store.begin(false, TxIsolation::Snapshot).await.expect("tx");
+        let item = tx.get(&s.public_key(b"l")).await.expect("sentinel");
+        assert_eq!(item.metadata(), TYPE_LIST | namespace::NAMESPACE_FLAG);
+        let ns = prefix_of(&item, &s.private_key(b"l")).expect("trailer");
+        assert!(ns.is_explicit() && ns.starts_with(b"+0:"));
+        let payload = namespace::payload(&item).expect("payload");
+        // size 3, a one-byte head key 0x80, the same tail key.
+        assert_eq!(payload, &[0, 0, 0, 0, 0, 0, 0, 3, 1, 0x80, 0x80][..]);
+        let page = tx.get(&page_key(&ns, &[0x80])).await.expect("page");
+        assert_eq!(page.metadata(), TYPE_LIST);
+        assert_eq!(page.value(), &[0, 3, 2, b'a', b'b', 0, 1, b'c'][..]);
+        assert_eq!(crate::testutil::entries_under(&s, &ns).await, 1);
+        assert_eq!(
+            crate::testutil::entries_under(&s, &s.private_key(b"l")).await,
+            0,
+            "nothing under the name-derived prefix"
+        );
+    }
+
+    /// A list in an earlier layout (elements addressed by its name) is
+    /// refused, and left as it is.
+    #[tokio::test]
+    async fn lists_in_an_unsupported_layout_are_refused_and_untouched() {
+        let s = test_session();
+        let public = s.public_key(b"old");
+        let mut node = s.private_key(b"old");
+        node.extend_from_slice(b":0123456789abcdef");
         {
             let store = s.store();
             let tx = store.begin(true, TxIsolation::Snapshot).await.expect("tx");
-            let public_key = s.public_key(b"w");
-            let prefix = resolve_prefix(&*tx, &public_key, &s.private_key(b"w"))
-                .await
-                .expect("prefix");
-            tx.delete(&node_key(&prefix, &victim)).expect("delete");
-            tx.commit().await.expect("commit");
-        }
-        let r = exec(&s, lindex(&s, b"w", 0)).await;
-        assert_eq!(expect_bulk(&[r]).as_deref(), Some(&b"e0"[..]));
-        let r = exec(&s, lindex(&s, b"w", -1)).await;
-        assert_eq!(expect_bulk(&[r]).as_deref(), Some(&b"e9"[..]));
-        let r = exec(&s, lrange(&s, b"w", 0, 3)).await;
-        assert_eq!(expect_bulk_array(&[r]).len(), 4);
-        let r = exec(&s, lrange(&s, b"w", -3, -1)).await;
-        assert_eq!(expect_bulk_array(&[r]).len(), 3);
-        let r = exec(&s, lpos(&s, b"w", b"e2")).await;
-        assert_eq!(r, RespValue::Integer(2));
-        let r = exec(&s, lrem(&s, b"w", 1, b"e1")).await;
-        assert_eq!(expect_int(&[r]), 1);
-        let r = exec(&s, lset(&s, b"w", -1, b"last")).await;
-        assert!(matches!(r, RespValue::SimpleString(_)));
-        let r = exec(&s, linsert(&s, b"w", false, b"e0", b"x")).await;
-        assert_eq!(expect_int(&[r]), 10);
-        // Trimming to the outer nodes only needs to read the removed ends.
-        exec(&s, ltrim(&s, b"w", 0, 3)).await;
-        // Crossing the missing node is an error, not a silent empty reply.
-        let s2 = test_session();
-        exec(&s2, rpush(&s2, b"w", &items)).await;
-        let ll2 = load(&s2, b"w").await;
-        let victim2 = ll2.ordered_keys()[4];
-        {
-            let store = s2.store();
-            let tx = store.begin(true, TxIsolation::Snapshot).await.expect("tx");
-            let public_key = s2.public_key(b"w");
-            let prefix = resolve_prefix(&*tx, &public_key, &s2.private_key(b"w"))
-                .await
-                .expect("prefix");
-            tx.delete(&node_key(&prefix, &victim2)).expect("delete");
-            tx.commit().await.expect("commit");
-        }
-        let r = exec(&s2, lindex(&s2, b"w", 4)).await;
-        assert!(matches!(r, RespValue::Error(_)), "got {r:?}");
-    }
-
-    // --- namespaced layout (RFC 0001) ---
-
-    fn bs(parts: &[&str]) -> Vec<Bytes> {
-        parts
-            .iter()
-            .map(|p| Bytes::copy_from_slice(p.as_bytes()))
-            .collect()
-    }
-
-    /// Runs the op on a legacy twin and on the namespaced one; replies must match.
-    async fn both(
-        legacy: &Session,
-        ns: &Session,
-        build: impl Fn(&Session) -> QueuedOp,
-    ) -> RespValue {
-        let a = crate::testutil::exec(legacy, build(legacy)).await;
-        let b = crate::testutil::exec(ns, build(ns)).await;
-        assert_eq!(
-            a, b,
-            "a namespaced list must answer exactly like a legacy one"
-        );
-        a
-    }
-
-    #[tokio::test]
-    async fn namespaced_lists_behave_like_legacy_ones() {
-        let (legacy, ns) = (test_session(), test_session());
-        for s in [&legacy, &ns] {
-            crate::testutil::exec(s, rpush(s, b"l", &bs(&["a", "b", "c", "d", "e"]))).await;
-            crate::testutil::exec(s, rpush(s, b"m", &bs(&["x"]))).await;
-        }
-        // New lists are born namespaced; the twin is put back into the layout earlier releases wrote.
-        crate::testutil::legacy_key(&legacy, b"l").await;
-        crate::testutil::legacy_key(&legacy, b"m").await;
-        let (ns_l, ns_m) = (
-            crate::testutil::namespace_of(&ns, b"l").await,
-            crate::testutil::namespace_of(&ns, b"m").await,
-        );
-
-        // Reads.
-        both(&legacy, &ns, |s| llen(s, b"l")).await;
-        both(&legacy, &ns, |s| lrange(s, b"l", 0, -1)).await;
-        both(&legacy, &ns, |s| lrange(s, b"l", 1, 2)).await;
-        both(&legacy, &ns, |s| lindex(s, b"l", -2)).await;
-        both(&legacy, &ns, |s| lindex(s, b"l", 99)).await;
-        both(&legacy, &ns, |s| lpos(s, b"l", b"d")).await;
-
-        // Writes, each followed by the whole list.
-        both(&legacy, &ns, |s| rpush(s, b"l", &bs(&["f", "g"]))).await;
-        both(&legacy, &ns, |s| lpush(s, b"l", &bs(&["z"]))).await;
-        both(&legacy, &ns, |s| lpushx(s, b"l", b"y")).await;
-        both(&legacy, &ns, |s| rpushx(s, b"l", b"h")).await;
-        both(&legacy, &ns, |s| lset(s, b"l", 2, b"B")).await;
-        both(&legacy, &ns, |s| linsert(s, b"l", true, b"c", b"between")).await;
-        both(&legacy, &ns, |s| lrem(s, b"l", 1, b"d")).await;
-        both(&legacy, &ns, |s| lpop(s, b"l")).await;
-        both(&legacy, &ns, |s| rpop(s, b"l")).await;
-        both(&legacy, &ns, |s| lrange(s, b"l", 0, -1)).await;
-        both(&legacy, &ns, |s| rpoplpush(s, b"l", b"m")).await; // namespaced -> namespaced
-        both(&legacy, &ns, |s| rpoplpush(s, b"m", b"fresh")).await; // namespaced -> missing (legacy, new)
-        both(&legacy, &ns, |s| rpoplpush(s, b"l", b"l")).await; // rotate in place
-        both(&legacy, &ns, |s| ltrim(s, b"l", 1, 3)).await;
-        for k in [&b"l"[..], b"m", b"fresh"] {
-            both(&legacy, &ns, |s| lrange(s, k, 0, -1)).await;
-        }
-
-        // The namespaced lists never wrote anything under their name-derived prefix
-        // and their sentinels still record the namespace; removed nodes are deleted.
-        for k in [&b"l"[..], b"m"] {
-            assert_eq!(
-                crate::testutil::entries_under(&ns, &ns.private_key(k)).await,
-                0,
-                "{}",
-                String::from_utf8_lossy(k)
-            );
-            let meta = crate::testutil::stored_type_byte(&ns, &ns.public_key(k))
-                .await
+            tx.set(Entry::new(public.clone(), vec![7; 36]).metadata(TYPE_LIST))
                 .unwrap();
-            assert_eq!(meta, TYPE_LIST | crate::common::namespace::NAMESPACE_FLAG);
+            tx.set(Entry::new(node.clone(), b"v".to_vec()).metadata(TYPE_LIST))
+                .unwrap();
+            tx.commit().await.expect("commit");
         }
-        let live_l = match crate::testutil::exec(&ns, llen(&ns, b"l")).await {
-            RespValue::Integer(n) => n as usize,
-            o => panic!("{o:?}"),
+        let snapshot = || async {
+            (
+                crate::testutil::entries_snapshot(&s, &public).await,
+                crate::testutil::entries_snapshot(&s, &node).await,
+            )
         };
-        let live_m = match crate::testutil::exec(&ns, llen(&ns, b"m")).await {
-            RespValue::Integer(n) => n as usize,
-            o => panic!("{o:?}"),
-        };
-        assert_eq!(crate::testutil::entries_under(&ns, &ns_l).await, live_l);
-        assert_eq!(crate::testutil::entries_under(&ns, &ns_m).await, live_m);
-
-        // Emptying a namespaced list removes its sentinel and every node.
-        for _ in 0..live_l {
-            both(&legacy, &ns, |s| lpop(s, b"l")).await;
+        let before = snapshot().await;
+        for op in [
+            lpush(&s, b"old", &bs(&["a"])),
+            rpush(&s, b"old", &bs(&["a"])),
+            rpop(&s, b"old"),
+            llen(&s, b"old"),
+            lrange(&s, b"old", 0, -1),
+            lrem(&s, b"old", 0, b"v"),
+            ltrim(&s, b"old", 1, 0),
+            rpoplpush(&s, b"old", b"new"),
+        ] {
+            let r = exec(&s, op).await;
+            assert!(expect_error(&r).starts_with(b"ERR internal error"), "{r:?}");
         }
-        assert_eq!(
-            crate::testutil::stored_type_byte(&ns, &ns.public_key(b"l")).await,
-            None
-        );
-        assert_eq!(crate::testutil::entries_under(&ns, &ns_l).await, 0);
+        assert_eq!(snapshot().await, before);
     }
+
+    // --- namespaces (RFC 0001) ---
 
     /// Every command that can create a list gives it a namespace of its own.
     #[tokio::test]
     async fn every_command_that_creates_a_list_gives_it_a_namespace() {
         let s = test_session();
-        crate::testutil::exec(&s, rpush(&s, b"src", &bs(&["1", "2"]))).await;
-        crate::testutil::exec(&s, lpush(&s, b"by_lpush", &bs(&["a"]))).await;
-        crate::testutil::exec(&s, rpush(&s, b"by_rpush", &bs(&["a", "b"]))).await;
-        crate::testutil::exec(&s, rpoplpush(&s, b"src", b"by_rpoplpush")).await;
-        // The *X variants only push onto an existing list, so they create nothing.
-        crate::testutil::exec(&s, lpushx(&s, b"never_created", b"a")).await;
-        assert_eq!(
-            crate::testutil::stored_type_byte(&s, &s.public_key(b"never_created")).await,
-            None
-        );
-
+        exec(&s, rpush(&s, b"src", &bs(&["1", "2"]))).await;
+        exec(&s, lpush(&s, b"by_lpush", &bs(&["a"]))).await;
+        exec(&s, rpush(&s, b"by_rpush", &bs(&["a", "b"]))).await;
+        exec(&s, rpoplpush(&s, b"src", b"by_rpoplpush")).await;
         let mut seen = std::collections::HashSet::new();
         for key in ["src", "by_lpush", "by_rpush", "by_rpoplpush"] {
             let ns = crate::testutil::namespace_of(&s, key.as_bytes()).await;
@@ -2201,10 +2705,10 @@ mod tests {
     #[tokio::test]
     async fn emptying_and_recreating_a_list_uses_a_new_namespace() {
         let s = test_session();
-        crate::testutil::exec(&s, rpush(&s, b"l", &bs(&["a"]))).await;
+        exec(&s, rpush(&s, b"l", &bs(&["a"]))).await;
         let first = crate::testutil::namespace_of(&s, b"l").await;
-        crate::testutil::exec(&s, lpop(&s, b"l")).await;
-        crate::testutil::exec(&s, rpush(&s, b"l", &bs(&["b"]))).await;
+        exec(&s, lpop(&s, b"l")).await;
+        exec(&s, rpush(&s, b"l", &bs(&["b"]))).await;
         assert_ne!(crate::testutil::namespace_of(&s, b"l").await, first);
         assert_eq!(
             crate::testutil::entries_under(&s, &first).await,
@@ -2213,533 +2717,53 @@ mod tests {
         );
     }
 
+    /// Every way of emptying a list deletes its sentinel and every page.
+    #[tokio::test]
+    async fn a_list_emptied_by_any_command_leaves_nothing_behind() {
+        let many: Vec<String> = (0..20).map(|i| format!("e{i}")).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        type Ops = fn(&Session) -> Vec<QueuedOp>;
+        let empty_it: [(&str, Ops); 4] = [
+            ("LPOP", |s| (0..20).map(|_| lpop(s, b"l")).collect()),
+            ("RPOP", |s| (0..20).map(|_| rpop(s, b"l")).collect()),
+            ("LTRIM", |s| vec![ltrim(s, b"l", 30, 40)]),
+            ("RPOPLPUSH", |s| {
+                (0..20).map(|_| rpoplpush(s, b"l", b"dst")).collect()
+            }),
+        ];
+        for (name, ops) in empty_it {
+            let s = test_session();
+            exec(&s, rpush(&s, b"l", &bs(&many))).await;
+            let ns = crate::testutil::namespace_of(&s, b"l").await;
+            for op in ops(&s) {
+                exec(&s, op).await;
+            }
+            assert_eq!(crate::testutil::entries_under(&s, &ns).await, 0, "{name}");
+            assert_eq!(
+                crate::testutil::stored_type_byte(&s, &s.public_key(b"l")).await,
+                None,
+                "{name}"
+            );
+        }
+        let s = test_session();
+        exec(&s, rpush(&s, b"l", &bs(&["a", "b", "a", "a", "b", "a"]))).await;
+        let ns = crate::testutil::namespace_of(&s, b"l").await;
+        exec(&s, lrem(&s, b"l", 0, b"a")).await;
+        exec(&s, lrem(&s, b"l", -5, b"b")).await;
+        assert_eq!(crate::testutil::entries_under(&s, &ns).await, 0, "LREM");
+    }
+
     #[tokio::test]
     async fn a_namespaced_list_keeps_its_ttl() {
         let s = test_session();
-        crate::testutil::exec(&s, rpush(&s, b"l", &bs(&["a"]))).await;
-        crate::testutil::exec(&s, crate::keys::expire(&s, b"l", 100)).await;
-        crate::testutil::exec(&s, rpush(&s, b"l", &bs(&["b"]))).await;
-        let ttl = crate::testutil::exec(&s, crate::keys::ttl(&s, b"l")).await;
+        exec(&s, rpush(&s, b"l", &bs(&["a"]))).await;
+        exec(&s, crate::keys::expire(&s, b"l", 100)).await;
+        exec(&s, rpush(&s, b"l", &bs(&["b"]))).await;
+        exec(&s, lpop(&s, b"l")).await;
+        let ttl = exec(&s, crate::keys::ttl(&s, b"l")).await;
         assert!(
             matches!(ttl, RespValue::Integer(n) if (90..=100).contains(&n)),
             "ttl was {ttl:?}"
         );
-    }
-
-    #[tokio::test]
-    async fn lpush_rpush_persist_and_reload() {
-        let session = test_session();
-        let key = b"mylist";
-
-        let replies = exec(
-            &session,
-            lpush(
-                &session,
-                key,
-                &[Bytes::from_static(b"b"), Bytes::from_static(b"a")],
-            ),
-        )
-        .await;
-        assert_eq!(expect_int(&[replies]), 2);
-        let ll = load(&session, key).await;
-        assert_eq!(ll.size, 2);
-        let head = ll.nodes.get(&ll.head.expect("head")).expect("node");
-        assert_eq!(head.value, b"a");
-
-        let replies = exec(
-            &session,
-            rpush(
-                &session,
-                key,
-                &[Bytes::from_static(b"c"), Bytes::from_static(b"d")],
-            ),
-        )
-        .await;
-        assert_eq!(expect_int(&[replies]), 4);
-        let ll = load(&session, key).await;
-        assert_eq!(ll.size, 4);
-        assert_eq!(
-            values(&ll),
-            vec![b"a".to_vec(), b"b".to_vec(), b"c".to_vec(), b"d".to_vec()]
-        );
-    }
-
-    #[tokio::test]
-    async fn lpop_rpop_remove_ends() {
-        let session = test_session();
-        let key = b"mylist";
-        exec(
-            &session,
-            lpush(
-                &session,
-                key,
-                &[
-                    Bytes::from_static(b"c"),
-                    Bytes::from_static(b"b"),
-                    Bytes::from_static(b"a"),
-                ],
-            ),
-        )
-        .await;
-
-        let replies = exec(&session, lpop(&session, key)).await;
-        assert_eq!(expect_bulk(&[replies]).as_deref(), Some(&b"a"[..]));
-        let replies = exec(&session, rpop(&session, key)).await;
-        assert_eq!(expect_bulk(&[replies]).as_deref(), Some(&b"c"[..]));
-        let ll = load(&session, key).await;
-        assert_eq!(values(&ll), vec![b"b".to_vec()]);
-    }
-
-    #[tokio::test]
-    async fn lpop_missing_key_is_null() {
-        let session = test_session();
-        let replies = exec(&session, lpop(&session, b"nonexistent")).await;
-        assert_eq!(expect_bulk(&[replies]), None);
-    }
-
-    #[tokio::test]
-    async fn llen_reports_size() {
-        let session = test_session();
-        let replies = exec(&session, llen(&session, b"nonexistent")).await;
-        assert_eq!(expect_int(&[replies]), 0);
-
-        exec(
-            &session,
-            lpush(
-                &session,
-                b"mylist",
-                &[Bytes::from_static(b"a"), Bytes::from_static(b"b")],
-            ),
-        )
-        .await;
-        let replies = exec(&session, llen(&session, b"mylist")).await;
-        assert_eq!(expect_int(&[replies]), 2);
-    }
-
-    #[tokio::test]
-    async fn lrange_full_and_partial() {
-        let session = test_session();
-        let key = b"mylist";
-        exec(
-            &session,
-            rpush(
-                &session,
-                key,
-                &[
-                    Bytes::from_static(b"a"),
-                    Bytes::from_static(b"b"),
-                    Bytes::from_static(b"c"),
-                    Bytes::from_static(b"d"),
-                    Bytes::from_static(b"e"),
-                ],
-            ),
-        )
-        .await;
-
-        let replies = exec(&session, lrange(&session, key, 0, -1)).await;
-        let got = expect_bulk_array(&[replies]);
-        assert_eq!(got.len(), 5);
-        assert_eq!(got[0].as_ref(), b"a");
-
-        let replies = exec(&session, lrange(&session, key, 1, 3)).await;
-        let got = expect_bulk_array(&[replies]);
-        assert_eq!(
-            got,
-            vec![
-                Bytes::from_static(b"b"),
-                Bytes::from_static(b"c"),
-                Bytes::from_static(b"d")
-            ]
-        );
-
-        // Negative indices counted from the tail.
-        let replies = exec(&session, lrange(&session, key, -2, -1)).await;
-        let got = expect_bulk_array(&[replies]);
-        assert_eq!(
-            got,
-            vec![Bytes::from_static(b"d"), Bytes::from_static(b"e")]
-        );
-    }
-
-    #[tokio::test]
-    async fn lrange_missing_key_is_empty() {
-        let session = test_session();
-        let replies = exec(&session, lrange(&session, b"nonexistent", 0, -1)).await;
-        assert_eq!(expect_bulk_array(&[replies]).len(), 0);
-    }
-
-    #[tokio::test]
-    async fn lindex_valid_negative_and_out_of_range() {
-        let session = test_session();
-        let key = b"mylist";
-        exec(
-            &session,
-            rpush(
-                &session,
-                key,
-                &[
-                    Bytes::from_static(b"a"),
-                    Bytes::from_static(b"b"),
-                    Bytes::from_static(b"c"),
-                ],
-            ),
-        )
-        .await;
-
-        let replies = exec(&session, lindex(&session, key, 1)).await;
-        assert_eq!(expect_bulk(&[replies]).as_deref(), Some(&b"b"[..]));
-        let replies = exec(&session, lindex(&session, key, -1)).await;
-        assert_eq!(expect_bulk(&[replies]).as_deref(), Some(&b"c"[..]));
-        let replies = exec(&session, lindex(&session, key, 10)).await;
-        assert_eq!(expect_bulk(&[replies]), None);
-        let replies = exec(&session, lindex(&session, key, -10)).await;
-        assert_eq!(expect_bulk(&[replies]), None);
-    }
-
-    #[tokio::test]
-    async fn lset_updates_and_errors_on_out_of_range() {
-        let session = test_session();
-        let key = b"mylist";
-        exec(
-            &session,
-            rpush(
-                &session,
-                key,
-                &[
-                    Bytes::from_static(b"a"),
-                    Bytes::from_static(b"b"),
-                    Bytes::from_static(b"c"),
-                ],
-            ),
-        )
-        .await;
-
-        let replies = exec(&session, lset(&session, key, 1, b"x")).await;
-        assert_eq!(replies, RespValue::SimpleString(Bytes::from_static(b"OK")));
-        let replies = exec(&session, lindex(&session, key, 1)).await;
-        assert_eq!(expect_bulk(&[replies]).as_deref(), Some(&b"x"[..]));
-
-        let replies = exec(&session, lset(&session, key, 10, b"x")).await;
-        assert_eq!(
-            expect_error(&[replies]),
-            Bytes::from_static(b"ERR no such key")
-        );
-        let replies = exec(&session, lset(&session, b"nokey", 0, b"x")).await;
-        assert_eq!(
-            expect_error(&[replies]),
-            Bytes::from_static(b"ERR no such key")
-        );
-    }
-
-    #[tokio::test]
-    async fn lrem_removes_all_matches() {
-        let session = test_session();
-        let key = b"mylist";
-        exec(
-            &session,
-            rpush(
-                &session,
-                key,
-                &[
-                    Bytes::from_static(b"a"),
-                    Bytes::from_static(b"b"),
-                    Bytes::from_static(b"b"),
-                    Bytes::from_static(b"c"),
-                ],
-            ),
-        )
-        .await;
-
-        let replies = exec(&session, lrem(&session, key, 0, b"b")).await;
-        assert_eq!(expect_int(&[replies]), 2);
-        let replies = exec(&session, lrange(&session, key, 0, -1)).await;
-        let got = expect_bulk_array(&[replies]);
-        assert_eq!(
-            got,
-            vec![Bytes::from_static(b"a"), Bytes::from_static(b"c")]
-        );
-    }
-
-    #[tokio::test]
-    async fn lrem_positive_and_negative_counts() {
-        let session = test_session();
-        let key = b"mylist";
-        exec(
-            &session,
-            rpush(
-                &session,
-                key,
-                &[
-                    Bytes::from_static(b"a"),
-                    Bytes::from_static(b"b"),
-                    Bytes::from_static(b"b"),
-                    Bytes::from_static(b"c"),
-                    Bytes::from_static(b"b"),
-                ],
-            ),
-        )
-        .await;
-
-        // Positive count removes from the head.
-        let replies = exec(&session, lrem(&session, key, 1, b"b")).await;
-        assert_eq!(expect_int(&[replies]), 1);
-        let replies = exec(&session, lrange(&session, key, 0, -1)).await;
-        assert_eq!(
-            expect_bulk_array(&[replies]),
-            vec![
-                Bytes::from_static(b"a"),
-                Bytes::from_static(b"b"),
-                Bytes::from_static(b"c"),
-                Bytes::from_static(b"b")
-            ]
-        );
-
-        // Negative count removes from the tail.
-        let replies = exec(&session, lrem(&session, key, -1, b"b")).await;
-        assert_eq!(expect_int(&[replies]), 1);
-        let replies = exec(&session, lrange(&session, key, 0, -1)).await;
-        assert_eq!(
-            expect_bulk_array(&[replies]),
-            vec![
-                Bytes::from_static(b"a"),
-                Bytes::from_static(b"b"),
-                Bytes::from_static(b"c")
-            ]
-        );
-    }
-
-    #[tokio::test]
-    async fn lrem_missing_key_is_zero() {
-        let session = test_session();
-        let replies = exec(&session, lrem(&session, b"nokey", 0, b"x")).await;
-        assert_eq!(expect_int(&[replies]), 0);
-    }
-
-    #[tokio::test]
-    async fn ltrim_keeps_range() {
-        let session = test_session();
-        let key = b"mylist";
-        exec(
-            &session,
-            rpush(
-                &session,
-                key,
-                &[
-                    Bytes::from_static(b"a"),
-                    Bytes::from_static(b"b"),
-                    Bytes::from_static(b"c"),
-                    Bytes::from_static(b"d"),
-                    Bytes::from_static(b"e"),
-                ],
-            ),
-        )
-        .await;
-
-        let replies = exec(&session, ltrim(&session, key, 1, 3)).await;
-        assert_eq!(replies, RespValue::SimpleString(Bytes::from_static(b"OK")));
-        let replies = exec(&session, lrange(&session, key, 0, -1)).await;
-        assert_eq!(
-            expect_bulk_array(&[replies]),
-            vec![
-                Bytes::from_static(b"b"),
-                Bytes::from_static(b"c"),
-                Bytes::from_static(b"d")
-            ]
-        );
-    }
-
-    #[tokio::test]
-    async fn ltrim_out_of_range_deletes_list() {
-        let session = test_session();
-        let key = b"mylist";
-        exec(
-            &session,
-            rpush(
-                &session,
-                key,
-                &[Bytes::from_static(b"a"), Bytes::from_static(b"b")],
-            ),
-        )
-        .await;
-        let replies = exec(&session, ltrim(&session, key, 5, 10)).await;
-        assert_eq!(replies, RespValue::SimpleString(Bytes::from_static(b"OK")));
-        let replies = exec(&session, llen(&session, key)).await;
-        assert_eq!(expect_int(&[replies]), 0);
-    }
-
-    #[tokio::test]
-    async fn linsert_before_after_and_missing_pivot() {
-        let session = test_session();
-        let key = b"mylist";
-        exec(
-            &session,
-            rpush(
-                &session,
-                key,
-                &[Bytes::from_static(b"a"), Bytes::from_static(b"c")],
-            ),
-        )
-        .await;
-
-        let replies = exec(&session, linsert(&session, key, true, b"c", b"b")).await;
-        assert_eq!(expect_int(&[replies]), 3);
-        let replies = exec(&session, lrange(&session, key, 0, -1)).await;
-        assert_eq!(
-            expect_bulk_array(&[replies]),
-            vec![
-                Bytes::from_static(b"a"),
-                Bytes::from_static(b"b"),
-                Bytes::from_static(b"c")
-            ]
-        );
-
-        let replies = exec(&session, linsert(&session, key, false, b"c", b"d")).await;
-        assert_eq!(expect_int(&[replies]), 4);
-        let replies = exec(&session, lrange(&session, key, 0, -1)).await;
-        assert_eq!(
-            expect_bulk_array(&[replies]),
-            vec![
-                Bytes::from_static(b"a"),
-                Bytes::from_static(b"b"),
-                Bytes::from_static(b"c"),
-                Bytes::from_static(b"d")
-            ]
-        );
-
-        let replies = exec(&session, linsert(&session, key, true, b"zzz", b"x")).await;
-        assert_eq!(expect_int(&[replies]), -1);
-        let replies = exec(&session, linsert(&session, b"nokey", true, b"a", b"x")).await;
-        assert_eq!(expect_int(&[replies]), -1);
-    }
-
-    #[tokio::test]
-    async fn lpushx_rpushx_noop_on_missing_key() {
-        let session = test_session();
-        let key = b"mylist";
-
-        let replies = exec(&session, lpushx(&session, key, b"a")).await;
-        assert_eq!(expect_int(&[replies]), 0);
-
-        exec(&session, lpush(&session, key, &[Bytes::from_static(b"a")])).await;
-        let replies = exec(&session, lpushx(&session, key, b"x")).await;
-        assert_eq!(expect_int(&[replies]), 2);
-
-        let replies = exec(&session, rpushx(&session, b"other", b"a")).await;
-        assert_eq!(expect_int(&[replies]), 0);
-        let replies = exec(&session, rpushx(&session, key, b"y")).await;
-        assert_eq!(expect_int(&[replies]), 3);
-    }
-
-    #[tokio::test]
-    async fn delete_on_empty_after_pop() {
-        let session = test_session();
-        let key = b"mylist";
-        exec(&session, rpush(&session, key, &[Bytes::from_static(b"a")])).await;
-
-        let replies = exec(&session, lpop(&session, key)).await;
-        assert_eq!(expect_bulk(&[replies]).as_deref(), Some(&b"a"[..]));
-        let replies = exec(&session, llen(&session, key)).await;
-        assert_eq!(expect_int(&[replies]), 0);
-    }
-
-    #[tokio::test]
-    async fn wrong_type_on_string_key() {
-        let session = test_session();
-        let key = b"strkey";
-        exec(&session, crate::strings::set(&session, key, b"hi", None)).await;
-
-        let replies = exec(&session, lpush(&session, key, &[Bytes::from_static(b"a")])).await;
-        assert_eq!(
-            expect_error(&[replies]),
-            Bytes::from_static(
-                b"WRONGTYPE Operation against a key holding the wrong kind of value"
-            )
-        );
-        let replies = exec(&session, llen(&session, key)).await;
-        assert_eq!(
-            expect_error(&[replies]),
-            Bytes::from_static(
-                b"WRONGTYPE Operation against a key holding the wrong kind of value"
-            )
-        );
-        let replies = exec(&session, lpushx(&session, key, b"a")).await;
-        assert_eq!(
-            expect_error(&[replies]),
-            Bytes::from_static(
-                b"WRONGTYPE Operation against a key holding the wrong kind of value"
-            )
-        );
-    }
-
-    #[tokio::test]
-    async fn legacy_sentinel_layout_matches_go() {
-        // A list in the layout earlier releases wrote: the sentinel has the
-        // expected bytes (size 1, head key == tail key) and the node sits under
-        // the private key derived from the name.
-        let session = test_session();
-        let key = b"mylist";
-        exec(&session, rpush(&session, key, &[Bytes::from_static(b"v")])).await;
-        crate::testutil::legacy_key(&session, key).await;
-
-        let store = session.store();
-        let tx = store
-            .begin(false, TxIsolation::Snapshot)
-            .await
-            .expect("read tx");
-        let item = tx.get(&session.public_key(key)).await.expect("sentinel");
-        assert_eq!(item.metadata(), TYPE_LIST);
-        let val = item.value();
-        assert_eq!(val.len(), SENTINEL_LENGTH);
-        assert_eq!(u32::from_be_bytes(val[0..4].try_into().unwrap()), 1);
-        let head_key = &val[4..20];
-        let tail_key = &val[20..36];
-        assert_eq!(head_key, tail_key);
-        assert!(!is_zero_key(head_key));
-
-        let mut node_storage_key = session.private_key(key);
-        node_storage_key.push(b':');
-        node_storage_key.extend_from_slice(head_key);
-        let node_item = tx.get(&node_storage_key).await.expect("node");
-        assert_eq!(node_item.metadata(), TYPE_LIST);
-        assert_eq!(&node_item.value()[..1], b"v");
-        drop(tx);
-    }
-
-    #[tokio::test]
-    async fn new_lists_record_their_namespace_in_the_sentinel() {
-        // A new list's sentinel has the same 36 payload bytes as before, then
-        // the namespace trailer, and the node lives under that namespace.
-        let session = test_session();
-        let key = b"mylist";
-        exec(&session, rpush(&session, key, &[Bytes::from_static(b"v")])).await;
-
-        let store = session.store();
-        let tx = store
-            .begin(false, TxIsolation::Snapshot)
-            .await
-            .expect("read tx");
-        let item = tx.get(&session.public_key(key)).await.expect("sentinel");
-        assert_eq!(item.metadata(), TYPE_LIST | namespace::NAMESPACE_FLAG);
-        let payload = namespace::payload(&item).expect("payload");
-        assert_eq!(payload.len(), SENTINEL_LENGTH);
-        assert_eq!(u32::from_be_bytes(payload[0..4].try_into().unwrap()), 1);
-        let head_key = &payload[4..20];
-        assert_eq!(head_key, &payload[20..36]);
-
-        let ns = namespace::prefix_of(&item, &session.private_key(key)).expect("trailer");
-        assert!(ns.is_explicit() && ns.starts_with(b"+0:"));
-        let node_item = tx
-            .get(&node_key(&ns, head_key))
-            .await
-            .expect("node under the namespace");
-        assert_eq!(node_item.metadata(), TYPE_LIST);
-        assert_eq!(&node_item.value()[..1], b"v");
-        assert!(
-            tx.get(&node_key(&session.private_key(key), head_key))
-                .await
-                .is_err(),
-            "no node under the name-derived prefix"
-        );
-        drop(tx);
     }
 }
