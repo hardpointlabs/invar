@@ -3539,6 +3539,87 @@
     "expected": [["stream_bare_read", [["1-0", ["f", "a"]], ["1-5", ["f", "b"]]]]]
   },
   {
+    "name": "XRANGE with COUNT 0",
+    "command": ["XRANGE", "stream_count_zero", "-", "+", "COUNT", "0"],
+    "expected": null,
+    "type": "null",
+    "version": "5.0.0",
+    "description": "COUNT 0 replies with a null array, not every entry (#243)",
+    "setup": [["DEL", "stream_count_zero"], ["XADD", "stream_count_zero", "1-0", "f", "a"], ["XADD", "stream_count_zero", "2-0", "f", "b"]]
+  },
+  {
+    "name": "XRANGE with a negative COUNT",
+    "command": ["XRANGE", "stream_count_neg", "-", "+", "COUNT", "-1"],
+    "expected": null,
+    "type": "null",
+    "version": "5.0.0",
+    "description": "A negative COUNT counts as 0 rather than being an error (#243)",
+    "setup": [["DEL", "stream_count_neg"], ["XADD", "stream_count_neg", "1-0", "f", "a"], ["XADD", "stream_count_neg", "2-0", "f", "b"]]
+  },
+  {
+    "name": "XREVRANGE with COUNT 0",
+    "command": ["XREVRANGE", "stream_rev_count_zero", "+", "-", "COUNT", "0"],
+    "expected": null,
+    "type": "null",
+    "version": "5.0.0",
+    "description": "COUNT 0 replies with a null array, not every entry (#243)",
+    "setup": [["DEL", "stream_rev_count_zero"], ["XADD", "stream_rev_count_zero", "1-0", "f", "a"], ["XADD", "stream_rev_count_zero", "2-0", "f", "b"]]
+  },
+  {
+    "name": "XREVRANGE with a negative COUNT",
+    "command": ["XREVRANGE", "stream_rev_count_neg", "+", "-", "COUNT", "-3"],
+    "expected": null,
+    "type": "null",
+    "version": "5.0.0",
+    "description": "A negative COUNT counts as 0 rather than being an error (#243)",
+    "setup": [["DEL", "stream_rev_count_neg"], ["XADD", "stream_rev_count_neg", "1-0", "f", "a"], ["XADD", "stream_rev_count_neg", "2-0", "f", "b"]]
+  },
+  {
+    "name": "XRANGE with COUNT 0 on a stream emptied by XDEL",
+    "command": ["XRANGE", "stream_count_zero_empty", "-", "+", "COUNT", "0"],
+    "expected": null,
+    "type": "null",
+    "version": "5.0.0",
+    "description": "The key exists, so COUNT 0 still replies with a null array (#243)",
+    "setup": [["DEL", "stream_count_zero_empty"], ["XADD", "stream_count_zero_empty", "1-0", "f", "a"], ["XDEL", "stream_count_zero_empty", "1-0"]]
+  },
+  {
+    "name": "XRANGE with COUNT 0 on a missing key",
+    "command": ["XRANGE", "stream_count_zero_missing", "-", "+", "COUNT", "0"],
+    "expected": [],
+    "type": "array",
+    "version": "5.0.0",
+    "description": "A missing key still replies with an empty array (#243)",
+    "setup": [["DEL", "stream_count_zero_missing"]]
+  },
+  {
+    "name": "XRANGE with a negative COUNT on a string key",
+    "command": ["XRANGE", "stream_count_neg_str", "-", "+", "COUNT", "-1"],
+    "expected": "WRONGTYPE",
+    "type": "error",
+    "version": "5.0.0",
+    "description": "The key's type is checked before COUNT is applied (#250)",
+    "setup": [["DEL", "stream_count_neg_str"], ["SET", "stream_count_neg_str", "value"]]
+  },
+  {
+    "name": "XRANGE with COUNT 0 on a string key",
+    "command": ["XRANGE", "stream_count_zero_str", "-", "+", "COUNT", "0"],
+    "expected": "WRONGTYPE",
+    "type": "error",
+    "version": "5.0.0",
+    "description": "The key's type is checked before COUNT is applied (#243)",
+    "setup": [["DEL", "stream_count_zero_str"], ["SET", "stream_count_zero_str", "value"]]
+  },
+  {
+    "name": "XRANGE with a non-integer COUNT",
+    "command": ["XRANGE", "stream_count_nan", "-", "+", "COUNT", "abc"],
+    "expected": "ERR value is not an integer or out of range",
+    "type": "error",
+    "version": "5.0.0",
+    "description": "A COUNT that is not an integer is still an error",
+    "setup": [["DEL", "stream_count_nan"], ["XADD", "stream_count_nan", "1-0", "f", "a"], ["XADD", "stream_count_nan", "2-0", "f", "b"]]
+  },
+  {
     "name": "XRANGE with a bare start",
     "command": ["XRANGE", "stream_bare_start", "2", "+"],
     "type": "array",

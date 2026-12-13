@@ -874,9 +874,14 @@ struct XRangeOp {
     node_prefix: Vec<u8>,
     start: Option<StreamEntryId>,
     end: Option<StreamEntryId>,
+    /// `COUNT 0` (or a negative COUNT) is 0 and replies with a null array.
     count: usize,
     reverse: bool,
 }
+
+/// The result of an `XRANGE`/`XREVRANGE` with `COUNT 0` on a stream: Redis
+/// replies with a null array rather than an empty one.
+struct XRangeNoCount;
 
 impl DbOp for XRangeOp {
     fn run<'a>(&'a self, tx: &'a dyn Tx) -> BoxFuture<'a, Result<DbResult, DbError>> {
@@ -898,6 +903,11 @@ impl DbOp for XRangeOp {
                 }
                 Err(e) => return Err(e),
             };
+            // Only after the key and its type, as Redis does.
+            if count == 0 {
+                let result: DbResult = Box::new(XRangeNoCount);
+                return Ok(result);
+            }
             // An empty stream has no entries to scan for, only tombstones.
             if meta.count == 0 {
                 #[allow(clippy::box_default)]
@@ -1504,6 +1514,7 @@ struct XRangeWire;
 impl WireOp for XRangeWire {
     fn reply(&self, result: Result<DbResult, DbError>) -> RespValue {
         match result {
+            Ok(res) if res.is::<XRangeNoCount>() => RespValue::Array(None),
             Ok(res) => {
                 let Ok(entries) = res.downcast::<Vec<(StreamEntryId, Vec<(Vec<u8>, Vec<u8>)>)>>()
                 else {
