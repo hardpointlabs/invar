@@ -3263,6 +3263,33 @@
     "setup": [["DEL", "stream_setid_none"], ["XSETID", "stream_setid_none", "5-0"]]
   },
   {
+    "name": "XADD NOMKSTREAM on a missing key",
+    "command": ["XADD", "stream_nomk_missing", "NOMKSTREAM", "1-0", "f", "v"],
+    "expected": null,
+    "type": "null",
+    "version": "6.2.0",
+    "description": "Replies nil, not an error (#246)",
+    "setup": [["DEL", "stream_nomk_missing"]]
+  },
+  {
+    "name": "XADD NOMKSTREAM on a missing key creates nothing",
+    "command": ["EXISTS", "stream_nomk_missing_none"],
+    "expected": 0,
+    "type": "integer",
+    "version": "6.2.0",
+    "description": "No stream is left behind (#246)",
+    "setup": [["DEL", "stream_nomk_missing_none"], ["XADD", "stream_nomk_missing_none", "NOMKSTREAM", "MAXLEN", "1", "1-0", "f", "v"]]
+  },
+  {
+    "name": "XADD NOMKSTREAM on a missing key inside MULTI",
+    "command": ["EXEC"],
+    "expected": [null, 0],
+    "type": "array",
+    "version": "6.2.0",
+    "description": "The EXEC reply holds nil for it, not an error (#246)",
+    "setup": [["DEL", "stream_nomk_multi"], ["MULTI"], ["XADD", "stream_nomk_multi", "NOMKSTREAM", "1-0", "f", "v"], ["XLEN", "stream_nomk_multi"]]
+  },
+  {
     "name": "XDEL removes entry",
     "command": ["XDEL", "stream_xd", "2-0"],
     "expected": 1,

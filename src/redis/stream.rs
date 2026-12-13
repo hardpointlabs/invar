@@ -665,6 +665,10 @@ struct XAddResult {
     claim: Claim,
 }
 
+/// The result of an `XADD NOMKSTREAM` on a missing key: nothing was added,
+/// so there is no ID to reply with and no reader to wake.
+struct XAddNoStream;
+
 struct XAddOp {
     public_key: Vec<u8>,
     node_prefix: Vec<u8>,
@@ -699,8 +703,11 @@ impl DbOp for XAddOp {
             let mut meta = match read_sentinel(tx, &public_key).await {
                 Ok(m) => m,
                 Err(DbError::Kv(KvError::KeyNotFound)) => {
+                    // NOMKSTREAM on a missing key adds nothing and replies
+                    // nil, as in Redis.
                     if nomkstream {
-                        return Err(DbError::Redis("no such key".to_string()));
+                        let result: DbResult = Box::new(XAddNoStream);
+                        return Ok(result);
                     }
                     StreamMeta::new()
                 }
@@ -1442,6 +1449,7 @@ struct XAddWire;
 impl WireOp for XAddWire {
     fn reply(&self, result: Result<DbResult, DbError>) -> RespValue {
         match result {
+            Ok(res) if res.is::<XAddNoStream>() => RespValue::BulkString(None),
             Ok(res) => match res.downcast::<XAddResult>() {
                 Ok(xadd) => {
                     xadd.claim.wake();
@@ -1929,8 +1937,20 @@ mod tests {
             ),
         )
         .await;
-        let err = expect_error(&r);
-        assert!(err.starts_with(b"ERR no such key"));
+        // Nil, as in Redis (#246), and no stream is created.
+        assert_eq!(r, RespValue::BulkString(None));
+        assert_eq!(
+            exec(&session, xlen(&session, b"s")).await,
+            RespValue::Integer(0)
+        );
+        assert_eq!(
+            exec(
+                &session,
+                crate::keys::exists(&session, &[Bytes::from_static(b"s")])
+            )
+            .await,
+            RespValue::Integer(0)
+        );
     }
 
     #[tokio::test]
