@@ -11,7 +11,7 @@ async-trait = "0.1"
 fjall = "3.1"
 foyer = "0.22"
 futures = "0.3"
-metrics = "0.24"
+metrics = "0.25"
 object_store = "0.14"
 slatedb = { version = "0.18.1", features = ["aws", "foyer", "zstd"] }
 slatedb-common = "0.18.1"
