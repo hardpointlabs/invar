@@ -3422,6 +3422,31 @@
     "setup": [["DEL", "stream_bad_del_partial"], ["XADD", "stream_bad_del_partial", "1-0", "f", "v"], ["XDEL", "stream_bad_del_partial", "1-0", "abc"]]
   },
   {
+    "name": "XDEL with a malformed ID inside MULTI errors immediately",
+    "command": ["XDEL", "stream_bad_del_multi", "abc"],
+    "expected": "Invalid stream ID specified as stream command argument",
+    "type": "error",
+    "version": "invar",
+    "description": "Unlike Redis, an argument error is found when the command is queued, and marks the transaction dirty (#249)",
+    "setup": [["DEL", "stream_bad_del_multi"], ["MULTI"], ["XADD", "stream_bad_del_multi", "1-0", "f", "v"]]
+  },
+  {
+    "name": "EXEC after an argument error returns EXECABORT",
+    "command": ["EXEC"],
+    "expected": "EXECABORT",
+    "type": "error",
+    "version": "invar",
+    "description": "Unlike Redis, which runs the rest of the transaction, Invar discards all of it (#249)"
+  },
+  {
+    "name": "Nothing from a transaction aborted by an argument error persisted",
+    "command": ["XLEN", "stream_bad_del_multi"],
+    "expected": 0,
+    "type": "integer",
+    "version": "invar",
+    "description": "The XADD queued before the bad XDEL never ran (#249)"
+  },
+  {
     "name": "XDEL removes entry",
     "command": ["XDEL", "stream_xd", "2-0"],
     "expected": 1,
