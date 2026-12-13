@@ -44,10 +44,17 @@
 //!   point `null`, as a missing field is keyed;
 //! * `$ne`, `$nin`, `$not`, `$exists: true`, `$or` and `$nor`: no bounds.
 //!
-//! Several conditions on a path intersect, except on a multikey field: there
-//! `{s: {$gt: 5, $lt: 10}}` matches `{s: [1, 20]}`, which has no key in
+//! Several conditions on a path intersect, except on a multikey field (one
+//! whose path met an array, at its end or on the way, in some document):
+//! there `{s: {$gt: 5, $lt: 10}}` matches `{s: [1, 20]}`, which has no key in
 //! (5, 10), so only one condition is used (the first one that is a set of
 //! points, else the first).
+//!
+//! These bounds rely on index keys being read as filters read paths (the
+//! array paths RFC): a document has a key for each value its path finds
+//! through arrays, and the `null` key if the path is missing anywhere or
+//! finds nothing. Several fields through one array are keyed by the cross
+//! product of their values, so each field's bounds hold on their own.
 //!
 //! # Sorts
 //!

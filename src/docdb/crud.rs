@@ -53,6 +53,7 @@
 use std::collections::{HashSet, VecDeque};
 
 use bson::{doc, Bson, Document};
+use document::path::{resolve, Found};
 use document::{
     Collection, DocumentId, EntryPosition, IndexScan, IndexScanSpec, Scan, ScanSpec, Stored,
 };
@@ -297,8 +298,9 @@ pub(crate) async fn run_find(ctx: &Context, find: FindCommand) -> Result<Documen
 }
 
 /// `distinct`: the values at `key` in the documents `query` matches, each
-/// once by `$eq` (the first seen kept), in sort order. An array at `key`
-/// contributes its elements. The reply must fit in one BSON document.
+/// once by `$eq` (the first seen kept), in sort order. `key` is read
+/// through arrays as a filter reads it, and an array it finds contributes
+/// its elements. The reply must fit in one BSON document.
 pub async fn distinct(ctx: &Context, cmd: Command<'_>) -> Result<Document, CommandError> {
     let body = cmd.body;
     let ns = Namespace::new(cmd.db, string_field(body, "distinct")?)?;
@@ -351,10 +353,20 @@ pub async fn distinct(ctx: &Context, cmd: Command<'_>) -> Result<Document, Comma
                     }
                     Ok(())
                 };
-                match key.resolve(&stored.doc) {
-                    Some(Bson::Array(items)) => items.iter().try_for_each(add)?,
-                    Some(value) => add(value)?,
-                    None => {}
+                // Each value the key finds, through arrays as a filter reads
+                // it, with an array there counted by its elements; missing
+                // contributes nothing.
+                let mut found = vec![];
+                resolve(&stored.doc, key.segments(), &mut |f| {
+                    if let Found::Value(v) = f {
+                        found.push(v);
+                    }
+                });
+                for value in found {
+                    match value {
+                        Bson::Array(items) => items.iter().try_for_each(&mut add)?,
+                        value => add(value)?,
+                    }
                 }
                 Ok(true)
             },

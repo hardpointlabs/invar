@@ -27,6 +27,8 @@
 
 pub mod admin;
 pub mod aggregate;
+#[cfg(test)]
+mod array_paths_tests;
 pub mod command;
 pub mod crud;
 pub mod cursor;

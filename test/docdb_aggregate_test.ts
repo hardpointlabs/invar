@@ -365,8 +365,9 @@ test("$group keys (G01 to G21)", async (db) => {
   await db.collection<Doc>("nums").insertOne({ _id: 4, x: new Decimal128("1.0") });
   await fails(db, agg("nums", [{ $group: { _id: "$x" } }]), BAD_VALUE);
 
-  // G09. Departing from DocumentDB, which collects [1, 2]: paths don't
-  // descend into arrays, so s.u.w through an array is missing.
+  // G09. Departing from DocumentDB, which collects [1, 2]: expression paths
+  // don't descend into arrays yet (phase 2 of the array paths RFC), so
+  // s.u.w through an array is missing.
   assertDocs(
     await aggregate(db, "d", [{ $group: { _id: "$s.u.w" } }]),
     [{ _id: null }, { _id: i32(3) }],
@@ -793,9 +794,8 @@ test("distinct (D01 to D16)", async (db) => {
   await check("D02", { key: "t" }, [null, i32(1), i32(2), i32(4), [i32(3)]]);
   await check("D03", { key: "a" }, [null, i32(1), "x", "y"]);
   await check("D04", { key: "o" }, [null, { p: i32(1), q: i32(2) }, { q: i32(2), p: i32(1) }]);
-  // D05. Departing from DocumentDB, which gave [1, 2, 3]: paths don't
-  // descend into arrays.
-  await check("D05", { key: "s.u.w" }, [i32(3)]);
+  // D05: the path descends into the array.
+  await check("D05", { key: "s.u.w" }, [i32(1), i32(2), i32(3)]);
   await check("D06", { key: "a", query: null }, [null, i32(1), "x", "y"]);
   await check("D07", { distinct: "nothing", key: "a" }, []);
   await check("D12", { key: "_id" }, [1, 2, 3, 4, 5, 6].map(i32));

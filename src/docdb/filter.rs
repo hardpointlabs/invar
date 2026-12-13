@@ -15,7 +15,8 @@
 //! { $and: [<filter>, ...] }  { $or: [...] }  { $nor: [...] }
 //! ```
 //!
-//! A path is a field name, or dotted names into embedded documents (`a.b`).
+//! A path is a field name, or dotted names into embedded documents and
+//! arrays (`a.b`).
 //! A plain value means `$eq`. Field operators: `$eq`, `$ne`, `$gt`, `$gte`,
 //! `$lt`, `$lte`, `$in`, `$nin`, `$exists`, and `$not` around other
 //! operators. Anything else (regular expressions, `$elemMatch`, `$expr`,
@@ -30,15 +31,22 @@
 //!   `{a: {$gt: 5}}` never matches a string. Range operands can't be
 //!   documents, arrays or binary data.
 //! * Strings compare bytewise (no collation).
+//! * A path is read by [`document::path::resolve`] (the array paths RFC):
+//!   on an array, a step applies to each element that is a document, and a
+//!   numeric step also takes the element at that position. So a path can
+//!   find several values, be missing at several places, or find nothing:
+//!   `a.b` finds 1 and 2 in `{a: [{b: 1}, {b: 2}]}`, is missing in
+//!   `{a: [{c: 1}]}` and finds nothing in `{a: [1, 2]}`.
+//! * A condition holds if it holds for any value found. Negated operators
+//!   (`$ne`, `$nin`, `$not`) are the negation of that, so
+//!   `{"a.b": {$ne: 1}}` doesn't match `{a: [{b: 1}, {b: 2}]}`.
 //! * `null` matches a missing field: `{a: null}` matches documents without
 //!   `a`, `{a: {$ne: null}}` only ones where `a` is present and not null.
-//!   Use `$exists` to tell the two apart.
-//! * A field holding an array matches a condition if the whole array does,
+//!   Use `$exists` to tell the two apart. A path that finds nothing matches
+//!   no condition but `$exists: false` and the negated ones.
+//! * A value that is an array matches a condition if the whole array does,
 //!   or any of its elements does: `{tags: "audio"}` matches
-//!   `{tags: ["audio", "usb"]}`. Negated operators (`$ne`, `$nin`, `$not`)
-//!   are the negation of that, so `{tags: {$ne: "audio"}}` doesn't match it.
-//! * Paths don't descend into arrays: in `a.b`, an array at `a` means `a.b`
-//!   is missing.
+//!   `{tags: ["audio", "usb"]}`.
 //! * Documents and arrays are equal when they have the same fields (or
 //!   elements) in the same order with equal values.
 
@@ -46,6 +54,7 @@ use std::cmp::Ordering;
 use std::fmt;
 
 use bson::{Bson, Document};
+use document::path::{resolve, Found};
 
 /// Why a filter document was rejected.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -78,7 +87,11 @@ impl FieldPath {
         &self.0
     }
 
-    /// The value at this path, or `None` if it's missing.
+    /// The value at this path, or `None` if it's missing, without reading
+    /// through arrays: an array before the last step makes the path missing.
+    /// Only expressions read paths this way, until the array paths RFC's
+    /// expression phase; filters, sorts and `distinct` use
+    /// [`document::path::resolve`].
     pub fn resolve<'a>(&self, doc: &'a Document) -> Option<&'a Bson> {
         let (last, parents) = self.0.split_last().expect("paths are never empty");
         let mut cur = doc;
@@ -168,7 +181,7 @@ impl Filter {
             Filter::And(subs) => subs.iter().all(|f| f.matches(doc)),
             Filter::Or(subs) => subs.iter().any(|f| f.matches(doc)),
             Filter::Nor(subs) => !subs.iter().any(|f| f.matches(doc)),
-            Filter::Field { path, condition } => condition.holds(path.resolve(doc)),
+            Filter::Field { path, condition } => condition.holds(doc, path.segments()),
         }
     }
 
@@ -309,22 +322,37 @@ fn check_operand(op: CmpOp, operand: &Bson) -> Result<(), FilterError> {
 }
 
 impl Condition {
-    /// Whether the condition holds for a field's value (`None` if missing).
-    fn holds(&self, value: Option<&Bson>) -> bool {
+    /// Whether the condition holds for what `path` finds in `doc`.
+    fn holds(&self, doc: &Document, path: &[String]) -> bool {
+        let any = |test: &dyn Fn(Option<&Bson>) -> bool| any_found(doc, path, test);
         match self {
-            Condition::Cmp(CmpOp::Eq, operand) => equals(value, operand),
-            Condition::Cmp(CmpOp::Ne, operand) => !equals(value, operand),
-            Condition::Cmp(op, operand) => in_range(*op, value, operand),
-            Condition::In(operands) => operands.iter().any(|o| equals(value, o)),
-            Condition::Nin(operands) => !operands.iter().any(|o| equals(value, o)),
-            Condition::Exists(exists) => value.is_some() == *exists,
-            Condition::Not(conditions) => !conditions.iter().all(|c| c.holds(value)),
+            Condition::Cmp(CmpOp::Eq, operand) => any(&|v| equals(v, operand)),
+            Condition::Cmp(CmpOp::Ne, operand) => !any(&|v| equals(v, operand)),
+            Condition::Cmp(op, operand) => any(&|v| in_range(*op, v, operand)),
+            Condition::In(operands) => any(&|v| operands.iter().any(|o| equals(v, o))),
+            Condition::Nin(operands) => !any(&|v| operands.iter().any(|o| equals(v, o))),
+            Condition::Exists(exists) => any(&|v| v.is_some()) == *exists,
+            Condition::Not(conditions) => !conditions.iter().all(|c| c.holds(doc, path)),
         }
     }
 }
 
-/// `$eq`: null also matches missing; an array matches as a whole or by any
-/// element.
+/// Whether `test` holds for anything `path` finds in `doc` (`None` where it
+/// is missing). False if it finds nothing.
+fn any_found(doc: &Document, path: &[String], test: &dyn Fn(Option<&Bson>) -> bool) -> bool {
+    let mut hit = false;
+    resolve(doc, path, &mut |found: Found<'_>| {
+        hit = hit
+            || test(match found {
+                Found::Value(v) => Some(v),
+                Found::Missing => None,
+            })
+    });
+    hit
+}
+
+/// `$eq` on one value found: null also matches missing; an array matches as
+/// a whole or by any element.
 fn equals(value: Option<&Bson>, operand: &Bson) -> bool {
     let Some(value) = value else {
         return matches!(operand, Bson::Null);
@@ -546,9 +574,52 @@ mod tests {
         assert_eq!(matching(doc! {"addr.city": "york"}, &people()), [2]);
         assert_eq!(matching(doc! {"addr.zip": {"$gte": 1}}, &people()), [1]);
         assert_eq!(matching(doc! {"addr.zip": null}, &people()), [2, 3, 4, 5]);
-        // Paths don't descend into arrays.
-        let nested = [doc! {"_id": 1, "a": [{"b": 1}]}];
-        assert_eq!(matching(doc! {"a.b": 1}, &nested), Vec::<i32>::new());
+    }
+
+    #[test]
+    fn paths_through_arrays() {
+        let docs = [
+            doc! {"_id": 1, "a": [{"b": 1}, {"b": 2}]},
+            doc! {"_id": 2, "a": [{"c": 1}]},
+            doc! {"_id": 3, "a": [1, 2]},
+            doc! {"_id": 4, "a": []},
+            doc! {"_id": 5, "a": [{"b": [1, 3]}, {"b": 5}]},
+            doc! {"_id": 6, "a": 5},
+            doc! {"_id": 7, "a": [{"b": 1, "c": 2}, {"b": 2, "c": 1}]},
+        ];
+        let none = Vec::<i32>::new();
+        assert_eq!(matching(doc! {"a.b": 1}, &docs), [1, 5, 7]);
+        assert_eq!(matching(doc! {"a.b": 3}, &docs), [5]);
+        assert_eq!(matching(doc! {"a.b": [1, 3]}, &docs), [5]);
+        // Missing is null; finding nothing matches no positive condition.
+        assert_eq!(matching(doc! {"a.b": null}, &docs), [2, 6]);
+        assert_eq!(
+            matching(doc! {"a.b": {"$exists": false}}, &docs),
+            [2, 3, 4, 6]
+        );
+        assert_eq!(matching(doc! {"a.b": {"$exists": true}}, &docs), [1, 5, 7]);
+        assert_eq!(matching(doc! {"a.b": {"$lte": null}}, &docs), [2, 6]);
+        // Negations are of the whole.
+        assert_eq!(matching(doc! {"a.b": {"$ne": 1}}, &docs), [2, 3, 4, 6]);
+        assert_eq!(
+            matching(doc! {"a.b": {"$nin": [2, 5]}}, &docs),
+            [2, 3, 4, 6]
+        );
+        assert_eq!(
+            matching(doc! {"a.b": {"$not": {"$gt": 1}}}, &docs),
+            [2, 3, 4, 6]
+        );
+        // Conditions and paths aren't tied to one value or element.
+        assert_eq!(
+            matching(doc! {"a.b": {"$gt": 1, "$lt": 3}}, &docs),
+            [1, 5, 7]
+        );
+        assert_eq!(matching(doc! {"a.b": 1, "a.c": 1}, &docs), [7]);
+        // A numeric step is a position, and a field of the elements.
+        assert_eq!(matching(doc! {"a.0.b": 1}, &docs), [1, 5, 7]);
+        assert_eq!(matching(doc! {"a.0": 1}, &docs), [3]);
+        assert_eq!(matching(doc! {"a.0.b": null}, &docs), [1, 2, 5, 6, 7]);
+        assert_eq!(matching(doc! {"a.00": {"$exists": true}}, &docs), none);
     }
 
     #[test]

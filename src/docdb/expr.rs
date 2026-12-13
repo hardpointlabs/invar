@@ -9,9 +9,10 @@
 //! {name: <expr>, ...}   a document of the fields' values, missing ones left out
 //! ```
 //!
-//! Paths follow the filter's rules (see [`crate::filter`]): dotted names
-//! descend into embedded documents, and anything else on the way (an array,
-//! `null`, a number) makes the value missing.
+//! Dotted names descend into embedded documents, and anything else on the
+//! way (an array, `null`, a number) makes the value missing
+//! ([`FieldPath::resolve`]). Unlike filters, expressions don't read paths
+//! through arrays yet: that is the array paths RFC's second phase.
 //!
 //! Not supported, and rejected: `"$"`, variables (`"$$ROOT"`), operators
 //! (a document with a `$`-prefixed field, such as `{$literal: 1}`), and

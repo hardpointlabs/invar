@@ -1,19 +1,20 @@
 //! Extraction: the keys a document contributes to an index.
 //!
-//! For each indexed field the path is followed through embedded documents.
-//! A missing step makes the field missing (`null` with `missing_as_null`).
-//! An array at the end of the path contributes one value per distinct
-//! element and makes the field multikey; an empty array contributes the
-//! empty array entry ([`encode_empty_array`]), which sorts below every value,
-//! and makes the field multikey too. An array before the end is
-//! [`IndexError::ArrayInPath`].
+//! Each indexed field's path is read by [`key_values`], the reading filters
+//! and sorts share (the array paths RFC): every value the path finds, through
+//! arrays, with an array at the end counted by its elements. An empty array
+//! there is the empty array entry ([`encode_empty_array`]), which sorts below
+//! every value. If the path found nothing, or was missing anywhere, the field
+//! also has the missing key (`null` with `missing_as_null`). A field is
+//! multikey if its path met an array.
 //!
-//! A compound key is the cross product of its fields' values, allowed only
-//! when at most one of the fields is multikey in the document
+//! A compound key is the cross product of its fields' keys. More than one
+//! field may meet arrays only if they meet the same ones: of the arrays every
+//! such field met, at most one field may have met any other
 //! ([`IndexError::ParallelArrays`] otherwise). A key's bytes are its fields'
 //! encodings concatenated, each complemented if the field is descending.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use bson::{Bson, Document};
 
@@ -21,7 +22,7 @@ use crate::error::IndexError;
 use crate::index::definition::{Direction, IndexDefinition};
 use crate::index::encoding::{complement_from, encode_empty_array, encode_missing, encode_value};
 use crate::model::Value;
-use crate::path::Segment;
+use crate::path::{key_values, KeyValue};
 
 /// A document's contribution to one index.
 #[derive(Debug, Default, PartialEq)]
@@ -29,44 +30,63 @@ pub(crate) struct Extracted {
     /// Each distinct key (without the document id), with the values it was
     /// built from: one per field, `None` for missing.
     pub keys: BTreeMap<Vec<u8>, Vec<Option<Value>>>,
-    /// Per field: whether it held an array.
+    /// Per field: whether its path met an array.
     pub multikey: Vec<bool>,
 }
 
 pub(crate) fn extract(def: &IndexDefinition, doc: &Document) -> Result<Extracted, IndexError> {
     // Per field: its distinct encoded values.
     let mut per_field: Vec<Vec<(Vec<u8>, Option<Value>)>> = vec![];
-    let mut multikey = vec![];
+    // Per field: the arrays its path met, by address.
+    let mut met: Vec<BTreeSet<usize>> = vec![];
     for field in &def.fields {
-        let (values, shape) = resolve(def, field.path.segments(), doc)?;
+        let mut values = vec![];
+        let mut arrays = BTreeSet::new();
+        key_values(
+            doc,
+            field.path.segments(),
+            |k| values.push(k),
+            |a| {
+                arrays.insert(a as *const Value as usize);
+            },
+        );
         let mut encoded: BTreeMap<Vec<u8>, Option<Value>> = BTreeMap::new();
-        for value in values {
-            let value = match value {
-                None if def.options.missing_as_null => Some(Bson::Null),
-                other => other,
-            };
+        for key in values {
             let mut bytes = vec![];
-            match &value {
-                _ if shape == Shape::EmptyArray => encode_empty_array(&mut bytes),
-                None => encode_missing(&mut bytes),
-                Some(v) => encode_value(v, &mut bytes).map_err(|unsupported| {
-                    IndexError::UnsupportedType {
-                        index: def.id,
-                        name: def.name.clone(),
-                        path: field.path.clone(),
-                        element_type: unsupported.0,
-                    }
-                })?,
-            }
+            let value = match key {
+                KeyValue::EmptyArray => {
+                    encode_empty_array(&mut bytes);
+                    Some(Bson::Array(vec![]))
+                }
+                KeyValue::Missing if def.options.missing_as_null => {
+                    encode_value(&Bson::Null, &mut bytes).expect("null is encodable");
+                    Some(Bson::Null)
+                }
+                KeyValue::Missing => {
+                    encode_missing(&mut bytes);
+                    None
+                }
+                KeyValue::Value(v) => {
+                    encode_value(v, &mut bytes).map_err(|unsupported| {
+                        IndexError::UnsupportedType {
+                            index: def.id,
+                            name: def.name.clone(),
+                            path: field.path.clone(),
+                            element_type: unsupported.0,
+                        }
+                    })?;
+                    Some(v.clone())
+                }
+            };
             if field.direction == Direction::Desc {
                 complement_from(&mut bytes, 0);
             }
             encoded.entry(bytes).or_insert(value);
         }
         per_field.push(encoded.into_iter().collect());
-        multikey.push(shape != Shape::Scalar);
+        met.push(arrays);
     }
-    if multikey.iter().filter(|m| **m).count() > 1 {
+    if !share_arrays(&met) {
         return Err(IndexError::ParallelArrays {
             index: def.id,
             name: def.name.clone(),
@@ -90,52 +110,21 @@ pub(crate) fn extract(def: &IndexDefinition, doc: &Document) -> Result<Extracted
     }
     Ok(Extracted {
         keys: keys.into_iter().collect(),
-        multikey,
+        multikey: met.iter().map(|m| !m.is_empty()).collect(),
     })
 }
 
-/// What the last step of a path found.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Shape {
-    /// A single value, or nothing.
-    Scalar,
-    /// A non-empty array.
-    Array,
-    /// An empty array.
-    EmptyArray,
-}
-
-/// The values at `path`: `[None]` if it's missing, the elements of an array,
-/// or `[[]]` for an empty array, with what the last step found.
-fn resolve(
-    def: &IndexDefinition,
-    path: &[Segment],
-    doc: &Document,
-) -> Result<(Vec<Option<Value>>, Shape), IndexError> {
-    let (last, parents) = path.split_last().expect("index paths are never empty");
-    let mut cur = doc;
-    for (depth, Segment::Field(name)) in parents.iter().enumerate() {
-        match cur.get(name) {
-            Some(Bson::Document(d)) => cur = d,
-            Some(Bson::Array(_)) => {
-                return Err(IndexError::ArrayInPath {
-                    index: def.id,
-                    name: def.name.clone(),
-                    path: crate::path::DocumentPath::new(path[..=depth].to_vec()),
-                })
-            }
-            _ => return Ok((vec![None], Shape::Scalar)),
-        }
-    }
-    let Segment::Field(last) = last;
-    Ok(match cur.get(last) {
-        None => (vec![None], Shape::Scalar),
-        Some(Bson::Array(items)) if items.is_empty() => {
-            (vec![Some(Bson::Array(vec![]))], Shape::EmptyArray)
-        }
-        Some(Bson::Array(items)) => (items.iter().cloned().map(Some).collect(), Shape::Array),
-        Some(v) => (vec![Some(v.clone())], Shape::Scalar),
-    })
+/// Whether fields that met these arrays may be keyed together: of the arrays
+/// every field that met one met, at most one field met others.
+fn share_arrays(met: &[BTreeSet<usize>]) -> bool {
+    let multikey = met.iter().filter(|m| !m.is_empty());
+    let Some(first) = multikey.clone().next() else {
+        return true;
+    };
+    let shared: BTreeSet<usize> = multikey.clone().fold(first.clone(), |acc, m| {
+        acc.intersection(m).copied().collect()
+    });
+    multikey.filter(|m| **m != shared).count() <= 1
 }
 
 #[cfg(test)]
@@ -265,17 +254,104 @@ mod tests {
     }
 
     #[test]
-    fn arrays_inside_a_path_and_unsupported_types_are_refused() {
-        let d = def(&[("a.b", Direction::Asc)], true);
-        assert!(matches!(
-            extract(&d, &doc! { "a": [{ "b": 1 }] }),
-            Err(IndexError::ArrayInPath { .. })
-        ));
+    fn unsupported_types_are_refused() {
         let d = def(&[("a", Direction::Asc)], true);
         assert!(matches!(
             extract(&d, &doc! { "a": Bson::MinKey }),
             Err(IndexError::UnsupportedType { .. })
         ));
+        let d = def(&[("a.b", Direction::Asc)], true);
+        assert!(matches!(
+            extract(&d, &doc! { "a": [{ "b": 1 }, { "b": Bson::MinKey }] }),
+            Err(IndexError::UnsupportedType { .. })
+        ));
+    }
+
+    fn one(x: &Extracted) -> Vec<Option<Value>> {
+        x.keys.values().map(|v| v[0].clone()).collect()
+    }
+
+    fn sorted(mut v: Vec<Option<Value>>) -> Vec<Option<Value>> {
+        v.sort_by_key(|v| format!("{v:?}"));
+        v
+    }
+
+    #[test]
+    fn paths_through_arrays_are_multikey() {
+        let d = def(&[("a.b", Direction::Asc)], true);
+        let x = extract(
+            &d,
+            &doc! { "a": [{ "b": 1 }, { "b": [2, 3] }, 4, { "b": 1.0 }] },
+        )
+        .unwrap();
+        assert_eq!(x.multikey, vec![true]);
+        assert_eq!(
+            sorted(one(&x)),
+            sorted(vec![
+                Some(Bson::Int32(1)),
+                Some(Bson::Int32(2)),
+                Some(Bson::Int32(3))
+            ])
+        );
+        // An element without the field adds the null key; a scalar element
+        // adds nothing.
+        let x = extract(&d, &doc! { "a": [{ "b": 1 }, { "c": 1 }] }).unwrap();
+        assert_eq!(
+            sorted(one(&x)),
+            sorted(vec![Some(Bson::Int32(1)), Some(Bson::Null)])
+        );
+        let x = extract(&d, &doc! { "a": [1, 2] }).unwrap();
+        assert_eq!(one(&x), vec![Some(Bson::Null)]);
+        assert_eq!(x.multikey, vec![true]);
+        let x = extract(&d, &doc! { "a": [] }).unwrap();
+        assert_eq!(one(&x), vec![Some(Bson::Null)]);
+        // Without missing_as_null, the missing key.
+        let plain = def(&[("a.b", Direction::Asc)], false);
+        assert_eq!(
+            one(&extract(&plain, &doc! { "a": [{ "c": 1 }] }).unwrap()),
+            vec![None]
+        );
+        // A numeric step reads a position and a field.
+        let d = def(&[("a.0", Direction::Asc)], true);
+        let x = extract(&d, &doc! { "a": [5, { "0": 6 }] }).unwrap();
+        assert_eq!(
+            sorted(one(&x)),
+            sorted(vec![Some(Bson::Int32(5)), Some(Bson::Int32(6))])
+        );
+        assert_eq!(x.multikey, vec![true]);
+    }
+
+    #[test]
+    fn compound_keys_through_one_array_are_its_cross_product() {
+        let d = def(&[("a.b", Direction::Asc), ("a.c", Direction::Asc)], true);
+        let x = extract(&d, &doc! { "a": [{ "b": 1, "c": 1 }, { "b": 2, "c": 2 }] }).unwrap();
+        assert_eq!(x.multikey, vec![true, true]);
+        let pairs = |b: i32, c: i32| vec![Some(Bson::Int32(b)), Some(Bson::Int32(c))];
+        assert_eq!(
+            sorted_pairs(values(&x)),
+            sorted_pairs(vec![pairs(1, 1), pairs(1, 2), pairs(2, 1), pairs(2, 2)])
+        );
+        // One field may meet an array the other doesn't.
+        assert!(extract(&d, &doc! { "a": [{ "b": [1, 2], "c": 1 }] }).is_ok());
+        assert!(extract(&d, &doc! { "a": { "b": [1, 2], "c": 1 } }).is_ok());
+        // Two fields meeting arrays of their own are parallel.
+        let parallel = Err(IndexError::ParallelArrays {
+            index: 1,
+            name: "i".into(),
+        });
+        assert_eq!(
+            extract(&d, &doc! { "a": [{ "b": [1], "c": [2] }] }),
+            parallel
+        );
+        assert_eq!(extract(&d, &doc! { "a": { "b": [1], "c": [2] } }), parallel);
+        let d = def(&[("a.b", Direction::Asc), ("x", Direction::Asc)], true);
+        assert_eq!(extract(&d, &doc! { "a": [{ "b": 1 }], "x": [1] }), parallel);
+        assert!(extract(&d, &doc! { "a": [{ "b": 1 }], "x": 1 }).is_ok());
+    }
+
+    fn sorted_pairs(mut v: Vec<Vec<Option<Value>>>) -> Vec<Vec<Option<Value>>> {
+        v.sort_by_key(|v| format!("{v:?}"));
+        v
     }
 
     #[test]

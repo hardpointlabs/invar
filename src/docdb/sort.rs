@@ -12,10 +12,12 @@
 //! * Numbers compare by value whatever their BSON type, as in filters. NaN
 //!   is below every number.
 //! * Strings compare bytewise (no collation).
-//! * A missing field sorts as `null`.
-//! * A path that resolves to an array sorts by the array's smallest element
-//!   when ascending and its largest when descending; an empty array sorts
-//!   below `null`. Paths don't descend into arrays (see [`crate::filter`]).
+//! * A path sorts by the values an index would key it by
+//!   ([`document::path::key_values`], read through arrays as filters read
+//!   it): the smallest when ascending and the largest when descending. An
+//!   array at the end of the path counts by its elements, and an empty one
+//!   sorts below `null`. A path that is missing, or finds nothing, sorts as
+//!   `null`.
 //! * Documents compare field by field (type, then name, then value), arrays
 //!   element by element; the shorter of two otherwise equal ones is first.
 //! * Documents that tie keep their key order (the sort is stable).
@@ -26,6 +28,7 @@
 use std::cmp::Ordering;
 
 use bson::{Bson, Document};
+use document::path::{key_values, KeyValue};
 
 use crate::error::{CommandError, ErrorCode};
 use crate::filter::{compare_numbers, number, FieldPath};
@@ -71,14 +74,7 @@ impl SortSpec {
     pub fn key(&self, doc: &Document) -> Result<SortKey, CommandError> {
         let mut values = Vec::with_capacity(self.keys.len());
         for (path, ascending) in &self.keys {
-            let value = match path.resolve(doc) {
-                None => Bson::Null,
-                Some(Bson::Array(items)) => match extreme(items, *ascending) {
-                    Some(v) => v.clone(),
-                    None => Bson::Undefined,
-                },
-                Some(v) => v.clone(),
-            };
+            let value = extreme(doc, path, *ascending).clone();
             if contains_decimal(&value) {
                 return Err(bad(format!("can't sort on decimal128 values ('{path}')")));
             }
@@ -102,23 +98,38 @@ impl SortSpec {
 #[derive(Debug, Clone)]
 pub struct SortKey(Vec<Bson>);
 
-/// The smallest (or largest) element, by sort order.
-fn extreme(items: &[Bson], smallest: bool) -> Option<&Bson> {
+/// The smallest (or largest) of the path's key values, by sort order, with
+/// `null` for the missing key and `Undefined` for the empty array's.
+fn extreme<'a>(doc: &'a Document, path: &FieldPath, smallest: bool) -> &'a Bson {
+    const NULL: &Bson = &Bson::Null;
+    const EMPTY_ARRAY: &Bson = &Bson::Undefined;
     let mut best: Option<&Bson> = None;
-    for item in items {
-        best = match best {
-            Some(b) => {
-                let ord = compare_values(item, b);
-                if (smallest && ord == Ordering::Less) || (!smallest && ord == Ordering::Greater) {
-                    Some(item)
-                } else {
-                    Some(b)
+    key_values(
+        doc,
+        path.segments(),
+        |key| {
+            let item = match key {
+                KeyValue::Value(v) => v,
+                KeyValue::EmptyArray => EMPTY_ARRAY,
+                KeyValue::Missing => NULL,
+            };
+            best = Some(match best {
+                Some(b) => {
+                    let ord = compare_values(item, b);
+                    if (smallest && ord == Ordering::Less)
+                        || (!smallest && ord == Ordering::Greater)
+                    {
+                        item
+                    } else {
+                        b
+                    }
                 }
-            }
-            None => Some(item),
-        };
-    }
-    best
+                None => item,
+            });
+        },
+        |_| {},
+    );
+    best.expect("key_values gives every path a key")
 }
 
 fn contains_decimal(v: &Bson) -> bool {
@@ -332,6 +343,31 @@ mod tests {
         // Smallest elements 1, 3, 0; largest 5, 3, 9. Empty is below null.
         assert_eq!(sorted(&spec(doc! {"v": 1}), &docs), [3, 4, 5, 1, 2]);
         assert_eq!(sorted(&spec(doc! {"v": -1}), &docs), [5, 1, 2, 4, 3]);
+    }
+
+    #[test]
+    fn paths_through_arrays_sort_by_their_index_keys() {
+        let docs = [
+            doc! {"_id": 1, "a": [{"b": 2}, {"b": 1}]},
+            doc! {"_id": 2, "a": [{"b": [4, 0]}, {"b": 3}]},
+            // Missing in one element: the null key.
+            doc! {"_id": 3, "a": [{"b": 5}, {"c": 1}]},
+            // Finds nothing: sorts as null.
+            doc! {"_id": 4, "a": [1, 2]},
+            // An empty array at the end, below null.
+            doc! {"_id": 5, "a": [{"b": []}]},
+            doc! {"_id": 6, "a": [{"b": 7}, 8]},
+        ];
+        // Least keys 1, 0, null, null, [], 7; greatest 2, 4, 5, null, [], 7.
+        assert_eq!(sorted(&spec(doc! {"a.b": 1}), &docs), [5, 3, 4, 2, 1, 6]);
+        assert_eq!(sorted(&spec(doc! {"a.b": -1}), &docs), [6, 3, 2, 1, 4, 5]);
+        // A numeric step reads a position and the elements' field.
+        let docs = [
+            doc! {"_id": 1, "a": [3, {"0": 1}]},
+            doc! {"_id": 2, "a": [2]},
+        ];
+        assert_eq!(sorted(&spec(doc! {"a.0": 1}), &docs), [1, 2]);
+        assert_eq!(sorted(&spec(doc! {"a.0": -1}), &docs), [1, 2]);
     }
 
     #[test]
