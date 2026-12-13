@@ -3350,6 +3350,78 @@
     "setup": [["DEL", "stream_nomk_multi"], ["MULTI"], ["XADD", "stream_nomk_multi", "NOMKSTREAM", "1-0", "f", "v"], ["XLEN", "stream_nomk_multi"]]
   },
   {
+    "name": "XADD after the last possible ID",
+    "command": ["XADD", "stream_exhausted", "1-0", "f", "v"],
+    "expected": "ERR The stream has exhausted the last possible ID, unable to add more items",
+    "type": "error",
+    "version": "5.0.0",
+    "description": "Not the equal-or-smaller error (#250)",
+    "setup": [["DEL", "stream_exhausted"], ["XADD", "stream_exhausted", "18446744073709551615-18446744073709551615", "f", "v"]]
+  },
+  {
+    "name": "XADD * after the last possible ID",
+    "command": ["XADD", "stream_exhausted_auto", "*", "f", "v"],
+    "expected": "ERR The stream has exhausted the last possible ID, unable to add more items",
+    "type": "error",
+    "version": "5.0.0",
+    "description": "An auto ID has nowhere to go either, and must not overflow (#250)",
+    "setup": [["DEL", "stream_exhausted_auto"], ["XADD", "stream_exhausted_auto", "18446744073709551615-18446744073709551615", "f", "v"]]
+  },
+  {
+    "name": "XADD * after the last sequence number of a millisecond",
+    "command": ["XADD", "stream_seq_carry", "*", "f", "v"],
+    "expected": "100000000000000-0",
+    "type": "bulk_string",
+    "version": "5.0.0",
+    "description": "An auto ID carries into the next millisecond when the sequence is used up",
+    "setup": [["DEL", "stream_seq_carry"], ["XADD", "stream_seq_carry", "99999999999999-18446744073709551615", "f", "v"]]
+  },
+  {
+    "name": "XADD 0-0 on a string key",
+    "command": ["XADD", "stream_zero_str", "0-0", "f", "v"],
+    "expected": "ERR The ID specified in XADD must be greater than 0-0",
+    "type": "error",
+    "version": "5.0.0",
+    "description": "The ID is checked before the key's type (#250)",
+    "setup": [["DEL", "stream_zero_str"], ["SET", "stream_zero_str", "v"]]
+  },
+  {
+    "name": "XADD NOMKSTREAM 0-0 on a missing key",
+    "command": ["XADD", "stream_zero_nomk", "NOMKSTREAM", "0-0", "f", "v"],
+    "expected": "ERR The ID specified in XADD must be greater than 0-0",
+    "type": "error",
+    "version": "6.2.0",
+    "description": "The ID is checked before the key is looked up (#250)",
+    "setup": [["DEL", "stream_zero_nomk"]]
+  },
+  {
+    "name": "XDEL with a malformed ID on a missing key",
+    "command": ["XDEL", "stream_bad_del_missing", "abc"],
+    "expected": 0,
+    "type": "integer",
+    "version": "5.0.0",
+    "description": "The key is checked before the IDs (#250)",
+    "setup": [["DEL", "stream_bad_del_missing"]]
+  },
+  {
+    "name": "XDEL with a malformed ID on a string key",
+    "command": ["XDEL", "stream_bad_del_str", "abc"],
+    "expected": "WRONGTYPE",
+    "type": "error",
+    "version": "5.0.0",
+    "description": "The key's type is checked before the IDs (#250)",
+    "setup": [["DEL", "stream_bad_del_str"], ["SET", "stream_bad_del_str", "v"]]
+  },
+  {
+    "name": "XDEL with a valid and a malformed ID deletes nothing",
+    "command": ["XLEN", "stream_bad_del_partial"],
+    "expected": 1,
+    "type": "integer",
+    "version": "5.0.0",
+    "description": "Every ID is checked before any entry is deleted",
+    "setup": [["DEL", "stream_bad_del_partial"], ["XADD", "stream_bad_del_partial", "1-0", "f", "v"], ["XDEL", "stream_bad_del_partial", "1-0", "abc"]]
+  },
+  {
     "name": "XDEL removes entry",
     "command": ["XDEL", "stream_xd", "2-0"],
     "expected": 1,
@@ -3642,10 +3714,10 @@
   {
     "name": "XINFO STREAM missing key",
     "command": ["XINFO", "STREAM", "noexist_xinfo"],
-    "expected": {"error": true},
+    "expected": "ERR no such key",
     "type": "error",
     "version": "5.0.0",
-    "description": "XINFO STREAM on missing key returns error"
+    "description": "XINFO STREAM on missing key returns the error Redis does (#250)"
   },
   {
     "name": "XINFO STREAM after XDEL of the first entry",

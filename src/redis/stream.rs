@@ -572,12 +572,16 @@ pub fn xread(
 }
 
 /// `XDEL key id [id ...]`
-pub fn xdel(session: &Session, key: &[u8], ids: &[StreamEntryId]) -> QueuedOp {
+///
+/// `ids` is `None` when an ID argument did not parse. As in Redis, the key is
+/// checked first: a missing key replies 0 and another type WRONGTYPE, before
+/// the invalid ID error.
+pub fn xdel(session: &Session, key: &[u8], ids: Option<&[StreamEntryId]>) -> QueuedOp {
     QueuedOp {
         db_op: Box::new(XDelOp {
             public_key: session.public_key(key),
             node_prefix: session.private_key(key),
-            ids: ids.to_vec(),
+            ids: ids.map(<[StreamEntryId]>::to_vec),
         }),
         wire_op: Box::new(IntWire),
         is_mutating: true,
@@ -699,6 +703,15 @@ impl DbOp for XAddOp {
         let field_values = self.field_values.clone();
         let registry = self.registry.clone();
         Box::pin(async move {
+            // 0-0 is checked before the key, as Redis does: it is never a
+            // valid ID, whatever the key holds or whether it exists. An
+            // emptied stream keeps its last ID, so 0-0 would otherwise get
+            // the "equal or smaller" error instead.
+            if explicit_id == Some(StreamEntryId::ZERO) {
+                return Err(DbError::Redis(
+                    "The ID specified in XADD must be greater than 0-0".to_string(),
+                ));
+            }
             let node_prefix = resolve_prefix_for_write(tx, &public_key, &node_prefix).await?;
             let mut meta = match read_sentinel(tx, &public_key).await {
                 Ok(m) => m,
@@ -714,17 +727,18 @@ impl DbOp for XAddOp {
                 Err(e) => return Err(e),
             };
 
+            // No ID is left above the largest possible one, whether given or
+            // generated.
+            if meta.last_id == StreamEntryId::MAX {
+                return Err(DbError::Redis(
+                    "The stream has exhausted the last possible ID, unable to add more items"
+                        .to_string(),
+                ));
+            }
+
             // Resolve entry ID.
             let id = match explicit_id {
                 Some(id) => {
-                    // 0-0 is checked first, as Redis does: an emptied stream
-                    // keeps its last ID, so 0-0 would otherwise get the
-                    // "equal or smaller" error instead.
-                    if id == StreamEntryId::ZERO {
-                        return Err(DbError::Redis(
-                            "The ID specified in XADD must be greater than 0-0".to_string(),
-                        ));
-                    }
                     // Compare whole IDs, in (ms, seq) order: 4-9 is below 5-3.
                     if id <= meta.last_id {
                         return Err(DbError::Redis(
@@ -739,7 +753,9 @@ impl DbOp for XAddOp {
                     if now > meta.last_id.ms {
                         StreamEntryId::new(now, 0)
                     } else {
-                        StreamEntryId::new(meta.last_id.ms, meta.last_id.seq + 1)
+                        // Carries into the millisecond part when the
+                        // sequence is used up; the last ID is below MAX here.
+                        bump_seq(meta.last_id)
                     }
                 }
             };
@@ -1125,7 +1141,8 @@ impl DbOp for XReadOp {
 struct XDelOp {
     public_key: Vec<u8>,
     node_prefix: Vec<u8>,
-    ids: Vec<StreamEntryId>,
+    /// `None` when an ID argument is invalid.
+    ids: Option<Vec<StreamEntryId>>,
 }
 
 impl DbOp for XDelOp {
@@ -1142,6 +1159,13 @@ impl DbOp for XDelOp {
                     return Ok(result);
                 }
                 Err(e) => return Err(e),
+            };
+            // Every ID is checked before any is deleted.
+            let Some(ids) = ids else {
+                // `DbError::Redis` adds the "ERR " prefix back.
+                return Err(DbError::Redis(
+                    INVALID_STREAM_ID["ERR ".len()..].to_string(),
+                ));
             };
             let mut deleted = 0i64;
             let mut deleted_first = false;
@@ -1413,7 +1437,13 @@ impl DbOp for XInfoStreamOp {
     fn run<'a>(&'a self, tx: &'a dyn Tx) -> BoxFuture<'a, Result<DbResult, DbError>> {
         let public_key = self.public_key.clone();
         Box::pin(async move {
-            let meta = read_sentinel(tx, &public_key).await?;
+            let meta = match read_sentinel(tx, &public_key).await {
+                Ok(m) => m,
+                Err(DbError::Kv(KvError::KeyNotFound)) => {
+                    return Err(DbError::Redis("no such key".to_string()));
+                }
+                Err(e) => return Err(e),
+            };
             let result: DbResult = Box::new(meta);
             Ok(result)
         })
@@ -1725,7 +1755,7 @@ mod tests {
 
         // Writes.
         both(&legacy, &ns, |s| add(s, "5-1", "e")).await;
-        both(&legacy, &ns, |s| xdel(s, b"st", &[id("2-1")])).await;
+        both(&legacy, &ns, |s| xdel(s, b"st", Some(&[id("2-1")]))).await;
         both(&legacy, &ns, |s| xsetid(s, b"st", id("99-0"))).await;
         both(&legacy, &ns, |s| xtrim_maxlen(s, b"st", 3)).await;
         both(&legacy, &ns, |s| xtrim_minid(s, b"st", id("4-1"))).await;
@@ -2305,7 +2335,11 @@ mod tests {
             ),
         )
         .await;
-        let r = exec(&session, xdel(&session, b"s", &[StreamEntryId::new(2, 0)])).await;
+        let r = exec(
+            &session,
+            xdel(&session, b"s", Some(&[StreamEntryId::new(2, 0)])),
+        )
+        .await;
         assert_eq!(expect_int(&r), 1);
         assert_eq!(expect_int(&exec(&session, xlen(&session, b"s")).await), 2);
         let r = exec(&session, xrange(&session, b"s", None, None, 100)).await;
@@ -2332,7 +2366,11 @@ mod tests {
             ),
         )
         .await;
-        let r = exec(&session, xdel(&session, b"s", &[StreamEntryId::new(99, 0)])).await;
+        let r = exec(
+            &session,
+            xdel(&session, b"s", Some(&[StreamEntryId::new(99, 0)])),
+        )
+        .await;
         assert_eq!(expect_int(&r), 0);
         assert_eq!(expect_int(&exec(&session, xlen(&session, b"s")).await), 1);
     }
@@ -2354,7 +2392,11 @@ mod tests {
             ),
         )
         .await;
-        exec(&session, xdel(&session, b"s", &[StreamEntryId::new(1, 0)])).await;
+        exec(
+            &session,
+            xdel(&session, b"s", Some(&[StreamEntryId::new(1, 0)])),
+        )
+        .await;
         assert_eq!(expect_int(&exec(&session, xlen(&session, b"s")).await), 0);
     }
 
@@ -2507,7 +2549,11 @@ mod tests {
         let fv = &[Bytes::from_static(b"f"), Bytes::from_static(b"v")];
         let one = Some(StreamEntryId::new(1, 0));
         exec(&session, xadd(&session, b"s", false, None, None, one, fv)).await;
-        exec(&session, xdel(&session, b"s", &[StreamEntryId::new(1, 0)])).await;
+        exec(
+            &session,
+            xdel(&session, b"s", Some(&[StreamEntryId::new(1, 0)])),
+        )
+        .await;
         let r = exec(&session, xsetid(&session, b"s", StreamEntryId::new(100, 5))).await;
         assert_eq!(r, RespValue::SimpleString(Bytes::from_static(b"OK")));
         assert_eq!(expect_int(&exec(&session, xlen(&session, b"s")).await), 0);

@@ -2719,16 +2719,17 @@ pub fn dispatch_command(session: &mut Session, args: &[Bytes]) -> QueuedOp {
             if args.len() < 3 {
                 return error_op(session, "ERR wrong number of arguments for 'xdel' command");
             }
-            let mut ids = Vec::with_capacity(args.len() - 2);
-            for a in &args[2..] {
-                match stream::StreamEntryId::from_str_bytes(a) {
-                    Some(id) => ids.push(id),
-                    None => {
-                        return error_op(session, stream::INVALID_STREAM_ID);
-                    }
-                }
+            let ids: Option<Vec<_>> = args[2..]
+                .iter()
+                .map(|a| stream::StreamEntryId::from_str_bytes(a))
+                .collect();
+            // Inside MULTI an invalid ID aborts the transaction, as other
+            // argument errors do (#249). Otherwise the op replies with it once
+            // it has checked the key, as Redis does.
+            if ids.is_none() && session.in_multi() {
+                return error_op(session, stream::INVALID_STREAM_ID);
             }
-            stream::xdel(session, &args[1], &ids)
+            stream::xdel(session, &args[1], ids.as_deref())
         }
         b"xtrim" => {
             // XTRIM key MAXLEN [~] count | MINID [~] ms-seq
