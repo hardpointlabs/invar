@@ -1157,6 +1157,75 @@
     "setup": [["DEL", "lrem_min2"], ["RPUSH", "lrem_min2", "a"], ["LREM", "lrem_min2", "-9223372036854775808", "a"]]
   },
   {
+    "name": "RPOPLPUSH",
+    "command": ["RPOPLPUSH", "rpl_src", "rpl_dst"],
+    "expected": "b",
+    "type": "bulk_string",
+    "version": "1.2.0",
+    "description": "Moves the tail of the source to the head of the destination",
+    "setup": [["DEL", "rpl_src", "rpl_dst"], ["RPUSH", "rpl_src", "a", "b"], ["RPUSH", "rpl_dst", "c"]]
+  },
+  {
+    "name": "RPOPLPUSH onto the same list",
+    "command": ["RPOPLPUSH", "rpl_rotate", "rpl_rotate"],
+    "expected": "c",
+    "type": "bulk_string",
+    "version": "1.2.0",
+    "description": "With one key, the tail is rotated to the head",
+    "setup": [["DEL", "rpl_rotate"], ["RPUSH", "rpl_rotate", "a", "b", "c"]]
+  },
+  {
+    "name": "The list after RPOPLPUSH onto itself",
+    "command": ["LRANGE", "rpl_rotate", "0", "-1"],
+    "expected": ["c", "a", "b"],
+    "type": "array",
+    "version": "1.2.0",
+    "description": "The rotated element is at the head and nothing was lost"
+  },
+  {
+    "name": "RPOPLPUSH from a missing key to a string key",
+    "command": ["RPOPLPUSH", "rpl_missing", "rpl_missing_str"],
+    "expected": null,
+    "type": "null",
+    "version": "1.2.0",
+    "description": "A missing source replies nil before the destination's type is checked",
+    "setup": [["DEL", "rpl_missing", "rpl_missing_str"], ["SET", "rpl_missing_str", "x"]]
+  },
+  {
+    "name": "RPOPLPUSH to a string key",
+    "command": ["RPOPLPUSH", "rpl_wt_src", "rpl_wt_str"],
+    "expected": "WRONGTYPE",
+    "type": "error",
+    "version": "1.2.0",
+    "description": "A destination of the wrong type is an error",
+    "setup": [["DEL", "rpl_wt_src", "rpl_wt_str"], ["RPUSH", "rpl_wt_src", "a", "b"], ["SET", "rpl_wt_str", "x"]]
+  },
+  {
+    "name": "The source after RPOPLPUSH to a string key",
+    "command": ["LRANGE", "rpl_wt_src", "0", "-1"],
+    "expected": ["a", "b"],
+    "type": "array",
+    "version": "1.2.0",
+    "description": "Nothing was popped"
+  },
+  {
+    "name": "RPOPLPUSH to a string key inside MULTI",
+    "command": ["EXEC"],
+    "expected": [{"error": true}],
+    "type": "array",
+    "version": "1.2.0",
+    "description": "The command's own reply in EXEC is WRONGTYPE (#236)",
+    "setup": [["DEL", "rpl_tx_src", "rpl_tx_str"], ["RPUSH", "rpl_tx_src", "a", "b"], ["SET", "rpl_tx_str", "x"], ["MULTI"], ["RPOPLPUSH", "rpl_tx_src", "rpl_tx_str"]]
+  },
+  {
+    "name": "The source after RPOPLPUSH to a string key inside MULTI",
+    "command": ["LRANGE", "rpl_tx_src", "0", "-1"],
+    "expected": ["a", "b"],
+    "type": "array",
+    "version": "1.2.0",
+    "description": "The element was not popped and lost when EXEC committed (#236)"
+  },
+  {
     "name": "SADD",
     "command": ["SADD", "set_test1", "a", "b", "c"],
     "expected": 3,
