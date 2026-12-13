@@ -57,7 +57,7 @@ jobs:
           sed 's/^/  /' "$RUNNER_TEMP/changed"
           # Anything that can alter the built binary, the unit tests, the
           # integration tests, or how they are run.
-          if grep -qE '^(src/|test/|\.cargo/|Cargo\.toml$|Cargo\.lock$|build\.rs$|rust-toolchain(\.toml)?$|run-tests\.sh$|\.github/workflows/ci\.yml$)' "$RUNNER_TEMP/changed"; then
+          if grep -qE '^(src/|test/|tests/|\.cargo/|Cargo\.toml$|Cargo\.lock$|build\.rs$|rust-toolchain(\.toml)?$|run-tests\.sh$|\.github/workflows/ci\.yml$)' "$RUNNER_TEMP/changed"; then
             echo "relevant=true" >> "$GITHUB_OUTPUT"
           else
             echo "relevant=false" >> "$GITHUB_OUTPUT"
@@ -94,3 +94,72 @@ jobs:
         run: |
           cargo clippy
           ./run-tests.sh
+  differential:
+    # Compares the list and stream commands with stock Valkey on generated
+    # command sequences (tests/*_differential.rs). Runs after the build and
+    # tests pass. INVAR_VALKEY_SERVER makes a missing server a failure here.
+    # Advisory until the divergences it finds are fixed (#238-#250, #236);
+    # then drop continue-on-error and make it a required check.
+    needs: test
+    runs-on: blacksmith-4vcpu-ubuntu-2404-arm
+    continue-on-error: true
+    env:
+      VALKEY_VERSION: 9.2.2
+      PROPTEST_CASES: 2000
+    steps:
+      - uses: useblacksmith/checkout@v1
+        with:
+          fetch-depth: 2 # the PR merge commit and its first parent (the base)
+      - name: Detect relevant changes
+        id: changes
+        run: |
+          # The same check as the test job's.
+          git diff --name-only HEAD^1 HEAD > "$RUNNER_TEMP/changed"
+          if grep -qE '^(src/|test/|tests/|\.cargo/|Cargo\.toml$|Cargo\.lock$|build\.rs$|rust-toolchain(\.toml)?$|\.github/workflows/ci\.yml$)' "$RUNNER_TEMP/changed"; then
+            echo "relevant=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "relevant=false" >> "$GITHUB_OUTPUT"
+            echo "No build- or test-relevant changes; skipping the differential tests."
+          fi
+      - if: steps.changes.outputs.relevant == 'true'
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          cache: false # use Blacksmith's caching instead
+      - if: steps.changes.outputs.relevant == 'true'
+        name: Sticky disk - cargo registry
+        uses: useblacksmith/stickydisk@v1
+        with:
+          key: ${{ github.repository }}-cargo-registry
+          path: ~/.cargo/registry
+      - if: steps.changes.outputs.relevant == 'true'
+        name: Sticky disk - cargo git
+        uses: useblacksmith/stickydisk@v1
+        with:
+          key: ${{ github.repository }}-cargo-git
+          path: ~/.cargo/git
+      - if: steps.changes.outputs.relevant == 'true'
+        name: Sticky disk - target
+        uses: useblacksmith/stickydisk@v1
+        with:
+          key: ${{ github.repository }}-cargo-target-differential
+          path: target
+      - if: steps.changes.outputs.relevant == 'true'
+        name: Cache valkey-server
+        id: valkey-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/valkey
+          key: valkey-${{ env.VALKEY_VERSION }}-${{ runner.os }}-${{ runner.arch }}
+      - if: steps.changes.outputs.relevant == 'true' && steps.valkey-cache.outputs.cache-hit != 'true'
+        name: Build valkey-server
+        run: |
+          git clone --depth 1 --branch "$VALKEY_VERSION" https://github.com/valkey-io/valkey "$RUNNER_TEMP/valkey-src"
+          make -C "$RUNNER_TEMP/valkey-src" -j"$(nproc)" BUILD_TLS=no MALLOC=libc
+          mkdir -p ~/valkey
+          cp "$RUNNER_TEMP/valkey-src/src/valkey-server" ~/valkey/
+      - if: steps.changes.outputs.relevant == 'true'
+        name: Differential tests
+        run: |
+          export INVAR_VALKEY_SERVER="$HOME/valkey/valkey-server"
+          "$INVAR_VALKEY_SERVER" --version
+          cargo test --no-fail-fast --test list_differential --test stream_differential
