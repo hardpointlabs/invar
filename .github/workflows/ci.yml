@@ -98,6 +98,7 @@ jobs:
     # Compares the list and stream commands with stock Valkey on generated
     # command sequences (tests/*_differential.rs). Runs after the build and
     # tests pass. INVAR_VALKEY_SERVER makes a missing server a failure here.
+    # VALKEY_VERSION must be one the setup action has a build of.
     # Advisory until the divergences it finds are fixed (#238-#250, #236);
     # then drop continue-on-error and make it a required check.
     needs: test
@@ -144,22 +145,16 @@ jobs:
           key: ${{ github.repository }}-cargo-target-differential
           path: target
       - if: steps.changes.outputs.relevant == 'true'
-        name: Cache valkey-server
-        id: valkey-cache
-        uses: actions/cache@v4
+        name: Install valkey-server
+        # Prebuilt binaries of upstream Valkey, checksummed by the action.
+        uses: shogo82148/actions-setup-redis@6271850858c90683f669ba2e66eb4bd2100c5d99 # v1.66.0
         with:
-          path: ~/valkey
-          key: valkey-${{ env.VALKEY_VERSION }}-${{ runner.os }}-${{ runner.arch }}
-      - if: steps.changes.outputs.relevant == 'true' && steps.valkey-cache.outputs.cache-hit != 'true'
-        name: Build valkey-server
-        run: |
-          git clone --depth 1 --branch "$VALKEY_VERSION" https://github.com/valkey-io/valkey "$RUNNER_TEMP/valkey-src"
-          make -C "$RUNNER_TEMP/valkey-src" -j"$(nproc)" BUILD_TLS=no MALLOC=libc
-          mkdir -p ~/valkey
-          cp "$RUNNER_TEMP/valkey-src/src/valkey-server" ~/valkey/
+          distribution: valkey
+          redis-version: ${{ env.VALKEY_VERSION }}
+          auto-start: "false" # the tests start their own
       - if: steps.changes.outputs.relevant == 'true'
         name: Differential tests
         run: |
-          export INVAR_VALKEY_SERVER="$HOME/valkey/valkey-server"
+          export INVAR_VALKEY_SERVER=valkey-server # on PATH, from the step above
           "$INVAR_VALKEY_SERVER" --version
           cargo test --no-fail-fast --test list_differential --test stream_differential
