@@ -74,6 +74,10 @@ Tokio or other Invar internals, Rust-based unit tests are OK.
 * To run all Rust-based unit tests, run `cargo test --workspace`
 * To run al the unit tests + the integration tests, run `./run-tests.sh` from the project root
 * Ensure `cargo clippy` doesn't emit any warnings caused by your modifications
+* Differential tests in `./tests/*_differential.rs` send generated command sequences to Invar and to stock Valkey
+  and compare every reply. They're skipped unless `valkey-server` is on `PATH` or `INVAR_VALKEY_SERVER` names one,
+  e.g. `INVAR_VALKEY_SERVER=/path/to/valkey-server PROPTEST_CASES=2000 cargo test --test list_differential`. See
+  `./tests/common/mod.rs` for `INVAR_DIFF_SURVEY` and `INVAR_DIFF_MATCH`, which help triage what they find
 * `ANALYZE` cases in `./test/redis-commands.json` assert exact KV operation counts (RFC 0006). If a change alters
   how a command uses the store on purpose, update their expected counts in the same change
 

@@ -20,3 +20,6 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"]}
 [lints.rust]
 linker_messages = "allow"
 
+
+[dev-dependencies]
+proptest = "1.12.0"
