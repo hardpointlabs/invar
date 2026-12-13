@@ -1,4 +1,19 @@
 
+# [1.1.9](https://github.com/hardpointlabs/invar/compare/v1.1.8...v1.1.9) (2026-12-07)
+
+### Bug Fixes
+
+* **redis:** Support Lua 5.1's implicit vararg arg table in scripts ([0fdc05c](https://github.com/hardpointlabs/invar/commit/0fdc05c60d2c1dbd51bf948748fceea67b9700a3))
+
+
+### Features
+
+* **docdb:** Add a MongoDB wire protocol listener and the document crate ([4926506](https://github.com/hardpointlabs/invar/commit/4926506ab7dfcfefd80dd7cfb95fff7c206c9e53))
+* **document:** Add collections with get, insert, delete and scan ([4a14915](https://github.com/hardpointlabs/invar/commit/4a1491567c9b1bf8be7256a7b97860b57b4ba9b6))
+* **docdb:** Find, insert and delete with filters, cursors and zstd ([10df113](https://github.com/hardpointlabs/invar/commit/10df113efb6ec2c14f8ecf3d6d1b6e0ef7c33e8e))
+* **docdb:** Add listDatabases, listCollections, drop, dropDatabase and find sort ([da945d7](https://github.com/hardpointlabs/invar/commit/da945d7342068ee3611da4af37b0de0d7d4fc77a))
+
+
 # [1.1.8](https://github.com/hardpointlabs/invar/compare/v1.1.7...v1.1.8) (2026-12-03)
 
 ### Bug Fixes

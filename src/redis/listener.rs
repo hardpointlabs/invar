@@ -42,13 +42,12 @@ use tokio_util::codec::Framed;
 
 use crate::commands::enqueue_command;
 use crate::common::session::DEFAULT_CONFLICT_RETRY_COUNT;
-use crate::common::{Session, WatchRegistry};
+use crate::common::{RedisStore, Session, WatchRegistry};
 use crate::pubsub::{
     message_resp, pmessage_resp, psubscribe_resp, punsubscribe_resp, ssubscribe_resp,
     subscribe_resp, sunsubscribe_resp, unsubscribe_resp, ConnectionSubs, PubSubRegistry,
 };
 use crate::resp::{Protocol, RespDecoder, RespError, RespValue};
-use kv::kv::KeyValueStore;
 
 // ---------------------------------------------------------------------------
 // Listener
@@ -154,14 +153,14 @@ impl ClientStream for UnixStream {
 /// Accepts RESP connections on a TCP or Unix socket address.
 pub struct RedisListener {
     addr: ListenAddr,
-    store: Arc<dyn KeyValueStore>,
+    store: Arc<dyn RedisStore>,
     registry: Arc<WatchRegistry>,
     pubsub: Arc<PubSubRegistry>,
     conflict_retry_count: usize,
 }
 
 impl RedisListener {
-    pub fn new(addr: impl Into<ListenAddr>, store: Arc<dyn KeyValueStore>) -> Self {
+    pub fn new(addr: impl Into<ListenAddr>, store: Arc<dyn RedisStore>) -> Self {
         Self {
             addr: addr.into(),
             store,
@@ -219,7 +218,13 @@ impl RedisListener {
         crate::server::set_addr(actual);
         tracing::info!("Redis RESP listener on {actual}");
         loop {
-            let (socket, _peer) = listener.accept().await?;
+            let (socket, peer) = listener.accept().await?;
+            // Replies are flushed one at a time. With Nagle's algorithm on, a
+            // reply written while an earlier one is unacknowledged waits for
+            // the client's delayed ACK (~40 ms), stalling pipelined clients.
+            if let Err(e) = socket.set_nodelay(true) {
+                tracing::warn!(%peer, error = %e, "couldn't set TCP_NODELAY");
+            }
             self.spawn_conn(socket);
         }
     }
@@ -275,7 +280,7 @@ async fn remove_stale_socket(path: &Path) -> std::io::Result<()> {
 /// server would.
 async fn handle_connection<S: ClientStream>(
     socket: S,
-    store: Arc<dyn KeyValueStore>,
+    store: Arc<dyn RedisStore>,
     registry: Arc<WatchRegistry>,
     pubsub: Arc<PubSubRegistry>,
     conflict_retry_count: usize,
@@ -790,7 +795,7 @@ mod tests {
         (listener, addr)
     }
 
-    fn test_store() -> Arc<dyn KeyValueStore> {
+    fn test_store() -> Arc<dyn RedisStore> {
         crate::testutil::test_store()
     }
 

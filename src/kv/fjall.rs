@@ -271,27 +271,26 @@ impl Tx for FjallTx {
         drop(tx);
         Ok(Box::new(FjallIterator {
             iter: Some(Mutex::new(iter)),
-            reverse: false,
             cur: None,
             err: None,
+            rev: false,
         }))
     }
 
-    async fn new_reverse_range_iterator(
+    async fn new_range_iterator_rev(
         &self,
         start: Bound<&[u8]>,
         end: Bound<&[u8]>,
     ) -> Result<Box<dyn KeyValueIterator>, Error> {
         let range = (start, end);
         let tx = self.tx.lock().expect("fjall tx mutex poisoned");
-        // Fjall's iterators are double-ended: the same view, read from the back.
         let iter = tx.range::<&[u8], _>(&self.keyspace, range);
         drop(tx);
         Ok(Box::new(FjallIterator {
             iter: Some(Mutex::new(iter)),
-            reverse: true,
             cur: None,
             err: None,
+            rev: true,
         }))
     }
 
@@ -301,9 +300,9 @@ impl Tx for FjallTx {
         drop(tx);
         Ok(Box::new(FjallIterator {
             iter: Some(Mutex::new(iter)),
-            reverse: false,
             cur: None,
             err: None,
+            rev: false,
         }))
     }
 
@@ -327,14 +326,14 @@ impl Tx for FjallTx {
     }
 }
 
-/// Iterator over a prefix of the keyspace, seen through the enclosing
+/// Iterator over a range of the keyspace, seen through the enclosing
 /// transaction's snapshot. Expired entries are skipped transparently.
 struct FjallIterator {
     iter: Option<Mutex<Iter>>,
-    /// Reads from the back: descending key order.
-    reverse: bool,
     cur: Option<Item>,
     err: Option<Error>,
+    /// Yields keys in descending order (from the back of the range).
+    rev: bool,
 }
 
 #[async_trait]
@@ -349,7 +348,7 @@ impl KeyValueIterator for FjallIterator {
 
         loop {
             let iter = iter.get_mut().expect("fjall iter mutex poisoned");
-            let guard = if self.reverse {
+            let guard = if self.rev {
                 iter.next_back()
             } else {
                 iter.next()
@@ -521,7 +520,7 @@ mod tests {
             .expect("prefix iterator");
         assert_eq!(drain(prefix).await, expected, "prefix");
         let reverse = tx
-            .new_reverse_range_iterator(Bound::Included(b"p:"), Bound::Excluded(b"p;"))
+            .new_range_iterator_rev(Bound::Included(b"p:"), Bound::Excluded(b"p;"))
             .await
             .expect("reverse range iterator");
         let backwards: Vec<_> = expected.iter().rev().cloned().collect();
@@ -549,7 +548,7 @@ mod tests {
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
         let open = tx
-            .new_reverse_range_iterator(Bound::Included(b"p:"), Bound::Excluded(b"p;"))
+            .new_range_iterator_rev(Bound::Included(b"p:"), Bound::Excluded(b"p;"))
             .await
             .expect("reverse range iterator");
         tx.delete(b"p:e").expect("delete while open");
@@ -1068,7 +1067,7 @@ mod tests {
     /// A reverse range iterator yields the same keys as a forward one over
     /// the same bounds, last first.
     #[tokio::test]
-    async fn new_reverse_range_iterator_yields_the_range_backwards() {
+    async fn new_range_iterator_rev_yields_the_range_backwards() {
         let store = temp_store();
         for (k, v) in [("a", "1"), ("b", "2"), ("c", "3"), ("d", "4")] {
             write(&store, k.as_bytes(), v.as_bytes()).await;
@@ -1088,7 +1087,7 @@ mod tests {
         ];
         for (start, end, expected) in cases {
             let mut it = tx
-                .new_reverse_range_iterator(start, end)
+                .new_range_iterator_rev(start, end)
                 .await
                 .expect("iterator");
             let mut keys = Vec::new();

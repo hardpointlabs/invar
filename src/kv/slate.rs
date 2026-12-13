@@ -596,7 +596,7 @@ impl Tx for SlateTx {
         }))
     }
 
-    async fn new_reverse_range_iterator(
+    async fn new_range_iterator_rev(
         &self,
         start: Bound<&[u8]>,
         end: Bound<&[u8]>,
@@ -829,7 +829,7 @@ mod tests {
             .expect("prefix iterator");
         assert_eq!(drain(prefix).await, expected, "prefix");
         let reverse = tx
-            .new_reverse_range_iterator(Bound::Included(b"p:"), Bound::Excluded(b"p;"))
+            .new_range_iterator_rev(Bound::Included(b"p:"), Bound::Excluded(b"p;"))
             .await
             .expect("reverse range iterator");
         let backwards: Vec<_> = expected.iter().rev().cloned().collect();
@@ -857,7 +857,7 @@ mod tests {
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
         let open = tx
-            .new_reverse_range_iterator(Bound::Included(b"p:"), Bound::Excluded(b"p;"))
+            .new_range_iterator_rev(Bound::Included(b"p:"), Bound::Excluded(b"p;"))
             .await
             .expect("reverse range iterator");
         tx.delete(b"p:e").expect("delete while open");
@@ -1388,7 +1388,7 @@ mod tests {
     /// A reverse range iterator yields the same keys as a forward one over
     /// the same bounds, last first.
     #[tokio::test]
-    async fn new_reverse_range_iterator_yields_the_range_backwards() {
+    async fn new_range_iterator_rev_yields_the_range_backwards() {
         let store = in_memory().await;
         for (k, v) in [("a", "1"), ("b", "2"), ("c", "3"), ("d", "4")] {
             write(&store, k.as_bytes(), v.as_bytes()).await;
@@ -1408,7 +1408,7 @@ mod tests {
         ];
         for (start, end, expected) in cases {
             let mut it = tx
-                .new_reverse_range_iterator(start, end)
+                .new_range_iterator_rev(start, end)
                 .await
                 .expect("iterator");
             let mut keys = Vec::new();

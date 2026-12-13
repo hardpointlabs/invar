@@ -37,9 +37,8 @@ use crate::common::namespace::{
 };
 use crate::common::op::{err_resp, DbError, DbOp, DbResult, QueuedOp, WireOp};
 use crate::common::session::Session;
-use crate::common::{BlockingSignal, Claim, ValueType, WatchRegistry};
+use crate::common::{BlockingSignal, Claim, RedisStore, ValueType, WatchRegistry};
 use crate::resp::RespValue;
-use kv::kv::KeyValueStore;
 
 /// Metadata type byte stamped on the sentinel entry.
 const TYPE_STREAM: u8 = ValueType::Stream as u8;
@@ -64,8 +63,16 @@ pub struct StreamEntryId {
     seq: u64,
 }
 
+/// The reply to a stream ID argument that does not parse, as Redis words it.
+pub const INVALID_STREAM_ID: &str = "ERR Invalid stream ID specified as stream command argument";
+
 impl StreamEntryId {
     const ZERO: Self = Self { ms: 0, seq: 0 };
+    /// The largest possible ID, which `+` stands for at the start of a range.
+    const MAX: Self = Self {
+        ms: u64::MAX,
+        seq: u64::MAX,
+    };
 
     fn new(ms: u64, seq: u64) -> Self {
         Self { ms, seq }
@@ -84,12 +91,45 @@ impl StreamEntryId {
         format!("{}-{}", self.ms, self.seq)
     }
 
-    pub fn from_str_bytes(s: &[u8]) -> Option<Self> {
+    /// Parses `<ms>-<seq>`, or a bare `<ms>`, which stands for
+    /// `<ms>-<missing_seq>` as in Redis. `None` for anything else, including
+    /// `-` and `+`.
+    fn parse(s: &[u8], missing_seq: u64) -> Option<Self> {
         let s = std::str::from_utf8(s).ok()?;
-        let parts = s.split_once('-').expect("invalid string");
-        let ms = parts.0.parse::<u64>().ok()?;
-        let seq = parts.1.parse::<u64>().ok()?;
+        let (ms, seq) = match s.split_once('-') {
+            Some((ms, seq)) => (ms.parse::<u64>().ok()?, seq.parse::<u64>().ok()?),
+            None => (s.parse::<u64>().ok()?, missing_seq),
+        };
         Some(Self { ms, seq })
+    }
+
+    /// Parses a stream ID argument: `<ms>-<seq>`, or a bare `<ms>`, which
+    /// stands for `<ms>-0`. `None` if it is not a valid ID.
+    pub fn from_str_bytes(s: &[u8]) -> Option<Self> {
+        Self::parse(s, 0)
+    }
+}
+
+/// Parses the start of an `XRANGE`/`XREVRANGE` range. `Some(None)` is `-`,
+/// an open start; `+` is the largest possible ID; a bare `<ms>` stands for
+/// `<ms>-0`. `None` if it is not a valid ID.
+pub fn parse_range_start(s: &[u8]) -> Option<Option<StreamEntryId>> {
+    match s {
+        b"-" => Some(None),
+        b"+" => Some(Some(StreamEntryId::MAX)),
+        _ => Some(Some(StreamEntryId::parse(s, 0)?)),
+    }
+}
+
+/// Parses the end of an `XRANGE`/`XREVRANGE` range. `Some(None)` is `+`, an
+/// open end; `-` is the smallest ID, `0-0`; a bare `<ms>` stands for the last
+/// ID of that millisecond, `<ms>-18446744073709551615`. `None` if it is not a
+/// valid ID.
+pub fn parse_range_end(s: &[u8]) -> Option<Option<StreamEntryId>> {
+    match s {
+        b"+" => Some(None),
+        b"-" => Some(Some(StreamEntryId::ZERO)),
+        _ => Some(Some(StreamEntryId::parse(s, u64::MAX)?)),
     }
 }
 
@@ -200,7 +240,7 @@ fn entry_prefix(node_prefix: &[u8], version: u64) -> Vec<u8> {
 fn entry_id_from_key(key: &[u8], prefix_len: usize) -> Option<StreamEntryId> {
     let suffix = key.get(prefix_len..)?;
     let s = std::str::from_utf8(suffix).ok()?;
-    let parts = s.split_once('-').expect("invalid string");
+    let parts = s.split_once('-')?;
     let ms_s = parts.0;
     let seq_s = parts.1;
     let ms = ms_s.trim_start_matches('0').parse::<u64>().unwrap_or(0);
@@ -222,11 +262,20 @@ fn range_start_bound(
 }
 
 /// Returns the `Bound` for the end of an entry range. If `id` is `None`,
-/// the range extends to the end of the keyspace.
+/// the range extends to the end of the version prefix: it excludes the
+/// prefix with its trailing `:` replaced by `;`, the next byte, which sorts
+/// after every entry key of this version and before any other key. A
+/// descending scan starts at this bound, so it must not run past the stream.
 fn range_end_bound(node_prefix: &[u8], version: u64, id: Option<&StreamEntryId>) -> Bound<Vec<u8>> {
     match id {
         Some(id) => Bound::Included(entry_key(node_prefix, version, id)),
-        None => Bound::Unbounded,
+        None => {
+            let mut end = entry_prefix(node_prefix, version);
+            if let Some(last) = end.last_mut() {
+                *last = b':' + 1;
+            }
+            Bound::Excluded(end)
+        }
     }
 }
 
@@ -324,8 +373,16 @@ fn entry_resp(id: &StreamEntryId, fields: &[(Vec<u8>, Vec<u8>)]) -> RespValue {
     RespValue::Array(Some(items))
 }
 
+/// Where a read of a stream's entries starts: at `start`, but never below the
+/// stream's `first_id`. Every entry below `first_id` has been deleted, so
+/// starting there skips only the tombstones trims and deletes left behind.
+fn scan_floor(start: Option<StreamEntryId>, meta: &StreamMeta) -> StreamEntryId {
+    start.unwrap_or(StreamEntryId::ZERO).max(meta.first_id)
+}
+
 /// Shared range-scan logic used by XRANGE, XREVRANGE, and XREAD.
-/// Returns entries in ascending ID order.
+/// Returns at most `count` entries in ascending ID order, or, with
+/// `descending`, the last `count` entries of the range in descending order.
 async fn scan_entries(
     tx: &dyn Tx,
     node_prefix: &[u8],
@@ -333,14 +390,24 @@ async fn scan_entries(
     start: Option<&StreamEntryId>,
     end: Option<&StreamEntryId>,
     count: usize,
+    descending: bool,
 ) -> Result<Vec<(StreamEntryId, Vec<(Vec<u8>, Vec<u8>)>)>, DbError> {
+    if let (Some(start), Some(end)) = (start, end) {
+        if start > end {
+            return Ok(Vec::new());
+        }
+    }
     let prefix = entry_prefix(node_prefix, version);
     let prefix_len = prefix.len();
     let s = range_start_bound(node_prefix, version, start);
     let e = range_end_bound(node_prefix, version, end);
     let s_ref = s.as_ref().map(|v| v.as_slice());
     let e_ref = e.as_ref().map(|v| v.as_slice());
-    let mut it = tx.new_range_iterator(s_ref, e_ref).await?;
+    let mut it = if descending {
+        tx.new_range_iterator_rev(s_ref, e_ref).await?
+    } else {
+        tx.new_range_iterator(s_ref, e_ref).await?
+    };
     let mut results = Vec::new();
     while it.next().await {
         if let Some(item) = it.item() {
@@ -505,12 +572,16 @@ pub fn xread(
 }
 
 /// `XDEL key id [id ...]`
-pub fn xdel(session: &Session, key: &[u8], ids: &[StreamEntryId]) -> QueuedOp {
+///
+/// `ids` is `None` when an ID argument did not parse. As in Redis, the key is
+/// checked first: a missing key replies 0 and another type WRONGTYPE, before
+/// the invalid ID error.
+pub fn xdel(session: &Session, key: &[u8], ids: Option<&[StreamEntryId]>) -> QueuedOp {
     QueuedOp {
         db_op: Box::new(XDelOp {
             public_key: session.public_key(key),
             node_prefix: session.private_key(key),
-            ids: ids.to_vec(),
+            ids: ids.map(<[StreamEntryId]>::to_vec),
         }),
         wire_op: Box::new(IntWire),
         is_mutating: true,
@@ -598,6 +669,10 @@ struct XAddResult {
     claim: Claim,
 }
 
+/// The result of an `XADD NOMKSTREAM` on a missing key: nothing was added,
+/// so there is no ID to reply with and no reader to wake.
+struct XAddNoStream;
+
 struct XAddOp {
     public_key: Vec<u8>,
     node_prefix: Vec<u8>,
@@ -628,32 +703,47 @@ impl DbOp for XAddOp {
         let field_values = self.field_values.clone();
         let registry = self.registry.clone();
         Box::pin(async move {
+            // 0-0 is checked before the key, as Redis does: it is never a
+            // valid ID, whatever the key holds or whether it exists. An
+            // emptied stream keeps its last ID, so 0-0 would otherwise get
+            // the "equal or smaller" error instead.
+            if explicit_id == Some(StreamEntryId::ZERO) {
+                return Err(DbError::Redis(
+                    "The ID specified in XADD must be greater than 0-0".to_string(),
+                ));
+            }
             let node_prefix = resolve_prefix_for_write(tx, &public_key, &node_prefix).await?;
             let mut meta = match read_sentinel(tx, &public_key).await {
                 Ok(m) => m,
                 Err(DbError::Kv(KvError::KeyNotFound)) => {
+                    // NOMKSTREAM on a missing key adds nothing and replies
+                    // nil, as in Redis.
                     if nomkstream {
-                        return Err(DbError::Redis("no such key".to_string()));
+                        let result: DbResult = Box::new(XAddNoStream);
+                        return Ok(result);
                     }
                     StreamMeta::new()
                 }
                 Err(e) => return Err(e),
             };
 
+            // No ID is left above the largest possible one, whether given or
+            // generated.
+            if meta.last_id == StreamEntryId::MAX {
+                return Err(DbError::Redis(
+                    "The stream has exhausted the last possible ID, unable to add more items"
+                        .to_string(),
+                ));
+            }
+
             // Resolve entry ID.
             let id = match explicit_id {
                 Some(id) => {
-                    if id.ms <= meta.last_id.ms
-                        && id.seq <= meta.last_id.seq
-                        && !(id.ms == 0 && id.seq == 0 && meta.last_id == StreamEntryId::ZERO)
-                    {
+                    // Compare whole IDs, in (ms, seq) order: 4-9 is below 5-3.
+                    if id <= meta.last_id {
                         return Err(DbError::Redis(
-                            "ERR The ID specified in XADD is equal or smaller than the target stream top item".to_string(),
-                        ));
-                    }
-                    if id == StreamEntryId::ZERO {
-                        return Err(DbError::Redis(
-                            "ERR The ID specified in XADD must be greater than 0-0".to_string(),
+                            "The ID specified in XADD is equal or smaller than the target stream top item"
+                                .to_string(),
                         ));
                     }
                     id
@@ -663,7 +753,9 @@ impl DbOp for XAddOp {
                     if now > meta.last_id.ms {
                         StreamEntryId::new(now, 0)
                     } else {
-                        StreamEntryId::new(meta.last_id.ms, meta.last_id.seq + 1)
+                        // Carries into the millisecond part when the
+                        // sequence is used up; the last ID is below MAX here.
+                        bump_seq(meta.last_id)
                     }
                 }
             };
@@ -671,7 +763,7 @@ impl DbOp for XAddOp {
             // Parse field-value pairs.
             if !field_values.len().is_multiple_of(2) {
                 return Err(DbError::Redis(
-                    "ERR wrong number of arguments for XADD".to_string(),
+                    "wrong number of arguments for XADD".to_string(),
                 ));
             }
             let fields: Vec<(Vec<u8>, Vec<u8>)> = field_values
@@ -708,7 +800,10 @@ impl DbOp for XAddOp {
             meta.count += 1;
             meta.entries_added += 1;
             meta.last_id = id;
-            if is_first {
+            // `first_id` must never be above a live entry: scans and trims
+            // start there. An ID below it is possible after XSETID lowered
+            // the last ID.
+            if is_first || id < meta.first_id {
                 meta.first_id = id;
             }
             write_sentinel(tx, &public_key, &meta, &node_prefix).await?;
@@ -803,18 +898,26 @@ impl DbOp for XRangeOp {
                 }
                 Err(e) => return Err(e),
             };
-            let mut entries = scan_entries(
+            // An empty stream has no entries to scan for, only tombstones.
+            if meta.count == 0 {
+                #[allow(clippy::box_default)]
+                let result: DbResult =
+                    Box::new(Vec::<(StreamEntryId, Vec<(Vec<u8>, Vec<u8>)>)>::new());
+                return Ok(result);
+            }
+            let start = scan_floor(start, &meta);
+            // XREVRANGE scans backward from the end of the range, so COUNT
+            // keeps the newest entries.
+            let entries = scan_entries(
                 tx,
                 &node_prefix,
                 meta.version,
-                start.as_ref(),
+                Some(&start),
                 end.as_ref(),
                 count,
+                reverse,
             )
             .await?;
-            if reverse {
-                entries.reverse();
-            }
             let result: DbResult = Box::new(entries);
             Ok(result)
         })
@@ -831,7 +934,7 @@ struct XReadStream {
 }
 
 struct XReadOp {
-    store: Arc<dyn KeyValueStore>,
+    store: Arc<dyn RedisStore>,
     registry: Arc<WatchRegistry>,
     streams: Vec<XReadStream>,
     ids: Vec<Option<StreamEntryId>>,
@@ -911,9 +1014,15 @@ async fn read_streams(
             }
             Err(e) => return Err(e),
         };
+        // An empty stream has no entries to scan for, only tombstones.
+        if meta.count == 0 {
+            results.push((stream.name.clone(), Vec::new()));
+            continue;
+        }
         // scan_entries is inclusive on the start bound, so bump seq by 1 to
-        // start from the next possible entry after `id_arg`.
-        let scan_start = id_arg.map(bump_seq);
+        // start from the next possible entry after `id_arg`, and never below
+        // the first live entry.
+        let scan_start = Some(scan_floor(id_arg.map(bump_seq), &meta));
         let node_prefix = resolve_prefix(tx, &stream.public_key, &stream.node_prefix).await?;
         let entries = scan_entries(
             tx,
@@ -922,6 +1031,7 @@ async fn read_streams(
             scan_start.as_ref(),
             None,
             count,
+            false,
         )
         .await?;
         results.push((stream.name.clone(), entries));
@@ -1031,7 +1141,8 @@ impl DbOp for XReadOp {
 struct XDelOp {
     public_key: Vec<u8>,
     node_prefix: Vec<u8>,
-    ids: Vec<StreamEntryId>,
+    /// `None` when an ID argument is invalid.
+    ids: Option<Vec<StreamEntryId>>,
 }
 
 impl DbOp for XDelOp {
@@ -1049,13 +1160,22 @@ impl DbOp for XDelOp {
                 }
                 Err(e) => return Err(e),
             };
+            // Every ID is checked before any is deleted.
+            let Some(ids) = ids else {
+                // `DbError::Redis` adds the "ERR " prefix back.
+                return Err(DbError::Redis(
+                    INVALID_STREAM_ID["ERR ".len()..].to_string(),
+                ));
+            };
             let mut deleted = 0i64;
+            let mut deleted_first = false;
             for id in &ids {
                 let key = entry_key(&node_prefix, meta.version, id);
                 match tx.get(&key).await {
                     Ok(_) => {
                         tx.delete(&key)?;
                         deleted += 1;
+                        deleted_first |= *id == meta.first_id;
                         meta.count = meta.count.saturating_sub(1);
                         if *id > meta.max_deleted_id {
                             meta.max_deleted_id = *id;
@@ -1065,10 +1185,27 @@ impl DbOp for XDelOp {
                     Err(e) => return Err(e.into()),
                 }
             }
-            // Recompute first_id / last_id if the stream is now empty.
+            // An emptied stream has no first entry, but keeps its last
+            // generated ID so that new IDs stay above every ID it issued.
             if meta.count == 0 {
                 meta.first_id = StreamEntryId::ZERO;
-                meta.last_id = StreamEntryId::ZERO;
+            } else if deleted_first {
+                // The first entry is gone: the next live one takes its place.
+                // The scan sees this transaction's deletes, so it skips the
+                // entries just deleted.
+                let next = scan_entries(
+                    tx,
+                    &node_prefix,
+                    meta.version,
+                    Some(&bump_seq(meta.first_id)),
+                    None,
+                    1,
+                    false,
+                )
+                .await?;
+                if let Some((id, _)) = next.first() {
+                    meta.first_id = *id;
+                }
             }
             write_sentinel(tx, &public_key, &meta, &node_prefix).await?;
             let result: DbResult = Box::new(deleted);
@@ -1129,13 +1266,19 @@ async fn do_trim(
         if meta.count <= limit {
             return Ok(());
         }
-        // Delete the oldest (count - limit) entries.
+        // Delete the oldest (count - limit) entries. The scan starts at
+        // `first_id`, so it does not step over the tombstones earlier trims
+        // left below it, and stops at the first entry kept.
         let to_remove = meta.count - limit;
         let prefix = entry_prefix(node_prefix, meta.version);
         let prefix_len = prefix.len();
-        let prefix_ref: &[u8] = &prefix;
+        let start = range_start_bound(node_prefix, meta.version, Some(&meta.first_id));
+        let end = range_end_bound(node_prefix, meta.version, None);
         let mut it = tx
-            .new_range_iterator(Bound::Included(prefix_ref), Bound::Unbounded)
+            .new_range_iterator(
+                start.as_ref().map(|v| v.as_slice()),
+                end.as_ref().map(|v| v.as_slice()),
+            )
             .await?;
         let mut keys_to_delete: Vec<Vec<u8>> = Vec::new();
         let mut first_kept: Option<StreamEntryId> = None;
@@ -1148,8 +1291,9 @@ async fn do_trim(
                 seen += 1;
                 if seen <= to_remove {
                     keys_to_delete.push(item.key().to_vec());
-                } else if first_kept.is_none() {
+                } else {
                     first_kept = entry_id_from_key(item.key(), prefix_len);
+                    break;
                 }
             }
         }
@@ -1166,9 +1310,9 @@ async fn do_trim(
         if let Some(id) = first_kept {
             meta.first_id = id;
         }
+        // Emptied: no first entry, but the last generated ID is kept.
         if meta.count == 0 {
             meta.first_id = StreamEntryId::ZERO;
-            meta.last_id = StreamEntryId::ZERO;
         }
     }
 
@@ -1176,42 +1320,52 @@ async fn do_trim(
         if meta.count == 0 {
             return Ok(());
         }
-        // Delete all entries with ID < min_id.
-        let prefix = entry_prefix(node_prefix, meta.version);
-        let min_key = entry_key(node_prefix, meta.version, &min);
-        let prefix_ref: &[u8] = &prefix;
-        let min_key_ref: &[u8] = &min_key;
-        let mut it = tx
-            .new_range_iterator(Bound::Included(prefix_ref), Bound::Excluded(min_key_ref))
-            .await?;
+        // Delete all entries with ID < min_id. They all lie in
+        // [first_id, min_id), so the scan starts at `first_id` and skips the
+        // tombstones earlier trims left below it; when min_id <= first_id
+        // there is nothing to delete. The scan goes on to the first entry
+        // kept, which becomes the stream's first entry.
         let mut keys_to_delete: Vec<Vec<u8>> = Vec::new();
-        while it.next().await {
-            if let Some(item) = it.item() {
-                keys_to_delete.push(item.key().to_vec());
+        let mut first_kept: Option<StreamEntryId> = None;
+        if min > meta.first_id {
+            let prefix_len = entry_prefix(node_prefix, meta.version).len();
+            let start = range_start_bound(node_prefix, meta.version, Some(&meta.first_id));
+            let end = range_end_bound(node_prefix, meta.version, None);
+            let min_key = entry_key(node_prefix, meta.version, &min);
+            let mut it = tx
+                .new_range_iterator(
+                    start.as_ref().map(|v| v.as_slice()),
+                    end.as_ref().map(|v| v.as_slice()),
+                )
+                .await?;
+            while it.next().await {
+                if let Some(item) = it.item() {
+                    if item.key() >= min_key.as_slice() {
+                        first_kept = entry_id_from_key(item.key(), prefix_len);
+                        break;
+                    }
+                    keys_to_delete.push(item.key().to_vec());
+                }
             }
-        }
-        let err = it.err().cloned();
-        if let Some(e) = err {
+            let err = it.err().cloned();
+            if let Some(e) = err {
+                it.close().await?;
+                return Err(DbError::Kv(e));
+            }
             it.close().await?;
-            return Err(DbError::Kv(e));
         }
-        it.close().await?;
         let removed = keys_to_delete.len() as u64;
         for key in &keys_to_delete {
             tx.delete(key)?;
         }
         meta.count = meta.count.saturating_sub(removed);
-        // Recompute first_id from the scan range's exclusive end if needed.
+        // Emptied: no first entry, but the last generated ID is kept.
         if meta.count == 0 {
             meta.first_id = StreamEntryId::ZERO;
-            meta.last_id = StreamEntryId::ZERO;
-        } else if removed > 0 {
-            // The first live entry is now the first one >= min_id.
-            meta.first_id = min;
+        } else if let Some(id) = first_kept {
+            meta.first_id = id;
         }
-        if min > meta.max_deleted_id {
-            meta.max_deleted_id = min;
-        }
+        // Unlike XDEL, a trim leaves `max_deleted_id` alone, as in Redis.
     }
 
     Ok(())
@@ -1231,12 +1385,40 @@ impl DbOp for XSetIdOp {
         let node_prefix = self.node_prefix.clone();
         let last_id = self.last_id;
         Box::pin(async move {
-            let node_prefix = resolve_prefix_for_write(tx, &public_key, &node_prefix).await?;
+            // As in Redis, XSETID needs an existing stream: it never creates
+            // one.
             let mut meta = match read_sentinel(tx, &public_key).await {
                 Ok(m) => m,
-                Err(DbError::Kv(KvError::KeyNotFound)) => StreamMeta::new(),
+                Err(DbError::Kv(KvError::KeyNotFound)) => {
+                    return Err(DbError::Redis("no such key".to_string()));
+                }
                 Err(e) => return Err(e),
             };
+            let node_prefix = resolve_prefix_for_write(tx, &public_key, &node_prefix).await?;
+            // Nor below the largest ID XDEL removed, or XADD could hand that
+            // ID out again. Checked before the newest entry, as in Redis.
+            if last_id < meta.max_deleted_id {
+                return Err(DbError::Redis(
+                    "The ID specified in XSETID is smaller than current max_deleted_entry_id"
+                        .to_string(),
+                ));
+            }
+            // The last ID may not go below the newest entry, or XADD could
+            // then add entries out of order. It may go below the last ID
+            // when trims, which leave `max_deleted_id` alone, removed the
+            // newest entries.
+            if meta.count > 0 {
+                let newest =
+                    scan_entries(tx, &node_prefix, meta.version, None, None, 1, true).await?;
+                if let Some((top, _)) = newest.first() {
+                    if last_id < *top {
+                        return Err(DbError::Redis(
+                            "The ID specified in XSETID is smaller than the target stream top item"
+                                .to_string(),
+                        ));
+                    }
+                }
+            }
             meta.last_id = last_id;
             write_sentinel(tx, &public_key, &meta, &node_prefix).await?;
             let result: DbResult = Box::new(());
@@ -1255,7 +1437,13 @@ impl DbOp for XInfoStreamOp {
     fn run<'a>(&'a self, tx: &'a dyn Tx) -> BoxFuture<'a, Result<DbResult, DbError>> {
         let public_key = self.public_key.clone();
         Box::pin(async move {
-            let meta = read_sentinel(tx, &public_key).await?;
+            let meta = match read_sentinel(tx, &public_key).await {
+                Ok(m) => m,
+                Err(DbError::Kv(KvError::KeyNotFound)) => {
+                    return Err(DbError::Redis("no such key".to_string()));
+                }
+                Err(e) => return Err(e),
+            };
             let result: DbResult = Box::new(meta);
             Ok(result)
         })
@@ -1298,6 +1486,7 @@ struct XAddWire;
 impl WireOp for XAddWire {
     fn reply(&self, result: Result<DbResult, DbError>) -> RespValue {
         match result {
+            Ok(res) if res.is::<XAddNoStream>() => RespValue::BulkString(None),
             Ok(res) => match res.downcast::<XAddResult>() {
                 Ok(xadd) => {
                     xadd.claim.wake();
@@ -1447,11 +1636,11 @@ mod tests {
 
     /// Like [`exec`] but takes owned data so it can be spawned as a `'static`
     /// task (needed for blocking-read tests).
-    async fn exec_owned(op: QueuedOp, store: Arc<dyn KeyValueStore>) -> RespValue {
+    async fn exec_owned(op: QueuedOp, store: Arc<dyn RedisStore>) -> RespValue {
         crate::testutil::resp2(exec_owned_raw(op, store).await)
     }
 
-    async fn exec_owned_raw(op: QueuedOp, store: Arc<dyn KeyValueStore>) -> RespValue {
+    async fn exec_owned_raw(op: QueuedOp, store: Arc<dyn RedisStore>) -> RespValue {
         let tx = store
             .begin(op.is_mutating, TxIsolation::Snapshot)
             .await
@@ -1566,7 +1755,7 @@ mod tests {
 
         // Writes.
         both(&legacy, &ns, |s| add(s, "5-1", "e")).await;
-        both(&legacy, &ns, |s| xdel(s, b"st", &[id("2-1")])).await;
+        both(&legacy, &ns, |s| xdel(s, b"st", Some(&[id("2-1")]))).await;
         both(&legacy, &ns, |s| xsetid(s, b"st", id("99-0"))).await;
         both(&legacy, &ns, |s| xtrim_maxlen(s, b"st", 3)).await;
         both(&legacy, &ns, |s| xtrim_minid(s, b"st", id("4-1"))).await;
@@ -1590,7 +1779,6 @@ mod tests {
     async fn every_command_that_creates_a_stream_gives_it_a_namespace() {
         let s = test_session();
         crate::testutil::exec(&s, add(&s, "1-1", "a")).await;
-        crate::testutil::exec(&s, xsetid(&s, b"by_xsetid", id("5-0"))).await;
         crate::testutil::exec(
             &s,
             xadd(
@@ -1634,8 +1822,6 @@ mod tests {
             );
             assert!(seen.insert(ns), "{key}: namespaces must be unique");
         }
-        // XSETID on a missing key makes an empty stream, which still records a namespace.
-        assert!(seen.insert(crate::testutil::namespace_of(&s, b"by_xsetid").await));
     }
 
     #[tokio::test]
@@ -1743,7 +1929,10 @@ mod tests {
         exec(&session, xadd(&session, b"s", false, None, None, id, fv)).await;
         let r = exec(&session, xadd(&session, b"s", false, None, None, id, fv)).await;
         let err = expect_error(&r);
-        assert!(err.starts_with(b"ERR"), "expected ERR, got {err:?}");
+        assert_eq!(
+            err.as_ref(),
+            b"ERR The ID specified in XADD is equal or smaller than the target stream top item"
+        );
     }
 
     #[tokio::test]
@@ -1763,7 +1952,10 @@ mod tests {
         )
         .await;
         let err = expect_error(&r);
-        assert!(err.starts_with(b"ERR"));
+        assert_eq!(
+            err.as_ref(),
+            b"ERR The ID specified in XADD must be greater than 0-0"
+        );
     }
 
     #[tokio::test]
@@ -1782,8 +1974,20 @@ mod tests {
             ),
         )
         .await;
-        let err = expect_error(&r);
-        assert!(err.starts_with(b"ERR no such key"));
+        // Nil, as in Redis (#246), and no stream is created.
+        assert_eq!(r, RespValue::BulkString(None));
+        assert_eq!(
+            exec(&session, xlen(&session, b"s")).await,
+            RespValue::Integer(0)
+        );
+        assert_eq!(
+            exec(
+                &session,
+                crate::keys::exists(&session, &[Bytes::from_static(b"s")])
+            )
+            .await,
+            RespValue::Integer(0)
+        );
     }
 
     #[tokio::test]
@@ -2131,7 +2335,11 @@ mod tests {
             ),
         )
         .await;
-        let r = exec(&session, xdel(&session, b"s", &[StreamEntryId::new(2, 0)])).await;
+        let r = exec(
+            &session,
+            xdel(&session, b"s", Some(&[StreamEntryId::new(2, 0)])),
+        )
+        .await;
         assert_eq!(expect_int(&r), 1);
         assert_eq!(expect_int(&exec(&session, xlen(&session, b"s")).await), 2);
         let r = exec(&session, xrange(&session, b"s", None, None, 100)).await;
@@ -2158,7 +2366,11 @@ mod tests {
             ),
         )
         .await;
-        let r = exec(&session, xdel(&session, b"s", &[StreamEntryId::new(99, 0)])).await;
+        let r = exec(
+            &session,
+            xdel(&session, b"s", Some(&[StreamEntryId::new(99, 0)])),
+        )
+        .await;
         assert_eq!(expect_int(&r), 0);
         assert_eq!(expect_int(&exec(&session, xlen(&session, b"s")).await), 1);
     }
@@ -2180,7 +2392,11 @@ mod tests {
             ),
         )
         .await;
-        exec(&session, xdel(&session, b"s", &[StreamEntryId::new(1, 0)])).await;
+        exec(
+            &session,
+            xdel(&session, b"s", Some(&[StreamEntryId::new(1, 0)])),
+        )
+        .await;
         assert_eq!(expect_int(&exec(&session, xlen(&session, b"s")).await), 0);
     }
 
@@ -2316,8 +2532,28 @@ mod tests {
     // --- XSETID ---
 
     #[tokio::test]
-    async fn xsetid_creates_stream() {
+    async fn xsetid_on_a_missing_key_errors() {
         let session = test_session();
+        let r = exec(&session, xsetid(&session, b"s", StreamEntryId::new(100, 5))).await;
+        assert_eq!(expect_error(&r).as_ref(), b"ERR no such key");
+        assert_eq!(
+            crate::testutil::stored_type_byte(&session, &session.public_key(b"s")).await,
+            None,
+            "XSETID must not create a stream"
+        );
+    }
+
+    #[tokio::test]
+    async fn xsetid_on_an_empty_stream_sets_the_base_for_xadd() {
+        let session = test_session();
+        let fv = &[Bytes::from_static(b"f"), Bytes::from_static(b"v")];
+        let one = Some(StreamEntryId::new(1, 0));
+        exec(&session, xadd(&session, b"s", false, None, None, one, fv)).await;
+        exec(
+            &session,
+            xdel(&session, b"s", Some(&[StreamEntryId::new(1, 0)])),
+        )
+        .await;
         let r = exec(&session, xsetid(&session, b"s", StreamEntryId::new(100, 5))).await;
         assert_eq!(r, RespValue::SimpleString(Bytes::from_static(b"OK")));
         assert_eq!(expect_int(&exec(&session, xlen(&session, b"s")).await), 0);

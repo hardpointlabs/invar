@@ -54,6 +54,12 @@ function unsupported(cmd: string[]): boolean {
     (name === "XREAD" && cmd.some((a) => a.toUpperCase() === "BLOCK"));
 }
 
+// Whether an expectation has an error inside an array (EXEC, ANALYZE of a
+// failing command). JSON has no error value, so these can't be checked here.
+function nestsError(value: unknown): boolean {
+  return Array.isArray(value) && value.some((v) => isErrorMarker(v) || nestsError(v));
+}
+
 function isErrorMarker(value: unknown): boolean {
   return value !== null && typeof value === "object" && !Array.isArray(value) &&
     "error" in value;
@@ -123,7 +129,10 @@ for (const encoding of [false, "base64"] as const) {
     const failures: string[] = [];
     let skipped = 0;
     for (const tc of testCases) {
-      if (DEPENDS_ON_SKIPPED.has(tc.name) || [tc.command, ...(tc.setup ?? [])].some(unsupported)) {
+      if (
+        DEPENDS_ON_SKIPPED.has(tc.name) || nestsError(tc.expected) ||
+        [tc.command, ...(tc.setup ?? [])].some(unsupported)
+      ) {
         skipped++;
         continue;
       }
@@ -147,7 +156,7 @@ for (const encoding of [false, "base64"] as const) {
       }
     }
 
-    console.log(`ran ${testCases.length - skipped}, skipped ${skipped} connection-bound cases`);
+    console.log(`ran ${testCases.length - skipped}, skipped ${skipped} cases that need a connection or nest an error`);
     for (const f of failures) console.error(`FAILED: ${f}`);
     assertEquals(failures.length, 0, `${failures.length} case(s) failed`);
   });
