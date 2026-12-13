@@ -1371,9 +1371,18 @@ impl DbOp for XSetIdOp {
                 Err(e) => return Err(e),
             };
             let node_prefix = resolve_prefix_for_write(tx, &public_key, &node_prefix).await?;
+            // Nor below the largest ID XDEL removed, or XADD could hand that
+            // ID out again. Checked before the newest entry, as in Redis.
+            if last_id < meta.max_deleted_id {
+                return Err(DbError::Redis(
+                    "The ID specified in XSETID is smaller than current max_deleted_entry_id"
+                        .to_string(),
+                ));
+            }
             // The last ID may not go below the newest entry, or XADD could
             // then add entries out of order. It may go below the last ID
-            // when the newest entries have been deleted.
+            // when trims, which leave `max_deleted_id` alone, removed the
+            // newest entries.
             if meta.count > 0 {
                 let newest =
                     scan_entries(tx, &node_prefix, meta.version, None, None, 1, true).await?;

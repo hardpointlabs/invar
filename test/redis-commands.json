@@ -3238,11 +3238,38 @@
   {
     "name": "XSETID between the newest entry and the last ID",
     "command": ["XSETID", "stream_setid_between", "15-0"],
+    "expected": "The ID specified in XSETID is smaller than current max_deleted_entry_id",
+    "type": "error",
+    "version": "7.0.0",
+    "description": "After the newest entry is deleted, the last ID may not go below it again (#248)",
+    "setup": [["DEL", "stream_setid_between"], ["XADD", "stream_setid_between", "10-0", "f", "a"], ["XADD", "stream_setid_between", "20-0", "f", "b"], ["XDEL", "stream_setid_between", "20-0"]]
+  },
+  {
+    "name": "XSETID below max-deleted-entry-id leaves the last ID",
+    "command": ["XADD", "stream_setid_maxdel_kept", "20-0", "f", "c"],
+    "expected": "equal or smaller than the target stream top item",
+    "type": "error",
+    "version": "7.0.0",
+    "description": "After a rejected XSETID, XADD does not hand out a deleted ID again (#248)",
+    "setup": [["DEL", "stream_setid_maxdel_kept"], ["XADD", "stream_setid_maxdel_kept", "1-0", "f", "a"], ["XADD", "stream_setid_maxdel_kept", "20-0", "f", "b"], ["XDEL", "stream_setid_maxdel_kept", "20-0"], ["XSETID", "stream_setid_maxdel_kept", "1-0"]]
+  },
+  {
+    "name": "XSETID equal to max-deleted-entry-id",
+    "command": ["XSETID", "stream_setid_maxdel_equal", "20-0"],
     "expected": "OK",
     "type": "simple_string",
-    "version": "5.0.0",
-    "description": "After the newest entry is deleted, the last ID may go down to the newest entry left",
-    "setup": [["DEL", "stream_setid_between"], ["XADD", "stream_setid_between", "10-0", "f", "a"], ["XADD", "stream_setid_between", "20-0", "f", "b"], ["XDEL", "stream_setid_between", "20-0"]]
+    "version": "7.0.0",
+    "description": "The last ID may equal the largest deleted ID",
+    "setup": [["DEL", "stream_setid_maxdel_equal"], ["XADD", "stream_setid_maxdel_equal", "10-0", "f", "a"], ["XADD", "stream_setid_maxdel_equal", "20-0", "f", "b"], ["XDEL", "stream_setid_maxdel_equal", "20-0"]]
+  },
+  {
+    "name": "XSETID below the last ID of a stream a trim emptied",
+    "command": ["XSETID", "stream_setid_trimmed", "15-0"],
+    "expected": "OK",
+    "type": "simple_string",
+    "version": "7.0.0",
+    "description": "A trim does not raise max-deleted-entry-id, so the last ID may go down after one (#247)",
+    "setup": [["DEL", "stream_setid_trimmed"], ["XADD", "stream_setid_trimmed", "10-0", "f", "a"], ["XADD", "stream_setid_trimmed", "20-0", "f", "b"], ["XTRIM", "stream_setid_trimmed", "MAXLEN", "0"]]
   },
   {
     "name": "XSETID on a missing key",
