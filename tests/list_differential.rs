@@ -15,7 +15,7 @@
 
 mod common;
 
-use common::{cases, check_case, Cmd, Value};
+use common::{cases, Cmd, Value};
 use proptest::prelude::*;
 use proptest::sample::select;
 
@@ -102,12 +102,8 @@ fn same(_: &[Vec<u8>], v: Value) -> Value {
     v
 }
 
-proptest! {
-    #![proptest_config(common::config())]
-
-    /// Every list command gives the same reply as Valkey, and leaves the same keys.
-    #[test]
-    fn list_commands_match_valkey(case in cases(command())) {
-        check_case(&case, &dump(), same)?;
-    }
+/// Every list command gives the same reply as Valkey, and leaves the same keys.
+#[test]
+fn list_commands_match_valkey() {
+    common::run(file!(), cases(command()), &dump(), same);
 }

@@ -22,7 +22,7 @@
 
 mod common;
 
-use common::{cases, check_case, Cmd, Value};
+use common::{cases, Cmd, Value};
 use proptest::prelude::*;
 use proptest::sample::select;
 
@@ -201,12 +201,8 @@ fn normalize(cmd: &[Vec<u8>], reply: Value) -> Value {
     Value::Array(Some(fields))
 }
 
-proptest! {
-    #![proptest_config(common::config())]
-
-    /// Every stream command gives the same reply as Valkey, and leaves the same keys.
-    #[test]
-    fn stream_commands_match_valkey(case in cases(command())) {
-        check_case(&case, &dump(), normalize)?;
-    }
+/// Every stream command gives the same reply as Valkey, and leaves the same keys.
+#[test]
+fn stream_commands_match_valkey() {
+    common::run(file!(), cases(command()), &dump(), normalize);
 }

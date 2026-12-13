@@ -5,8 +5,9 @@
 //! Invar is the `invar` binary of this package, started with the memory backend. Valkey is the
 //! `valkey-server` binary named by `INVAR_VALKEY_SERVER`, or else the one on `PATH`. If neither is
 //! available the tests are skipped, unless `INVAR_VALKEY_SERVER` is set, in which case a missing
-//! server is an error. CI sets it, so the check cannot silently disappear there. Both servers are
-//! started once per test binary on free local ports and stopped when it exits.
+//! server is an error. CI sets it, so the check cannot silently disappear there. Each test starts
+//! both servers on free local ports, runs every case against them, and stops them when it
+//! finishes, whether it passes or fails.
 //!
 //! The number of cases is controlled by `PROPTEST_CASES`. A failing case is shrunk to a minimal
 //! one, saved next to the test as `<test>.proptest-regressions` and replayed first on later runs.
@@ -22,16 +23,17 @@
 
 #![allow(dead_code)] // each test binary uses a different part of this module
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::fmt;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use proptest::prelude::*;
-use proptest::test_runner::TestCaseError;
+use proptest::test_runner::{TestCaseError, TestRunner};
 
 /// A reply, in either protocol. Both servers are always asked in the same protocol, so replies
 /// are compared exactly as parsed.
@@ -346,11 +348,10 @@ pub struct Pair {
     valkey: Server,
 }
 
-/// The servers shared by every case of this test binary, or `None` if there is no Valkey to
-/// compare against.
-pub fn servers() -> Option<&'static Mutex<Pair>> {
-    static PAIR: OnceLock<Option<Mutex<Pair>>> = OnceLock::new();
-    PAIR.get_or_init(|| {
+impl Pair {
+    /// Starts both servers, or returns `None` if there is no Valkey to compare against. Both are
+    /// stopped when the pair is dropped.
+    fn start() -> Option<Self> {
         let bin = valkey_server()?;
         let valkey = start_server(
             {
@@ -380,9 +381,32 @@ pub fn servers() -> Option<&'static Mutex<Pair>> {
             "invar",
         )
         .unwrap_or_else(|e| panic!("{e}"));
-        Some(Mutex::new(Pair { invar, valkey }))
-    })
-    .as_ref()
+        Some(Pair { invar, valkey })
+    }
+}
+
+/// Runs a differential test: every case `cases` generates is checked with [`check_case`] against
+/// a pair of servers started for this test, which are stopped when it finishes. Skipped if there
+/// is no Valkey. `source_file` is the test's `file!()`, next to which failures are saved.
+pub fn run(
+    source_file: &'static str,
+    cases: impl Strategy<Value = Case>,
+    dump: &[Cmd],
+    normalize: fn(&[Vec<u8>], Value) -> Value,
+) {
+    let Some(pair) = Pair::start() else {
+        eprintln!("skipping: no valkey-server (set INVAR_VALKEY_SERVER to enable)");
+        return;
+    };
+    let pair = RefCell::new(pair);
+    let mut runner = TestRunner::new(config(source_file));
+    let result = runner.run(&cases, |case| {
+        check_case(&mut pair.borrow_mut(), &case, dump, normalize)
+    });
+    drop(pair);
+    if let Err(e) = result {
+        panic!("{e}\n{runner}");
+    }
 }
 
 /// Starts a server whose command line ends with the option that takes its port (Invar's takes
@@ -439,19 +463,15 @@ impl fmt::Debug for Case {
 /// Runs `case` on both servers from an empty keyspace, then runs `dump` (commands that read back
 /// every key the case could have touched), and fails if any reply differs. `normalize` is applied
 /// to every reply from both servers before comparison, for replies that legitimately differ.
-pub fn check_case(
+fn check_case(
+    pair: &mut Pair,
     case: &Case,
     dump: &[Cmd],
     normalize: fn(&[Vec<u8>], Value) -> Value,
 ) -> Result<(), TestCaseError> {
-    let Some(pair) = servers() else {
-        eprintln!("skipping: no valkey-server (set INVAR_VALKEY_SERVER to enable)");
-        return Ok(());
-    };
-    let mut pair = pair.lock().unwrap_or_else(|e| e.into_inner());
     let hello = cmd!["HELLO", case.protocol.to_string()];
     let mut transcripts = Vec::new();
-    let Pair { invar, valkey } = &mut *pair;
+    let Pair { invar, valkey } = pair;
     for server in [invar, valkey] {
         for setup in [cmd!["HELLO", "2"], cmd!["FLUSHALL"], hello.clone()] {
             if let Value::Error(e) = server.call(&setup).map_err(TestCaseError::fail)? {
@@ -614,10 +634,11 @@ fn survey(case: &Case, commands: &[&Cmd], summary: &str) {
     );
 }
 
-/// The proptest configuration for differential tests: the default, with failures saved next to
-/// the test's source.
-pub fn config() -> ProptestConfig {
+/// The proptest configuration for differential tests: the default (so `PROPTEST_CASES` applies),
+/// with failures saved next to `source_file`.
+fn config(source_file: &'static str) -> ProptestConfig {
     ProptestConfig {
+        source_file: Some(source_file),
         failure_persistence: Some(Box::new(
             proptest::test_runner::FileFailurePersistence::WithSource("proptest-regressions"),
         )),
