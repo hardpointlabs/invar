@@ -3620,6 +3620,37 @@
     "setup": [["DEL", "stream_count_nan"], ["XADD", "stream_count_nan", "1-0", "f", "a"], ["XADD", "stream_count_nan", "2-0", "f", "b"]]
   },
   {
+    "name": "XREAD with COUNT 0",
+    "command": ["XREAD", "COUNT", "0", "STREAMS", "stream_read_count_zero", "0"],
+    "type": "array",
+    "expected_resp3": {"$map": [["stream_read_count_zero", [["1-0", ["f", "a"]], ["2-0", ["f", "b"]]]]]},
+    "type_resp3": "resp3",
+    "version": "5.0.0",
+    "description": "COUNT 0 means no limit (#244)",
+    "setup": [["DEL", "stream_read_count_zero"], ["XADD", "stream_read_count_zero", "1-0", "f", "a"], ["XADD", "stream_read_count_zero", "2-0", "f", "b"]],
+    "expected": [["stream_read_count_zero", [["1-0", ["f", "a"]], ["2-0", ["f", "b"]]]]]
+  },
+  {
+    "name": "XREAD with a negative COUNT",
+    "command": ["XREAD", "COUNT", "-1", "STREAMS", "stream_read_count_neg", "0"],
+    "type": "array",
+    "expected_resp3": {"$map": [["stream_read_count_neg", [["1-0", ["f", "a"]], ["2-0", ["f", "b"]]]]]},
+    "type_resp3": "resp3",
+    "version": "5.0.0",
+    "description": "A negative COUNT means no limit (#244)",
+    "setup": [["DEL", "stream_read_count_neg"], ["XADD", "stream_read_count_neg", "1-0", "f", "a"], ["XADD", "stream_read_count_neg", "2-0", "f", "b"]],
+    "expected": [["stream_read_count_neg", [["1-0", ["f", "a"]], ["2-0", ["f", "b"]]]]]
+  },
+  {
+    "name": "XREAD with a negative COUNT and a malformed ID",
+    "command": ["XREAD", "COUNT", "-1", "STREAMS", "stream_read_count_neg_bad", "abc"],
+    "expected": "Invalid stream ID specified as stream command argument",
+    "type": "error",
+    "version": "5.0.0",
+    "description": "The ID error is reported, not a COUNT error (#250)",
+    "setup": [["DEL", "stream_read_count_neg_bad"], ["XADD", "stream_read_count_neg_bad", "1-0", "f", "a"], ["XADD", "stream_read_count_neg_bad", "2-0", "f", "b"]]
+  },
+  {
     "name": "XRANGE with a bare start",
     "command": ["XRANGE", "stream_bare_start", "2", "+"],
     "type": "array",

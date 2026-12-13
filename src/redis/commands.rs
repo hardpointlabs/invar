@@ -2670,10 +2670,8 @@ pub fn dispatch_command(session: &mut Session, args: &[Bytes]) -> QueuedOp {
                     let Some(n) = parse_i64(&args[i]) else {
                         return error_op(session, "ERR value is not an integer or out of range");
                     };
-                    if n < 1 {
-                        return error_op(session, "ERR COUNT must be positive");
-                    }
-                    count = n as usize;
+                    // As in Redis, COUNT 0 and a negative COUNT mean no limit.
+                    count = if n > 0 { n as usize } else { usize::MAX };
                     i += 1;
                 } else if args[i].eq_ignore_ascii_case(b"block") {
                     i += 1;
