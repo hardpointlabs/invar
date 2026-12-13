@@ -1007,7 +1007,7 @@ fn bump_seq(id: StreamEntryId) -> StreamEntryId {
 
 /// Reads each stream strictly after its (already-resolved) ID, up to `count`
 /// entries per stream. A stream with no entries after its ID yields an empty
-/// list.
+/// list, which the reply leaves out.
 async fn read_streams(
     tx: &dyn Tx,
     streams: &[XReadStream],
@@ -1542,16 +1542,17 @@ impl WireOp for XReadWire {
                 else {
                     return internal_error();
                 };
-                // nil when no stream has entries.
-                let any_entries = streams.iter().any(|(_, e)| !e.is_empty());
-                if !any_entries {
+                // As in Redis, only the streams with new entries are listed,
+                // and the reply is nil when none have any.
+                let with_entries: Vec<_> = streams.iter().filter(|(_, e)| !e.is_empty()).collect();
+                if with_entries.is_empty() {
                     return RespValue::Array(None);
                 }
                 // A map keyed by stream name on RESP3; on RESP2 an array of
                 // `[name, entries]` arrays.
                 RespValue::NestedMap(
-                    streams
-                        .iter()
+                    with_entries
+                        .into_iter()
                         .map(|(name, entries)| {
                             let entry_items: Vec<RespValue> = entries
                                 .iter()

@@ -3651,6 +3651,46 @@
     "setup": [["DEL", "stream_read_count_neg_bad"], ["XADD", "stream_read_count_neg_bad", "1-0", "f", "a"], ["XADD", "stream_read_count_neg_bad", "2-0", "f", "b"]]
   },
   {
+    "name": "XREAD leaves out a stream without new entries",
+    "command": ["XREAD", "STREAMS", "stream_read_some", "stream_read_none", "0", "0"],
+    "type": "array",
+    "expected_resp3": {"$map": [["stream_read_some", [["1-0", ["f", "a"]], ["2-0", ["f", "b"]]]]]},
+    "type_resp3": "resp3",
+    "version": "5.0.0",
+    "description": "Only streams with new entries are listed (#245)",
+    "setup": [["DEL", "stream_read_some", "stream_read_none"], ["XADD", "stream_read_some", "1-0", "f", "a"], ["XADD", "stream_read_some", "2-0", "f", "b"]],
+    "expected": [["stream_read_some", [["1-0", ["f", "a"]], ["2-0", ["f", "b"]]]]]
+  },
+  {
+    "name": "XREAD leaves out a stream read past its last entry",
+    "command": ["XREAD", "STREAMS", "stream_read_past", "stream_read_from", "2-0", "1-0"],
+    "type": "array",
+    "expected_resp3": {"$map": [["stream_read_from", [["2-0", ["f", "b"]]]]]},
+    "type_resp3": "resp3",
+    "version": "5.0.0",
+    "description": "A stream that exists but has nothing after the ID is not listed (#245)",
+    "setup": [["DEL", "stream_read_past", "stream_read_from"], ["XADD", "stream_read_past", "1-0", "f", "a"], ["XADD", "stream_read_past", "2-0", "f", "b"], ["XADD", "stream_read_from", "1-0", "f", "a"], ["XADD", "stream_read_from", "2-0", "f", "b"]],
+    "expected": [["stream_read_from", [["2-0", ["f", "b"]]]]]
+  },
+  {
+    "name": "XREAD with no new entries in any stream",
+    "command": ["XREAD", "STREAMS", "stream_read_nothing", "5-0"],
+    "expected": null,
+    "type": "null",
+    "version": "5.0.0",
+    "description": "The reply is nil, not the stream with an empty array (#245)",
+    "setup": [["DEL", "stream_read_nothing"], ["XADD", "stream_read_nothing", "1-0", "f", "a"], ["XADD", "stream_read_nothing", "2-0", "f", "b"]]
+  },
+  {
+    "name": "XREAD BLOCK with no new entries in any stream",
+    "command": ["XREAD", "BLOCK", "10", "STREAMS", "stream_read_block_nothing", "5-0"],
+    "expected": null,
+    "type": "null",
+    "version": "5.0.0",
+    "description": "A timed-out XREAD BLOCK replies nil (#245)",
+    "setup": [["DEL", "stream_read_block_nothing"], ["XADD", "stream_read_block_nothing", "1-0", "f", "a"], ["XADD", "stream_read_block_nothing", "2-0", "f", "b"]]
+  },
+  {
     "name": "XRANGE with a bare start",
     "command": ["XRANGE", "stream_bare_start", "2", "+"],
     "type": "array",
