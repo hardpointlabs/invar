@@ -1681,16 +1681,31 @@ impl DbOp for RPopLPushOp {
                 let result: DbResult = Box::new(None::<Vec<u8>>);
                 return Ok(result);
             };
+            // A destination of the wrong type, or one that can't be read,
+            // fails the command before anything is written. Inside EXEC a
+            // failed command keeps what it wrote, so checking it after the pop
+            // would lose the element (#236). As in Redis, a missing source
+            // replies nil without looking at the destination.
+            let same_key = self.dst_public == self.src_public;
+            let dst = if same_key {
+                None
+            } else {
+                Some(List::load(tx, &self.dst_public, &self.dst_legacy_prefix).await?)
+            };
             let Some(value) = src.pop(tx, true).await? else {
                 let result: DbResult = Box::new(None::<Vec<u8>>);
                 return Ok(result);
             };
             src.save(tx, &self.src_public)?;
-            // Loaded only now: it may be the source list, whose sentinel was
-            // just rewritten or deleted.
-            let mut dst = match List::load(tx, &self.dst_public, &self.dst_legacy_prefix).await? {
-                Some(list) => list,
-                None => List::create(&self.dst_legacy_prefix)?,
+            let mut dst = match dst {
+                Some(Some(list)) => list,
+                Some(None) => List::create(&self.dst_legacy_prefix)?,
+                // The source list, reloaded: its sentinel was just rewritten
+                // or deleted.
+                None => match List::load(tx, &self.dst_public, &self.dst_legacy_prefix).await? {
+                    Some(list) => list,
+                    None => List::create(&self.dst_legacy_prefix)?,
+                },
             };
             dst.push(tx, std::slice::from_ref(&value), false).await?;
             dst.save(tx, &self.dst_public)?;
@@ -2645,6 +2660,31 @@ mod tests {
         ] {
             assert_eq!(expect_error(&exec(&s, op).await), wrong);
         }
+    }
+
+    /// An RPOPLPUSH whose destination is of the wrong type, or can't be read,
+    /// fails before it pops. `exec` commits a failed op, as EXEC does, so a
+    /// pop before the check would lose the element. Issue #236.
+    #[tokio::test]
+    async fn rpoplpush_checks_the_destination_before_it_pops() {
+        let s = test_session();
+        exec(&s, crate::strings::set(&s, b"str", b"x", None)).await;
+        {
+            // A list in an earlier layout, which `List::load` refuses.
+            let store = s.store();
+            let tx = store.begin(true, TxIsolation::Snapshot).await.expect("tx");
+            tx.set(Entry::new(s.public_key(b"old"), vec![7; 36]).metadata(TYPE_LIST))
+                .unwrap();
+            tx.commit().await.expect("commit");
+        }
+        exec(&s, rpush(&s, b"src", &bs(&["a", "b"]))).await;
+        let before = crate::testutil::entries_snapshot(&s, b"").await;
+        let r = exec(&s, rpoplpush(&s, b"src", b"str")).await;
+        assert!(expect_error(&r).starts_with(b"WRONGTYPE"), "{r:?}");
+        let r = exec(&s, rpoplpush(&s, b"src", b"old")).await;
+        assert!(expect_error(&r).starts_with(b"ERR internal error"), "{r:?}");
+        assert_eq!(crate::testutil::entries_snapshot(&s, b"").await, before);
+        assert_eq!(stored(&s, b"src").await, vs(&["a", "b"]));
     }
 
     // --- layout ---
