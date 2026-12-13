@@ -1341,9 +1341,7 @@ async fn do_trim(
         } else if let Some(id) = first_kept {
             meta.first_id = id;
         }
-        if min > meta.max_deleted_id {
-            meta.max_deleted_id = min;
-        }
+        // Unlike XDEL, a trim leaves `max_deleted_id` alone, as in Redis.
     }
 
     Ok(())

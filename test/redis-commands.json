@@ -3263,6 +3263,39 @@
     "setup": [["DEL", "stream_setid_none"], ["XSETID", "stream_setid_none", "5-0"]]
   },
   {
+    "name": "XINFO STREAM after a MINID trim that removes nothing",
+    "command": ["XINFO", "STREAM", "stream_maxdel_minid_noop"],
+    "setup": [["DEL", "stream_maxdel_minid_noop"], ["XADD", "stream_maxdel_minid_noop", "5-0", "f", "v"], ["XTRIM", "stream_maxdel_minid_noop", "MINID", "3-0"]],
+    "expected": ["length", 1, "radix-tree-keys", 0, "radix-tree-nodes", 0, "groups", 0, "last-generated-id", "5-0", "max-deleted-entry-id", "0-0", "entries-added", 1, "recorded-first-entry-id", "5-0", "first-entry-id", "5-0", "last-accessed-entry-id", "5-0"],
+    "expected_resp3": {"$map": [["length", 1], ["max-deleted-entry-id", "0-0"]]},
+    "type": "array",
+    "type_resp3": "resp3_map_contains",
+    "version": "7.0.0",
+    "description": "A trim never sets max-deleted-entry-id, only XDEL does (#247)"
+  },
+  {
+    "name": "XINFO STREAM after a MINID trim that removes entries",
+    "command": ["XINFO", "STREAM", "stream_maxdel_minid"],
+    "setup": [["DEL", "stream_maxdel_minid"], ["XADD", "stream_maxdel_minid", "1-0", "f", "v"], ["XADD", "stream_maxdel_minid", "2-0", "f", "v"], ["XADD", "stream_maxdel_minid", "5-0", "f", "v"], ["XTRIM", "stream_maxdel_minid", "MINID", "4-0"]],
+    "expected": ["length", 1, "radix-tree-keys", 0, "radix-tree-nodes", 0, "groups", 0, "last-generated-id", "5-0", "max-deleted-entry-id", "0-0", "entries-added", 3, "recorded-first-entry-id", "5-0", "first-entry-id", "5-0", "last-accessed-entry-id", "5-0"],
+    "expected_resp3": {"$map": [["length", 1], ["max-deleted-entry-id", "0-0"]]},
+    "type": "array",
+    "type_resp3": "resp3_map_contains",
+    "version": "7.0.0",
+    "description": "Entries a trim removes do not count towards max-deleted-entry-id, as in Redis (#247)"
+  },
+  {
+    "name": "XINFO STREAM after XADD with a MINID that removes nothing",
+    "command": ["XINFO", "STREAM", "stream_maxdel_xadd_minid"],
+    "setup": [["DEL", "stream_maxdel_xadd_minid"], ["XADD", "stream_maxdel_xadd_minid", "1-0", "f", "v"], ["XADD", "stream_maxdel_xadd_minid", "MINID", "0-1", "1-1", "f", "v"]],
+    "expected": ["length", 2, "radix-tree-keys", 0, "radix-tree-nodes", 0, "groups", 0, "last-generated-id", "1-1", "max-deleted-entry-id", "0-0", "entries-added", 2, "recorded-first-entry-id", "1-0", "first-entry-id", "1-0", "last-accessed-entry-id", "1-1"],
+    "expected_resp3": {"$map": [["length", 2], ["max-deleted-entry-id", "0-0"]]},
+    "type": "array",
+    "type_resp3": "resp3_map_contains",
+    "version": "7.0.0",
+    "description": "XADD's inline trim leaves max-deleted-entry-id alone too (#247)"
+  },
+  {
     "name": "XADD NOMKSTREAM on a missing key",
     "command": ["XADD", "stream_nomk_missing", "NOMKSTREAM", "1-0", "f", "v"],
     "expected": null,
