@@ -3691,6 +3691,35 @@
     "setup": [["DEL", "stream_read_block_nothing"], ["XADD", "stream_read_block_nothing", "1-0", "f", "a"], ["XADD", "stream_read_block_nothing", "2-0", "f", "b"]]
   },
   {
+    "name": "XREAD from the largest possible ID",
+    "command": ["XREAD", "STREAMS", "stream_read_max", "18446744073709551615-18446744073709551615"],
+    "expected": null,
+    "type": "null",
+    "version": "5.0.0",
+    "description": "Nothing can follow the largest ID, so the reply is nil rather than the whole stream or a dropped connection (#242)",
+    "setup": [["DEL", "stream_read_max"], ["XADD", "stream_read_max", "1-0", "f", "a"], ["XADD", "stream_read_max", "2-0", "f", "b"]]
+  },
+  {
+    "name": "XREAD from the largest possible ID next to another stream",
+    "command": ["XREAD", "STREAMS", "stream_read_max_a", "stream_read_max_b", "18446744073709551615-18446744073709551615", "0"],
+    "type": "array",
+    "expected_resp3": {"$map": [["stream_read_max_b", [["1-0", ["f", "b"]]]]]},
+    "type_resp3": "resp3",
+    "version": "5.0.0",
+    "description": "Only the other stream is listed (#242)",
+    "setup": [["DEL", "stream_read_max_a", "stream_read_max_b"], ["XADD", "stream_read_max_a", "1-0", "f", "a"], ["XADD", "stream_read_max_b", "1-0", "f", "b"]],
+    "expected": [["stream_read_max_b", [["1-0", ["f", "b"]]]]]
+  },
+  {
+    "name": "XREAD $ on a stream whose last ID is the largest possible",
+    "command": ["XREAD", "STREAMS", "stream_read_max_dollar", "$"],
+    "expected": null,
+    "type": "null",
+    "version": "5.0.0",
+    "description": "$ resolves to the largest ID, after which nothing can follow (#242)",
+    "setup": [["DEL", "stream_read_max_dollar"], ["XADD", "stream_read_max_dollar", "1-0", "f", "a"], ["XADD", "stream_read_max_dollar", "18446744073709551615-18446744073709551615", "f", "b"]]
+  },
+  {
     "name": "XRANGE with a bare start",
     "command": ["XRANGE", "stream_bare_start", "2", "+"],
     "type": "array",

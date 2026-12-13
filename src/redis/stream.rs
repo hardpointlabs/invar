@@ -997,6 +997,7 @@ async fn resolve_read_ids(
 
 /// Bumps `id` by one sequence number, carrying into the millisecond part when
 /// the sequence overflows, so an exclusive scan land on the next possible ID.
+/// `id` must be below `StreamEntryId::MAX`, which has no next ID.
 fn bump_seq(id: StreamEntryId) -> StreamEntryId {
     if id.seq < u64::MAX {
         StreamEntryId::new(id.ms, id.seq + 1)
@@ -1026,6 +1027,12 @@ async fn read_streams(
         };
         // An empty stream has no entries to scan for, only tombstones.
         if meta.count == 0 {
+            results.push((stream.name.clone(), Vec::new()));
+            continue;
+        }
+        // Nothing can come after the largest possible ID, which `bump_seq`
+        // could not step past (#242).
+        if *id_arg == Some(StreamEntryId::MAX) {
             results.push((stream.name.clone(), Vec::new()));
             continue;
         }
