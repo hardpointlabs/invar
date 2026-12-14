@@ -1568,12 +1568,13 @@ struct LSetOp {
 impl DbOp for LSetOp {
     fn run<'a>(&'a self, tx: &'a dyn Tx) -> BoxFuture<'a, Result<DbResult, DbError>> {
         Box::pin(async move {
-            // A missing key or an index out of range: `ERR no such key`.
-            let no_such_key = || DbError::Kv(KvError::KeyNotFound);
+            // A missing key: `ERR no such key`; an index out of range:
+            // `ERR index out of range`.
             let mut list = List::load(tx, &self.public_key, &self.legacy_prefix)
                 .await?
-                .ok_or_else(no_such_key)?;
-            let index = clamp_index(self.index, list.size).ok_or_else(no_such_key)?;
+                .ok_or(DbError::Kv(KvError::KeyNotFound))?;
+            let index = clamp_index(self.index, list.size)
+                .ok_or_else(|| DbError::Redis("index out of range".into()))?;
             list.set(tx, index, self.value.clone()).await?;
             list.save(tx, &self.public_key)?;
             let result: DbResult = Box::new(());
@@ -1787,8 +1788,8 @@ impl WireOp for OkWire {
     }
 }
 
-/// Replies `+OK` on success; a missing key (or out-of-range index) becomes
-/// `ERR no such key` to match Go, any other error is rendered normally.
+/// Replies `+OK` on success; a missing key becomes `ERR no such key`, any
+/// other error (an out-of-range index included) is rendered normally.
 struct LSetWire;
 
 impl WireOp for LSetWire {
@@ -2541,7 +2542,16 @@ mod tests {
         assert_eq!(r, RespValue::SimpleString(Bytes::from_static(b"OK")));
         assert_eq!(stored(&s, b"mylist").await, vs(&["a", "x", "c"]));
         let r = exec(&s, lset(&s, b"mylist", 10, b"x")).await;
-        assert_eq!(expect_error(&r), Bytes::from_static(b"ERR no such key"));
+        assert_eq!(
+            expect_error(&r),
+            Bytes::from_static(b"ERR index out of range")
+        );
+        let r = exec(&s, lset(&s, b"mylist", -4, b"x")).await;
+        assert_eq!(
+            expect_error(&r),
+            Bytes::from_static(b"ERR index out of range")
+        );
+        assert_eq!(stored(&s, b"mylist").await, vs(&["a", "x", "c"]));
         let r = exec(&s, lset(&s, b"nokey", 0, b"x")).await;
         assert_eq!(expect_error(&r), Bytes::from_static(b"ERR no such key"));
     }

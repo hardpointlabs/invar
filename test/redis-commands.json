@@ -649,6 +649,24 @@
     "setup": [["DEL", "linsert_badpos_str"], ["SET", "linsert_badpos_str", "v"]]
   },
   {
+    "name": "LSET index out of range",
+    "command": ["LSET", "lset_oor", "5", "x"],
+    "expected": "index out of range",
+    "type": "error",
+    "version": "1.0.0",
+    "description": "LSET past the end of an existing list replies ERR index out of range",
+    "setup": [["DEL", "lset_oor"], ["RPUSH", "lset_oor", "a"]]
+  },
+  {
+    "name": "LSET missing key",
+    "command": ["LSET", "lset_nokey", "0", "x"],
+    "expected": "no such key",
+    "type": "error",
+    "version": "1.0.0",
+    "description": "LSET on a key that does not exist replies ERR no such key",
+    "setup": [["DEL", "lset_nokey"]]
+  },
+  {
     "name": "SADD",
     "command": ["SADD", "set_test1", "a", "b", "c"],
     "expected": 3,
