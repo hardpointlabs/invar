@@ -220,6 +220,43 @@ Deno.test("RESET returns the connection to RESP2", async () => {
   });
 });
 
+/** This connection's line in `CLIENT LIST`, as another connection sees it. */
+async function clientListLine(observer: RawClient, id: string): Promise<string> {
+  const list = await observer.call("CLIENT", "LIST");
+  const line = list.split("\n").find((l) => l.includes(`id=${id} `));
+  assert(line, `no CLIENT LIST entry for id=${id} in ${JSON.stringify(list)}`);
+  return line;
+}
+
+Deno.test("CLIENT LIST reflects HELLO SETNAME, the protocol and RESET", async () => {
+  const c = await RawClient.connect();
+  const observer = await RawClient.connect();
+  try {
+    await c.call("HELLO", "3", "SETNAME", "proto-listed");
+    const id = (await c.call("CLIENT", "ID")).slice(1, -2);
+    let line = await clientListLine(observer, id);
+    assertStringIncludes(line, " name=proto-listed ");
+    assertStringIncludes(line, " resp=3 ");
+    assertStringIncludes(await c.call("CLIENT", "INFO"), " resp=3 ");
+
+    await c.call("HELLO", "2");
+    assertStringIncludes(await clientListLine(observer, id), " resp=2 ");
+
+    // RESET, both outside and inside subscribe mode, clears the name and goes back to RESP2.
+    for (const subscribe of [false, true]) {
+      await c.call("HELLO", "3", "SETNAME", "proto-listed");
+      if (subscribe) await c.call("SUBSCRIBE", "proto_list_ch");
+      assertEquals(await c.call("RESET"), "+RESET\r\n");
+      line = await clientListLine(observer, id);
+      assertStringIncludes(line, " name= ");
+      assertStringIncludes(line, " resp=2 ");
+    }
+  } finally {
+    c.close();
+    observer.close();
+  }
+});
+
 Deno.test("RESET discards a MULTI and WATCH", async () => {
   await withClient(async (c) => {
     await c.call("WATCH", "proto_watched");

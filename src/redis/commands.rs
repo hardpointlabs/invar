@@ -119,6 +119,7 @@ pub async fn dispatch_noscript(session: &mut Session, args: &[Bytes]) -> Option<
                 )]);
             }
             session.reset();
+            crate::server::sync_client_entry(session);
             Some(vec![RespValue::SimpleString(Bytes::from_static(b"RESET"))])
         }
         _ => None,
