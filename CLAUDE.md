@@ -42,7 +42,7 @@ This is a normal Rust project. To build:
 
 `cargo build`
 
-To run, the storage backend is a mandatory subcommand. For example, invoke the resulting executable as `./target/debug/invar --backend fjall` to spin up a daemon with Fjall and the Redis listener on `:6379`. Pass `--docdb-addr <host:port>` to serve the MongoDB wire protocol instead: a process serves either Redis (with its optional HTTP listener) or docdb, never both, so `--docdb-addr` can't be combined with `--redis-addr` or `--http-addr`.
+To run, the storage backend is a mandatory flag. For example, invoke the resulting executable as `./target/debug/invar --backend fjall` to spin up a daemon with Fjall whose Redis listener binds to `0.0.0.0:6379`. Use `--redis-addr` to bind elsewhere (`host:port`, or a Unix socket path). Pass `--docdb-addr <host:port>` to serve the MongoDB wire protocol instead: a process serves either Redis (with its optional HTTP listener) or docdb, never both, so `--docdb-addr` can't be combined with `--redis-addr` or `--http-addr`. Run `invar --help` for the other options.
 
 ## Branching strategy
 

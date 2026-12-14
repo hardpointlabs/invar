@@ -72,6 +72,7 @@ struct ClientEntry {
     lib_ver: String,
     db: i32,
     addr: String,
+    resp: i64,
 }
 
 static CLIENT_REGISTRY: LazyLock<Mutex<Vec<ClientEntry>>> =
@@ -89,6 +90,15 @@ fn snapshot_entry(session: &Session) -> ClientEntry {
         lib_ver: session.lib_ver().to_string(),
         db: session.current_db(),
         addr,
+        resp: resp_version(session.protocol()),
+    }
+}
+
+/// The RESP version number for `protocol`, as `HELLO` and `CLIENT LIST` report it.
+fn resp_version(protocol: Protocol) -> i64 {
+    match protocol {
+        Protocol::Resp2 => 2,
+        Protocol::Resp3 => 3,
     }
 }
 
@@ -121,28 +131,19 @@ impl Drop for ClientGuard {
     }
 }
 
-/// Updates the registry entry when a client renames itself via `CLIENT SETNAME`.
-pub fn update_client_name(id: u64, name: String) {
-    if let Some(entry) = CLIENT_REGISTRY
+/// Refreshes a registered session's registry entry from the session. Call it
+/// after any command that changes what `CLIENT LIST` reports (`HELLO`,
+/// `CLIENT SETNAME`, `CLIENT SETINFO`, `RESET`). A session that was never
+/// registered (no live connection) is left out.
+pub fn sync_client_entry(session: &Session) {
+    let entry = snapshot_entry(session);
+    if let Some(slot) = CLIENT_REGISTRY
         .lock()
         .unwrap()
         .iter_mut()
-        .find(|e| e.id == id)
+        .find(|e| e.id == entry.id)
     {
-        entry.name = name;
-    }
-}
-
-/// Updates the registry entry when a client sets metadata via `CLIENT SETINFO`.
-pub fn update_client_meta(id: u64, lib_name: String, lib_ver: String) {
-    if let Some(entry) = CLIENT_REGISTRY
-        .lock()
-        .unwrap()
-        .iter_mut()
-        .find(|e| e.id == id)
-    {
-        entry.lib_name = lib_name;
-        entry.lib_ver = lib_ver;
+        *slot = entry;
     }
 }
 
@@ -427,10 +428,7 @@ pub fn hello(session: &mut Session, args: &[Bytes]) -> QueuedOp {
 
 fn hello_reply(session: &mut Session, args: &[Bytes]) -> RespValue {
     // A bare `HELLO` reports the current protocol without changing it.
-    let mut proto: i64 = match session.protocol() {
-        Protocol::Resp2 => 2,
-        Protocol::Resp3 => 3,
-    };
+    let mut proto = resp_version(session.protocol());
     let mut setname = None;
     let mut rest = &args[1..];
     while let Some(token) = rest.first() {
@@ -473,6 +471,7 @@ fn hello_reply(session: &mut Session, args: &[Bytes]) -> RespValue {
         session.set_client_name(name);
     }
     session.set_protocol(protocol);
+    sync_client_entry(session);
 
     let bulk = |s: &'static [u8]| RespValue::BulkString(Some(Bytes::from_static(s)));
     let id = session.id().to_string();
@@ -523,8 +522,8 @@ fn client_reply(session: &mut Session, args: &[Bytes]) -> RespValue {
                     b"ERR Client names cannot contain spaces, newlines or special characters.",
                 ));
             }
-            session.set_client_name(name.clone());
-            update_client_name(session.id(), name);
+            session.set_client_name(name);
+            sync_client_entry(session);
             RespValue::SimpleString(Bytes::from_static(b"OK"))
         }
         b"getname" => {
@@ -543,20 +542,12 @@ fn client_reply(session: &mut Session, args: &[Bytes]) -> RespValue {
             match attr.as_slice() {
                 b"LIB-NAME" => {
                     session.set_lib_name(String::from_utf8_lossy(&args[3]).into_owned());
-                    update_client_meta(
-                        session.id(),
-                        session.lib_name().to_string(),
-                        session.lib_ver().to_string(),
-                    );
+                    sync_client_entry(session);
                     RespValue::SimpleString(Bytes::from_static(b"OK"))
                 }
                 b"LIB-VER" => {
                     session.set_lib_ver(String::from_utf8_lossy(&args[3]).into_owned());
-                    update_client_meta(
-                        session.id(),
-                        session.lib_name().to_string(),
-                        session.lib_ver().to_string(),
-                    );
+                    sync_client_entry(session);
                     RespValue::SimpleString(Bytes::from_static(b"OK"))
                 }
                 _ => RespValue::Error(Bytes::from(format!(
@@ -603,6 +594,7 @@ fn client_info_string(session: &Session) -> String {
         session.lib_ver(),
         session.current_db(),
         &addr,
+        resp_version(session.protocol()),
     )
 }
 
@@ -619,6 +611,7 @@ fn client_list_string() -> String {
             &entry.lib_ver,
             entry.db,
             &entry.addr,
+            entry.resp,
         ));
         out.push('\n');
     }
@@ -632,11 +625,12 @@ fn render_client_info(
     lib_ver: &str,
     db: i32,
     addr: &str,
+    resp: i64,
 ) -> String {
     format!(
         "id={id} addr={addr} laddr={addr} fd=-1 name={name} \
          age=0 idle=0 flags=N db={db} sub=0 psub=0 ssub=0 multi=-1 watch=0 \
-         qbuf=0 qbuf-free=0 argv-mem=0 multi-mem=0 tot-mem=0 redir=-1 resp=2 user=default \
+         qbuf=0 qbuf-free=0 argv-mem=0 multi-mem=0 tot-mem=0 redir=-1 resp={resp} user=default \
          lib-name={lib_name} lib-ver={lib_ver} tot-net-in=0 tot-net-out=0 events=r cmd=client",
     )
 }
@@ -834,6 +828,24 @@ mod tests {
             RespValue::Map(pairs) => assert_eq!(pairs[2].1, RespValue::Integer(2)),
             other => panic!("expected map, got {other:?}"),
         }
+    }
+
+    /// `CLIENT LIST` must show what `HELLO` set: the name and the protocol.
+    #[test]
+    fn hello_updates_client_list_entry() {
+        let mut session = test_session();
+        let _guard = register_session(&session);
+        exec(hello(
+            &mut session,
+            &cmd(&[b"HELLO", b"3", b"SETNAME", b"via-hello"]),
+        ));
+        let list = client_list_string();
+        let line = list
+            .lines()
+            .find(|l| l.starts_with(&format!("id={} ", session.id())))
+            .unwrap_or_else(|| panic!("no entry for this session in {list:?}"));
+        assert!(line.contains(" name=via-hello "), "got {line:?}");
+        assert!(line.contains(" resp=3 "), "got {line:?}");
     }
 
     #[test]

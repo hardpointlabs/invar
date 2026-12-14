@@ -576,6 +576,7 @@ async fn handle_subscribe_mode_command<S: ClientStream>(
             subs.unsubscribe_all_channels();
             subs.unsubscribe_all_patterns();
             session.reset();
+            crate::server::sync_client_entry(session);
             sync_protocol(framed, session);
             framed
                 .send(RespValue::SimpleString(Bytes::from_static(b"RESET")))
