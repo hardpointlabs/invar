@@ -285,7 +285,8 @@ async function executeCommand(client: Client, cmd: string[]): Promise<unknown> {
         await client.lSet(args[0], parseInt(args[1]), args[2]);
         return "OK";
       case "lrem":
-        return await client.lRem(args[0], parseInt(args[1]), args[2]);
+        // Sent verbatim: parseInt would round counts beyond 2^53 (e.g. i64::MIN).
+        return await client.sendCommand(["LREM", ...args]);
       case "ltrim":
         await client.lTrim(args[0], parseInt(args[1]), parseInt(args[2]));
         return "OK";

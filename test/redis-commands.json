@@ -667,6 +667,24 @@
     "setup": [["DEL", "lset_nokey"]]
   },
   {
+    "name": "LREM count of i64::MIN is out of range",
+    "command": ["LREM", "lrem_min", "-9223372036854775808", "a"],
+    "expected": "value is out of range, value must between -9223372036854775807 and 9223372036854775807",
+    "type": "error",
+    "version": "1.0.0",
+    "description": "LREM rejects the count whose negation overflows",
+    "setup": [["DEL", "lrem_min"], ["RPUSH", "lrem_min", "a"]]
+  },
+  {
+    "name": "LREM count of i64::MIN leaves the list unchanged",
+    "command": ["LRANGE", "lrem_min2", "0", "-1"],
+    "expected": ["a"],
+    "type": "array",
+    "version": "1.0.0",
+    "description": "A rejected LREM count removes nothing",
+    "setup": [["DEL", "lrem_min2"], ["RPUSH", "lrem_min2", "a"], ["LREM", "lrem_min2", "-9223372036854775808", "a"]]
+  },
+  {
     "name": "SADD",
     "command": ["SADD", "set_test1", "a", "b", "c"],
     "expected": 3,
