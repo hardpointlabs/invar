@@ -613,6 +613,15 @@
     "setup": [["RPUSH", "mylist16", "a", "b"]]
   },
   {
+    "name": "LINSERT missing key",
+    "command": ["LINSERT", "linsert_nokey", "BEFORE", "a", "x"],
+    "expected": 0,
+    "type": "integer",
+    "version": "2.0.0",
+    "description": "LINSERT on a key that does not exist replies 0, not -1",
+    "setup": [["DEL", "linsert_nokey"]]
+  },
+  {
     "name": "LINSERT unknown position is a syntax error",
     "command": ["LINSERT", "linsert_badpos", "MIDDLE", "a", "x"],
     "expected": "syntax error",

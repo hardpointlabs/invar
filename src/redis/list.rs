@@ -1378,7 +1378,8 @@ pub fn ltrim(session: &Session, key: &[u8], start: i64, stop: i64) -> QueuedOp {
 }
 
 /// `LINSERT key BEFORE|AFTER pivot value` — inserts relative to the first
-/// occurrence of `pivot`, returning the new length or -1 if absent.
+/// occurrence of `pivot`, returning the new length, -1 if `pivot` is absent,
+/// or 0 if the key does not exist.
 pub fn linsert(
     session: &Session,
     key: &[u8],
@@ -1648,7 +1649,7 @@ impl DbOp for LInsertOp {
         Box::pin(async move {
             let Some(mut list) = List::load(tx, &self.public_key, &self.legacy_prefix).await?
             else {
-                let result: DbResult = Box::new(-1i64);
+                let result: DbResult = Box::new(0i64);
                 return Ok(result);
             };
             let found = list
@@ -2258,6 +2259,8 @@ mod tests {
                                 model.insert(if before { p } else { p + 1 }, v);
                                 assert_eq!(expect_int(&r), model.len() as i64, "{ctx}");
                             }
+                            // An empty list is a missing key: 0, not -1.
+                            None if model.is_empty() => assert_eq!(expect_int(&r), 0, "{ctx}"),
                             None => assert_eq!(expect_int(&r), -1, "{ctx}"),
                         }
                     }
@@ -2610,7 +2613,7 @@ mod tests {
         );
         assert_eq!(
             expect_int(&exec(&s, linsert(&s, b"nokey", true, b"a", b"x")).await),
-            -1
+            0
         );
     }
 
