@@ -42,7 +42,7 @@ This is a normal Rust project. To build:
 
 `cargo build`
 
-To run, the storage backend is a mandatory subcommand. For example, invoke the resulting executable as `./target/debug/invar --backend fjall` to spin up a daemon with Fjall and the Redis listener on `:6379`. Pass `--docdb-addr <host:port>` to serve the MongoDB wire protocol instead: a process serves either Redis (with its optional HTTP listener) or docdb, never both, so `--docdb-addr` can't be combined with `--redis-addr` or `--http-addr`.
+To run, the storage backend is a mandatory flag. For example, invoke the resulting executable as `./target/debug/invar --backend fjall` to spin up a daemon with Fjall whose Redis listener binds to `0.0.0.0:6379`. Use `--redis-addr` to bind elsewhere (`host:port`, or a Unix socket path). Pass `--docdb-addr <host:port>` to serve the MongoDB wire protocol instead: a process serves either Redis (with its optional HTTP listener) or docdb, never both, so `--docdb-addr` can't be combined with `--redis-addr` or `--http-addr`. Run `invar --help` for the other options.
 
 ## Branching strategy
 
@@ -80,6 +80,9 @@ Tokio or other Invar internals, Rust-based unit tests are OK.
   and compare every reply. They're skipped unless `valkey-server` is on `PATH` or `INVAR_VALKEY_SERVER` names one,
   e.g. `INVAR_VALKEY_SERVER=/path/to/valkey-server PROPTEST_CASES=2000 cargo test --test list_differential`. See
   `./tests/common/mod.rs` for `INVAR_DIFF_SURVEY` and `INVAR_DIFF_MATCH`, which help triage what they find
+* `./tests/docdb_differential.rs` does the same for docdb against Microsoft's DocumentDB. It's skipped unless
+  `INVAR_DOCUMENTDB_URI` names a running DocumentDB (see its module docs, and
+  `./mongo/papertrail/experiments/DocumentDB/README.md` for running the container)
 * `ANALYZE` cases in `./test/redis-commands.json` assert exact KV operation counts (RFC 0006). If a change alters
   how a command uses the store on purpose, update their expected counts in the same change
 

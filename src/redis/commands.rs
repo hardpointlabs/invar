@@ -119,6 +119,7 @@ pub async fn dispatch_noscript(session: &mut Session, args: &[Bytes]) -> Option<
                 )]);
             }
             session.reset();
+            crate::server::sync_client_entry(session);
             Some(vec![RespValue::SimpleString(Bytes::from_static(b"RESET"))])
         }
         _ => None,
@@ -208,6 +209,7 @@ pub fn dispatch_command(session: &mut Session, args: &[Bytes]) -> QueuedOp {
                 [db] => match parse_i64(db) {
                     Some(db) if db >= 0 => {
                         session.switch_db(db as i32);
+                        crate::server::sync_client_entry(session);
                         if session.in_multi() {
                             // Deferred: reply `+OK` at EXEC, matching the
                             // transactional semantics where each queued
