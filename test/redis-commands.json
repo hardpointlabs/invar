@@ -3539,6 +3539,187 @@
     "expected": [["stream_bare_read", [["1-0", ["f", "a"]], ["1-5", ["f", "b"]]]]]
   },
   {
+    "name": "XRANGE with COUNT 0",
+    "command": ["XRANGE", "stream_count_zero", "-", "+", "COUNT", "0"],
+    "expected": null,
+    "type": "null",
+    "version": "5.0.0",
+    "description": "COUNT 0 replies with a null array, not every entry (#243)",
+    "setup": [["DEL", "stream_count_zero"], ["XADD", "stream_count_zero", "1-0", "f", "a"], ["XADD", "stream_count_zero", "2-0", "f", "b"]]
+  },
+  {
+    "name": "XRANGE with a negative COUNT",
+    "command": ["XRANGE", "stream_count_neg", "-", "+", "COUNT", "-1"],
+    "expected": null,
+    "type": "null",
+    "version": "5.0.0",
+    "description": "A negative COUNT counts as 0 rather than being an error (#243)",
+    "setup": [["DEL", "stream_count_neg"], ["XADD", "stream_count_neg", "1-0", "f", "a"], ["XADD", "stream_count_neg", "2-0", "f", "b"]]
+  },
+  {
+    "name": "XREVRANGE with COUNT 0",
+    "command": ["XREVRANGE", "stream_rev_count_zero", "+", "-", "COUNT", "0"],
+    "expected": null,
+    "type": "null",
+    "version": "5.0.0",
+    "description": "COUNT 0 replies with a null array, not every entry (#243)",
+    "setup": [["DEL", "stream_rev_count_zero"], ["XADD", "stream_rev_count_zero", "1-0", "f", "a"], ["XADD", "stream_rev_count_zero", "2-0", "f", "b"]]
+  },
+  {
+    "name": "XREVRANGE with a negative COUNT",
+    "command": ["XREVRANGE", "stream_rev_count_neg", "+", "-", "COUNT", "-3"],
+    "expected": null,
+    "type": "null",
+    "version": "5.0.0",
+    "description": "A negative COUNT counts as 0 rather than being an error (#243)",
+    "setup": [["DEL", "stream_rev_count_neg"], ["XADD", "stream_rev_count_neg", "1-0", "f", "a"], ["XADD", "stream_rev_count_neg", "2-0", "f", "b"]]
+  },
+  {
+    "name": "XRANGE with COUNT 0 on a stream emptied by XDEL",
+    "command": ["XRANGE", "stream_count_zero_empty", "-", "+", "COUNT", "0"],
+    "expected": null,
+    "type": "null",
+    "version": "5.0.0",
+    "description": "The key exists, so COUNT 0 still replies with a null array (#243)",
+    "setup": [["DEL", "stream_count_zero_empty"], ["XADD", "stream_count_zero_empty", "1-0", "f", "a"], ["XDEL", "stream_count_zero_empty", "1-0"]]
+  },
+  {
+    "name": "XRANGE with COUNT 0 on a missing key",
+    "command": ["XRANGE", "stream_count_zero_missing", "-", "+", "COUNT", "0"],
+    "expected": [],
+    "type": "array",
+    "version": "5.0.0",
+    "description": "A missing key still replies with an empty array (#243)",
+    "setup": [["DEL", "stream_count_zero_missing"]]
+  },
+  {
+    "name": "XRANGE with a negative COUNT on a string key",
+    "command": ["XRANGE", "stream_count_neg_str", "-", "+", "COUNT", "-1"],
+    "expected": "WRONGTYPE",
+    "type": "error",
+    "version": "5.0.0",
+    "description": "The key's type is checked before COUNT is applied (#250)",
+    "setup": [["DEL", "stream_count_neg_str"], ["SET", "stream_count_neg_str", "value"]]
+  },
+  {
+    "name": "XRANGE with COUNT 0 on a string key",
+    "command": ["XRANGE", "stream_count_zero_str", "-", "+", "COUNT", "0"],
+    "expected": "WRONGTYPE",
+    "type": "error",
+    "version": "5.0.0",
+    "description": "The key's type is checked before COUNT is applied (#243)",
+    "setup": [["DEL", "stream_count_zero_str"], ["SET", "stream_count_zero_str", "value"]]
+  },
+  {
+    "name": "XRANGE with a non-integer COUNT",
+    "command": ["XRANGE", "stream_count_nan", "-", "+", "COUNT", "abc"],
+    "expected": "ERR value is not an integer or out of range",
+    "type": "error",
+    "version": "5.0.0",
+    "description": "A COUNT that is not an integer is still an error",
+    "setup": [["DEL", "stream_count_nan"], ["XADD", "stream_count_nan", "1-0", "f", "a"], ["XADD", "stream_count_nan", "2-0", "f", "b"]]
+  },
+  {
+    "name": "XREAD with COUNT 0",
+    "command": ["XREAD", "COUNT", "0", "STREAMS", "stream_read_count_zero", "0"],
+    "type": "array",
+    "expected_resp3": {"$map": [["stream_read_count_zero", [["1-0", ["f", "a"]], ["2-0", ["f", "b"]]]]]},
+    "type_resp3": "resp3",
+    "version": "5.0.0",
+    "description": "COUNT 0 means no limit (#244)",
+    "setup": [["DEL", "stream_read_count_zero"], ["XADD", "stream_read_count_zero", "1-0", "f", "a"], ["XADD", "stream_read_count_zero", "2-0", "f", "b"]],
+    "expected": [["stream_read_count_zero", [["1-0", ["f", "a"]], ["2-0", ["f", "b"]]]]]
+  },
+  {
+    "name": "XREAD with a negative COUNT",
+    "command": ["XREAD", "COUNT", "-1", "STREAMS", "stream_read_count_neg", "0"],
+    "type": "array",
+    "expected_resp3": {"$map": [["stream_read_count_neg", [["1-0", ["f", "a"]], ["2-0", ["f", "b"]]]]]},
+    "type_resp3": "resp3",
+    "version": "5.0.0",
+    "description": "A negative COUNT means no limit (#244)",
+    "setup": [["DEL", "stream_read_count_neg"], ["XADD", "stream_read_count_neg", "1-0", "f", "a"], ["XADD", "stream_read_count_neg", "2-0", "f", "b"]],
+    "expected": [["stream_read_count_neg", [["1-0", ["f", "a"]], ["2-0", ["f", "b"]]]]]
+  },
+  {
+    "name": "XREAD with a negative COUNT and a malformed ID",
+    "command": ["XREAD", "COUNT", "-1", "STREAMS", "stream_read_count_neg_bad", "abc"],
+    "expected": "Invalid stream ID specified as stream command argument",
+    "type": "error",
+    "version": "5.0.0",
+    "description": "The ID error is reported, not a COUNT error (#250)",
+    "setup": [["DEL", "stream_read_count_neg_bad"], ["XADD", "stream_read_count_neg_bad", "1-0", "f", "a"], ["XADD", "stream_read_count_neg_bad", "2-0", "f", "b"]]
+  },
+  {
+    "name": "XREAD leaves out a stream without new entries",
+    "command": ["XREAD", "STREAMS", "stream_read_some", "stream_read_none", "0", "0"],
+    "type": "array",
+    "expected_resp3": {"$map": [["stream_read_some", [["1-0", ["f", "a"]], ["2-0", ["f", "b"]]]]]},
+    "type_resp3": "resp3",
+    "version": "5.0.0",
+    "description": "Only streams with new entries are listed (#245)",
+    "setup": [["DEL", "stream_read_some", "stream_read_none"], ["XADD", "stream_read_some", "1-0", "f", "a"], ["XADD", "stream_read_some", "2-0", "f", "b"]],
+    "expected": [["stream_read_some", [["1-0", ["f", "a"]], ["2-0", ["f", "b"]]]]]
+  },
+  {
+    "name": "XREAD leaves out a stream read past its last entry",
+    "command": ["XREAD", "STREAMS", "stream_read_past", "stream_read_from", "2-0", "1-0"],
+    "type": "array",
+    "expected_resp3": {"$map": [["stream_read_from", [["2-0", ["f", "b"]]]]]},
+    "type_resp3": "resp3",
+    "version": "5.0.0",
+    "description": "A stream that exists but has nothing after the ID is not listed (#245)",
+    "setup": [["DEL", "stream_read_past", "stream_read_from"], ["XADD", "stream_read_past", "1-0", "f", "a"], ["XADD", "stream_read_past", "2-0", "f", "b"], ["XADD", "stream_read_from", "1-0", "f", "a"], ["XADD", "stream_read_from", "2-0", "f", "b"]],
+    "expected": [["stream_read_from", [["2-0", ["f", "b"]]]]]
+  },
+  {
+    "name": "XREAD with no new entries in any stream",
+    "command": ["XREAD", "STREAMS", "stream_read_nothing", "5-0"],
+    "expected": null,
+    "type": "null",
+    "version": "5.0.0",
+    "description": "The reply is nil, not the stream with an empty array (#245)",
+    "setup": [["DEL", "stream_read_nothing"], ["XADD", "stream_read_nothing", "1-0", "f", "a"], ["XADD", "stream_read_nothing", "2-0", "f", "b"]]
+  },
+  {
+    "name": "XREAD BLOCK with no new entries in any stream",
+    "command": ["XREAD", "BLOCK", "10", "STREAMS", "stream_read_block_nothing", "5-0"],
+    "expected": null,
+    "type": "null",
+    "version": "5.0.0",
+    "description": "A timed-out XREAD BLOCK replies nil (#245)",
+    "setup": [["DEL", "stream_read_block_nothing"], ["XADD", "stream_read_block_nothing", "1-0", "f", "a"], ["XADD", "stream_read_block_nothing", "2-0", "f", "b"]]
+  },
+  {
+    "name": "XREAD from the largest possible ID",
+    "command": ["XREAD", "STREAMS", "stream_read_max", "18446744073709551615-18446744073709551615"],
+    "expected": null,
+    "type": "null",
+    "version": "5.0.0",
+    "description": "Nothing can follow the largest ID, so the reply is nil rather than the whole stream or a dropped connection (#242)",
+    "setup": [["DEL", "stream_read_max"], ["XADD", "stream_read_max", "1-0", "f", "a"], ["XADD", "stream_read_max", "2-0", "f", "b"]]
+  },
+  {
+    "name": "XREAD from the largest possible ID next to another stream",
+    "command": ["XREAD", "STREAMS", "stream_read_max_a", "stream_read_max_b", "18446744073709551615-18446744073709551615", "0"],
+    "type": "array",
+    "expected_resp3": {"$map": [["stream_read_max_b", [["1-0", ["f", "b"]]]]]},
+    "type_resp3": "resp3",
+    "version": "5.0.0",
+    "description": "Only the other stream is listed (#242)",
+    "setup": [["DEL", "stream_read_max_a", "stream_read_max_b"], ["XADD", "stream_read_max_a", "1-0", "f", "a"], ["XADD", "stream_read_max_b", "1-0", "f", "b"]],
+    "expected": [["stream_read_max_b", [["1-0", ["f", "b"]]]]]
+  },
+  {
+    "name": "XREAD $ on a stream whose last ID is the largest possible",
+    "command": ["XREAD", "STREAMS", "stream_read_max_dollar", "$"],
+    "expected": null,
+    "type": "null",
+    "version": "5.0.0",
+    "description": "$ resolves to the largest ID, after which nothing can follow (#242)",
+    "setup": [["DEL", "stream_read_max_dollar"], ["XADD", "stream_read_max_dollar", "1-0", "f", "a"], ["XADD", "stream_read_max_dollar", "18446744073709551615-18446744073709551615", "f", "b"]]
+  },
+  {
     "name": "XRANGE with a bare start",
     "command": ["XRANGE", "stream_bare_start", "2", "+"],
     "type": "array",

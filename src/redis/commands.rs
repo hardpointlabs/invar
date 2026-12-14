@@ -2620,10 +2620,10 @@ pub fn dispatch_command(session: &mut Session, args: &[Bytes]) -> QueuedOp {
                 let Some(n) = parse_i64(&args[5]) else {
                     return error_op(session, "ERR value is not an integer or out of range");
                 };
-                if n < 0 {
-                    return error_op(session, "ERR COUNT must be positive");
-                }
-                count = n as usize;
+                // As in Redis, a negative COUNT counts as 0, and the op
+                // replies to COUNT 0 with a null array once it has checked
+                // the key.
+                count = n.max(0) as usize;
             }
             stream::xrange(session, &args[1], start, end, count)
         }
@@ -2646,10 +2646,10 @@ pub fn dispatch_command(session: &mut Session, args: &[Bytes]) -> QueuedOp {
                 let Some(n) = parse_i64(&args[5]) else {
                     return error_op(session, "ERR value is not an integer or out of range");
                 };
-                if n < 0 {
-                    return error_op(session, "ERR COUNT must be positive");
-                }
-                count = n as usize;
+                // As in Redis, a negative COUNT counts as 0, and the op
+                // replies to COUNT 0 with a null array once it has checked
+                // the key.
+                count = n.max(0) as usize;
             }
             stream::xrevrange(session, &args[1], start, end, count)
         }
@@ -2670,10 +2670,8 @@ pub fn dispatch_command(session: &mut Session, args: &[Bytes]) -> QueuedOp {
                     let Some(n) = parse_i64(&args[i]) else {
                         return error_op(session, "ERR value is not an integer or out of range");
                     };
-                    if n < 1 {
-                        return error_op(session, "ERR COUNT must be positive");
-                    }
-                    count = n as usize;
+                    // As in Redis, COUNT 0 and a negative COUNT mean no limit.
+                    count = if n > 0 { n as usize } else { usize::MAX };
                     i += 1;
                 } else if args[i].eq_ignore_ascii_case(b"block") {
                     i += 1;
