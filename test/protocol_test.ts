@@ -228,7 +228,7 @@ async function clientListLine(observer: RawClient, id: string): Promise<string> 
   return line;
 }
 
-Deno.test("CLIENT LIST reflects HELLO SETNAME, the protocol and RESET", async () => {
+Deno.test("CLIENT LIST reflects HELLO SETNAME, the protocol, SELECT and RESET", async () => {
   const c = await RawClient.connect();
   const observer = await RawClient.connect();
   try {
@@ -242,14 +242,19 @@ Deno.test("CLIENT LIST reflects HELLO SETNAME, the protocol and RESET", async ()
     await c.call("HELLO", "2");
     assertStringIncludes(await clientListLine(observer, id), " resp=2 ");
 
-    // RESET, both outside and inside subscribe mode, clears the name and goes back to RESP2.
+    await c.call("SELECT", "5");
+    assertStringIncludes(await clientListLine(observer, id), " db=5 ");
+
+    // RESET, both outside and inside subscribe mode, clears the name, goes back to RESP2 and DB 0.
     for (const subscribe of [false, true]) {
       await c.call("HELLO", "3", "SETNAME", "proto-listed");
+      await c.call("SELECT", "5");
       if (subscribe) await c.call("SUBSCRIBE", "proto_list_ch");
       assertEquals(await c.call("RESET"), "+RESET\r\n");
       line = await clientListLine(observer, id);
       assertStringIncludes(line, " name= ");
       assertStringIncludes(line, " resp=2 ");
+      assertStringIncludes(line, " db=0 ");
     }
   } finally {
     c.close();
