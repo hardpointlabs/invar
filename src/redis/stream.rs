@@ -874,9 +874,14 @@ struct XRangeOp {
     node_prefix: Vec<u8>,
     start: Option<StreamEntryId>,
     end: Option<StreamEntryId>,
+    /// `COUNT 0` (or a negative COUNT) is 0 and replies with a null array.
     count: usize,
     reverse: bool,
 }
+
+/// The result of an `XRANGE`/`XREVRANGE` with `COUNT 0` on a stream: Redis
+/// replies with a null array rather than an empty one.
+struct XRangeNoCount;
 
 impl DbOp for XRangeOp {
     fn run<'a>(&'a self, tx: &'a dyn Tx) -> BoxFuture<'a, Result<DbResult, DbError>> {
@@ -898,6 +903,11 @@ impl DbOp for XRangeOp {
                 }
                 Err(e) => return Err(e),
             };
+            // Only after the key and its type, as Redis does.
+            if count == 0 {
+                let result: DbResult = Box::new(XRangeNoCount);
+                return Ok(result);
+            }
             // An empty stream has no entries to scan for, only tombstones.
             if meta.count == 0 {
                 #[allow(clippy::box_default)]
@@ -987,6 +997,7 @@ async fn resolve_read_ids(
 
 /// Bumps `id` by one sequence number, carrying into the millisecond part when
 /// the sequence overflows, so an exclusive scan land on the next possible ID.
+/// `id` must be below `StreamEntryId::MAX`, which has no next ID.
 fn bump_seq(id: StreamEntryId) -> StreamEntryId {
     if id.seq < u64::MAX {
         StreamEntryId::new(id.ms, id.seq + 1)
@@ -997,7 +1008,7 @@ fn bump_seq(id: StreamEntryId) -> StreamEntryId {
 
 /// Reads each stream strictly after its (already-resolved) ID, up to `count`
 /// entries per stream. A stream with no entries after its ID yields an empty
-/// list.
+/// list, which the reply leaves out.
 async fn read_streams(
     tx: &dyn Tx,
     streams: &[XReadStream],
@@ -1016,6 +1027,12 @@ async fn read_streams(
         };
         // An empty stream has no entries to scan for, only tombstones.
         if meta.count == 0 {
+            results.push((stream.name.clone(), Vec::new()));
+            continue;
+        }
+        // Nothing can come after the largest possible ID, which `bump_seq`
+        // could not step past (#242).
+        if *id_arg == Some(StreamEntryId::MAX) {
             results.push((stream.name.clone(), Vec::new()));
             continue;
         }
@@ -1504,6 +1521,7 @@ struct XRangeWire;
 impl WireOp for XRangeWire {
     fn reply(&self, result: Result<DbResult, DbError>) -> RespValue {
         match result {
+            Ok(res) if res.is::<XRangeNoCount>() => RespValue::Array(None),
             Ok(res) => {
                 let Ok(entries) = res.downcast::<Vec<(StreamEntryId, Vec<(Vec<u8>, Vec<u8>)>)>>()
                 else {
@@ -1531,16 +1549,17 @@ impl WireOp for XReadWire {
                 else {
                     return internal_error();
                 };
-                // nil when no stream has entries.
-                let any_entries = streams.iter().any(|(_, e)| !e.is_empty());
-                if !any_entries {
+                // As in Redis, only the streams with new entries are listed,
+                // and the reply is nil when none have any.
+                let with_entries: Vec<_> = streams.iter().filter(|(_, e)| !e.is_empty()).collect();
+                if with_entries.is_empty() {
                     return RespValue::Array(None);
                 }
                 // A map keyed by stream name on RESP3; on RESP2 an array of
                 // `[name, entries]` arrays.
                 RespValue::NestedMap(
-                    streams
-                        .iter()
+                    with_entries
+                        .into_iter()
                         .map(|(name, entries)| {
                             let entry_items: Vec<RespValue> = entries
                                 .iter()

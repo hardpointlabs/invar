@@ -56,9 +56,9 @@ pub enum IndexError {
         /// The document that owns the key.
         existing: DocumentId,
     },
-    /// More than one of a compound index's fields holds an array in one
-    /// document.
-    #[error("index '{name}': more than one indexed field holds an array")]
+    /// More than one of a compound index's fields meets arrays in one
+    /// document, and they don't meet the same ones (the array paths RFC).
+    #[error("index '{name}': indexed fields meet different arrays")]
     ParallelArrays { index: IndexId, name: String },
     /// A value the key encoding doesn't cover.
     #[error("index '{name}': can't index a value of type {element_type:?} at '{path}'")]
@@ -67,14 +67,6 @@ pub enum IndexError {
         name: String,
         path: DocumentPath,
         element_type: ElementType,
-    },
-    /// An array before the last step of an indexed path. Which values such a
-    /// path reaches isn't settled yet, so it is refused rather than guessed.
-    #[error("index '{name}': can't index '{path}' through an array")]
-    ArrayInPath {
-        index: IndexId,
-        name: String,
-        path: DocumentPath,
     },
     /// An index spec that can't be created.
     #[error("invalid index spec: {0}")]
