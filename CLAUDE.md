@@ -40,7 +40,7 @@ This is a normal Rust project. To build:
 
 `cargo build`
 
-To run, the storage backend is a mandatory subcommand. For example, invoke the resulting executable as `./target/debug/invar --backend fjall --redis` to spin up a daemon with Fjall listening on `:6379`. `--redis` is the only supported protocol flag at this time.
+To run, the storage backend is a mandatory flag. For example, invoke the resulting executable as `./target/debug/invar --backend fjall` to spin up a daemon with Fjall whose Redis listener binds to `0.0.0.0:6379`. Use `--redis-addr` to bind elsewhere (`host:port`, or a Unix socket path). Run `invar --help` for the other options.
 
 ## Branching strategy
 
