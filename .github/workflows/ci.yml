@@ -162,3 +162,75 @@ jobs:
           export INVAR_VALKEY_SERVER=valkey-server # on PATH, from the step above
           "$INVAR_VALKEY_SERVER" --version
           cargo test --no-fail-fast --test list_differential --test stream_differential
+
+  documentdb_differential:
+    # Compares docdb's reads with Microsoft's DocumentDB on generated collections,
+    # indexes and queries (tests/docdb_differential.rs). Runs after the build and
+    # tests pass. INVAR_DOCUMENTDB_URI makes an unreachable server a failure here.
+    # The image is pinned by digest; the gateway's configuration is patched to
+    # listen on localhost, as mongo/papertrail/experiments/DocumentDB/README.md
+    # describes, since it fails to start where IPv6 is unavailable.
+    # Advisory until the divergences it finds are fixed or recorded as
+    # departures; then drop continue-on-error and make it a required check.
+    needs: test
+    runs-on: blacksmith-4vcpu-ubuntu-2404-arm
+    continue-on-error: true
+    env:
+      DOCUMENTDB_IMAGE: ghcr.io/documentdb/documentdb/documentdb-local:pg17-1.2.0@sha256:1d40546ccf53a0229f98a0848b7c3d6d74dc35a9fa535a1d1c8f70e3bed10d23
+      PROPTEST_CASES: 500
+    steps:
+      - uses: useblacksmith/checkout@v1
+        with:
+          fetch-depth: 2 # the PR merge commit and its first parent (the base)
+      - name: Detect relevant changes
+        id: changes
+        run: |
+          # The same check as the test job's.
+          git diff --name-only HEAD^1 HEAD > "$RUNNER_TEMP/changed"
+          if grep -qE '^(src/|test/|tests/|\.cargo/|Cargo\.toml$|Cargo\.lock$|build\.rs$|rust-toolchain(\.toml)?$|\.github/workflows/ci\.yml$)' "$RUNNER_TEMP/changed"; then
+            echo "relevant=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "relevant=false" >> "$GITHUB_OUTPUT"
+            echo "No build- or test-relevant changes; skipping the DocumentDB differential tests."
+          fi
+      - if: steps.changes.outputs.relevant == 'true'
+        name: Start DocumentDB
+        run: |
+          CONF=/home/documentdb/gateway/pg_documentdb_gw/SetupConfiguration.json
+          docker pull "$DOCUMENTDB_IMAGE"
+          docker run --rm --entrypoint cat "$DOCUMENTDB_IMAGE" "$CONF" \
+            | sed 's/"UseLocalHost": false/"UseLocalHost": true/' > "$RUNNER_TEMP/SetupConfiguration.json"
+          docker run -d --name documentdb --network host \
+            -e NO_ANALYTICS=1 -e DO_NOT_TRACK=1 \
+            -v "$RUNNER_TEMP/SetupConfiguration.json:$CONF:ro" \
+            "$DOCUMENTDB_IMAGE" --disable-usage-telemetry --skip-init-data --username tester --password tester-pw
+      - if: steps.changes.outputs.relevant == 'true'
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          cache: false # use Blacksmith's caching instead
+      - if: steps.changes.outputs.relevant == 'true'
+        name: Sticky disk - cargo registry
+        uses: useblacksmith/stickydisk@v1
+        with:
+          key: ${{ github.repository }}-cargo-registry
+          path: ~/.cargo/registry
+      - if: steps.changes.outputs.relevant == 'true'
+        name: Sticky disk - cargo git
+        uses: useblacksmith/stickydisk@v1
+        with:
+          key: ${{ github.repository }}-cargo-git
+          path: ~/.cargo/git
+      - if: steps.changes.outputs.relevant == 'true'
+        name: Sticky disk - target
+        uses: useblacksmith/stickydisk@v1
+        with:
+          key: ${{ github.repository }}-cargo-target-documentdb-differential
+          path: target
+      - if: steps.changes.outputs.relevant == 'true'
+        name: DocumentDB differential tests
+        run: |
+          export INVAR_DOCUMENTDB_URI='mongodb://tester:tester-pw@127.0.0.1:10260/?directConnection=true&authMechanism=SCRAM-SHA-256&tls=false'
+          cargo test --no-fail-fast --test docdb_differential
+      - if: failure() && steps.changes.outputs.relevant == 'true'
+        name: DocumentDB logs
+        run: docker logs documentdb 2>&1 | tail -200

@@ -80,6 +80,9 @@ Tokio or other Invar internals, Rust-based unit tests are OK.
   and compare every reply. They're skipped unless `valkey-server` is on `PATH` or `INVAR_VALKEY_SERVER` names one,
   e.g. `INVAR_VALKEY_SERVER=/path/to/valkey-server PROPTEST_CASES=2000 cargo test --test list_differential`. See
   `./tests/common/mod.rs` for `INVAR_DIFF_SURVEY` and `INVAR_DIFF_MATCH`, which help triage what they find
+* `./tests/docdb_differential.rs` does the same for docdb against Microsoft's DocumentDB. It's skipped unless
+  `INVAR_DOCUMENTDB_URI` names a running DocumentDB (see its module docs, and
+  `./mongo/papertrail/experiments/DocumentDB/README.md` for running the container)
 * `ANALYZE` cases in `./test/redis-commands.json` assert exact KV operation counts (RFC 0006). If a change alters
   how a command uses the store on purpose, update their expected counts in the same change
 
