@@ -6,11 +6,10 @@ use std::sync::Arc;
 
 use kv::fjall::FjallDb;
 
-use crate::common::{Session, WatchRegistry};
-use kv::kv::KeyValueStore;
+use crate::common::{RedisStore, Session, WatchRegistry};
 
 /// Opens a temporary Fjall-backed store.
-pub(crate) fn test_store() -> Arc<dyn KeyValueStore> {
+pub(crate) fn test_store() -> Arc<dyn RedisStore> {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.keep();
     Arc::new(FjallDb::temporary(&path).expect("fjall"))
@@ -124,9 +123,14 @@ pub(crate) async fn legacy_key(session: &Session, key: &[u8]) {
         is_namespaced(item.metadata()),
         "key is already in the legacy layout"
     );
+    assert_ne!(
+        base_type(item.metadata()),
+        crate::common::ValueType::List as u8,
+        "lists have no legacy layout (RFC 0005)"
+    );
 
     let from = prefix_of(&item, &legacy).expect("trailer");
-    crate::keys::move_elements(&*tx, &public, base_type(item.metadata()), &from, &legacy)
+    crate::keys::move_elements(&*tx, base_type(item.metadata()), &from, &legacy)
         .await
         .expect("move elements");
     let value = payload(&item).expect("payload").to_vec();

@@ -6,7 +6,7 @@ use kv::{
     slate::{SlateDb, SlateDbOpts, SlateFollower},
 };
 use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusHandle};
-use redis::{ListenAddr, RedisListener, DEFAULT_CONFLICT_RETRY_COUNT};
+use redis::{ListenAddr, RedisListener, RedisStore, DEFAULT_CONFLICT_RETRY_COUNT};
 use std::future::Future;
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::PathBuf;
@@ -409,6 +409,16 @@ struct Cli {
 
 type Fenced = Pin<Box<dyn Future<Output = ()> + Send>>;
 
+/// One open store, seen as each listener wants it: docdb takes the
+/// object-safe [`KeyValueStore`], Redis its [`RedisStore`] subset.
+type Stores = (Arc<dyn KeyValueStore>, Arc<dyn RedisStore>);
+
+/// Shares one open store between those two views.
+fn shared<S: KeyValueStore>(db: S) -> Stores {
+    let db = Arc::new(db);
+    (db.clone(), db)
+}
+
 #[tokio::main]
 async fn main() {
     let cli = Cli::parse();
@@ -457,7 +467,7 @@ async fn main() {
         }
     }
 
-    let (store, fenced): (Arc<dyn KeyValueStore>, Fenced) = match cli.backend {
+    let ((store, redis_store), fenced): (Stores, Fenced) = match cli.backend {
         Backend::Slate => {
             let opts = SlateDbOpts {
                 path: cli.prefix.clone(),
@@ -506,13 +516,10 @@ async fn main() {
                     .expect("failed to open SlateDB store")
             };
             let watched = db.clone();
-            (
-                Arc::new(db),
-                Box::pin(async move { watched.fenced().await }),
-            )
+            (shared(db), Box::pin(async move { watched.fenced().await }))
         }
         Backend::Memory => (
-            Arc::new(
+            shared(
                 SlateDb::in_memory()
                     .await
                     .inspect_err(|e| tracing::error!(error = %e, "operation failed"))
@@ -526,7 +533,7 @@ async fn main() {
                 .clone()
                 .expect("path is required for the Fjall backend");
             (
-                Arc::new(
+                shared(
                     FjallDb::open(path)
                         .inspect_err(|e| tracing::error!(error = %e, "operation failed"))
                         .expect("failed to open Fjall store"),
@@ -549,7 +556,7 @@ async fn main() {
         let token = docdb.shutdown_token();
         docdb_server = Some((token, tokio::spawn(docdb.serve())));
     } else {
-        let listener = RedisListener::new(cli.redis_addr.clone(), store.clone())
+        let listener = RedisListener::new(cli.redis_addr.clone(), redis_store.clone())
             .with_conflict_retry_count(cli.conflict_retry_count);
 
         if let Some(addr) = cli

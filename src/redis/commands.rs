@@ -71,6 +71,7 @@ pub async fn dispatch_noscript(session: &mut Session, args: &[Bytes]) -> Option<
     };
     let name: Vec<u8> = name.iter().map(u8::to_ascii_lowercase).collect();
     match name.as_slice() {
+        b"analyze" => Some(crate::analyze::analyze(session, args).await),
         b"multi" => {
             if session.in_multi() {
                 // Nested MULTI is an error but does NOT abort the outer
@@ -2565,10 +2566,7 @@ pub fn dispatch_command(session: &mut Session, args: &[Bytes]) -> QueuedOp {
                         return error_op(session, "ERR syntax error");
                     }
                     let Some(id) = stream::StreamEntryId::from_str_bytes(&args[i]) else {
-                        return error_op(
-                            session,
-                            "ERR invalid stream ID specified as MINID argument",
-                        );
+                        return error_op(session, stream::INVALID_STREAM_ID);
                     };
                     min_id = Some(id);
                     i += 1;
@@ -2586,10 +2584,7 @@ pub fn dispatch_command(session: &mut Session, args: &[Bytes]) -> QueuedOp {
                 match stream::StreamEntryId::from_str_bytes(&args[i]) {
                     Some(id) => Some(id),
                     None => {
-                        return error_op(
-                            session,
-                            "ERR invalid stream ID specified as XADD argument",
-                        );
+                        return error_op(session, stream::INVALID_STREAM_ID);
                     }
                 }
             };
@@ -2614,31 +2609,11 @@ pub fn dispatch_command(session: &mut Session, args: &[Bytes]) -> QueuedOp {
                     "ERR wrong number of arguments for 'xrange' command",
                 );
             }
-            let start = if args[2].as_ref() == b"-" {
-                None
-            } else {
-                match stream::StreamEntryId::from_str_bytes(&args[2]) {
-                    Some(id) => Some(id),
-                    None => {
-                        return error_op(
-                            session,
-                            "ERR invalid stream ID specified as XRANGE argument",
-                        );
-                    }
-                }
+            let Some(start) = stream::parse_range_start(&args[2]) else {
+                return error_op(session, stream::INVALID_STREAM_ID);
             };
-            let end = if args[3].as_ref() == b"+" {
-                None
-            } else {
-                match stream::StreamEntryId::from_str_bytes(&args[3]) {
-                    Some(id) => Some(id),
-                    None => {
-                        return error_op(
-                            session,
-                            "ERR invalid stream ID specified as XRANGE argument",
-                        );
-                    }
-                }
+            let Some(end) = stream::parse_range_end(&args[3]) else {
+                return error_op(session, stream::INVALID_STREAM_ID);
             };
             let mut count = usize::MAX;
             if args.len() >= 6 && args[4].eq_ignore_ascii_case(b"count") {
@@ -2660,31 +2635,11 @@ pub fn dispatch_command(session: &mut Session, args: &[Bytes]) -> QueuedOp {
                     "ERR wrong number of arguments for 'xrevrange' command",
                 );
             }
-            let start = if args[3].as_ref() == b"-" {
-                None
-            } else {
-                match stream::StreamEntryId::from_str_bytes(&args[3]) {
-                    Some(id) => Some(id),
-                    None => {
-                        return error_op(
-                            session,
-                            "ERR invalid stream ID specified as XREVRANGE argument",
-                        );
-                    }
-                }
+            let Some(start) = stream::parse_range_start(&args[3]) else {
+                return error_op(session, stream::INVALID_STREAM_ID);
             };
-            let end = if args[2].as_ref() == b"+" {
-                None
-            } else {
-                match stream::StreamEntryId::from_str_bytes(&args[2]) {
-                    Some(id) => Some(id),
-                    None => {
-                        return error_op(
-                            session,
-                            "ERR invalid stream ID specified as XREVRANGE argument",
-                        );
-                    }
-                }
+            let Some(end) = stream::parse_range_end(&args[2]) else {
+                return error_op(session, stream::INVALID_STREAM_ID);
             };
             let mut count = usize::MAX;
             if args.len() >= 6 && args[4].eq_ignore_ascii_case(b"count") {
@@ -2753,10 +2708,7 @@ pub fn dispatch_command(session: &mut Session, args: &[Bytes]) -> QueuedOp {
                 match stream::parse_stream_id_arg(a) {
                     Some(id) => ids.push(id),
                     None => {
-                        return error_op(
-                            session,
-                            "ERR invalid stream ID specified in XREAD argument",
-                        );
+                        return error_op(session, stream::INVALID_STREAM_ID);
                     }
                 }
             }
@@ -2767,16 +2719,17 @@ pub fn dispatch_command(session: &mut Session, args: &[Bytes]) -> QueuedOp {
             if args.len() < 3 {
                 return error_op(session, "ERR wrong number of arguments for 'xdel' command");
             }
-            let mut ids = Vec::with_capacity(args.len() - 2);
-            for a in &args[2..] {
-                match stream::StreamEntryId::from_str_bytes(a) {
-                    Some(id) => ids.push(id),
-                    None => {
-                        return error_op(session, "ERR invalid stream ID specified in XDEL");
-                    }
-                }
+            let ids: Option<Vec<_>> = args[2..]
+                .iter()
+                .map(|a| stream::StreamEntryId::from_str_bytes(a))
+                .collect();
+            // Inside MULTI an invalid ID aborts the transaction, as other
+            // argument errors do (#249). Otherwise the op replies with it once
+            // it has checked the key, as Redis does.
+            if ids.is_none() && session.in_multi() {
+                return error_op(session, stream::INVALID_STREAM_ID);
             }
-            stream::xdel(session, &args[1], &ids)
+            stream::xdel(session, &args[1], ids.as_deref())
         }
         b"xtrim" => {
             // XTRIM key MAXLEN [~] count | MINID [~] ms-seq
@@ -2805,7 +2758,7 @@ pub fn dispatch_command(session: &mut Session, args: &[Bytes]) -> QueuedOp {
                 stream::xtrim_maxlen(session, &args[1], n as u64)
             } else {
                 let Some(id) = stream::StreamEntryId::from_str_bytes(&args[i]) else {
-                    return error_op(session, "ERR invalid stream ID specified as MINID argument");
+                    return error_op(session, stream::INVALID_STREAM_ID);
                 };
                 stream::xtrim_minid(session, &args[1], id)
             }
@@ -2819,7 +2772,7 @@ pub fn dispatch_command(session: &mut Session, args: &[Bytes]) -> QueuedOp {
                 );
             }
             let Some(id) = stream::StreamEntryId::from_str_bytes(&args[2]) else {
-                return error_op(session, "ERR invalid stream ID specified in XSETID");
+                return error_op(session, stream::INVALID_STREAM_ID);
             };
             stream::xsetid(session, &args[1], id)
         }
@@ -3358,7 +3311,7 @@ mod tests {
     /// write conflict, the way an optimistic store does when a concurrent
     /// writer got there first.
     struct ConflictingStore {
-        inner: std::sync::Arc<dyn kv::kv::KeyValueStore>,
+        inner: std::sync::Arc<dyn crate::common::RedisStore>,
         failures: std::sync::Arc<std::sync::atomic::AtomicUsize>,
         commit_attempts: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     }
@@ -3387,12 +3340,12 @@ mod tests {
         ) -> Result<Box<dyn kv::kv::KeyValueIterator>, kv::kv::Error> {
             self.inner.new_range_iterator(start, end).await
         }
-        async fn new_reverse_range_iterator(
+        async fn new_range_iterator_rev(
             &self,
             start: std::ops::Bound<&[u8]>,
             end: std::ops::Bound<&[u8]>,
         ) -> Result<Box<dyn kv::kv::KeyValueIterator>, kv::kv::Error> {
-            self.inner.new_reverse_range_iterator(start, end).await
+            self.inner.new_range_iterator_rev(start, end).await
         }
         async fn new_prefix_iterator(
             &self,
@@ -3419,17 +3372,7 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl kv::kv::KeyValueStore for ConflictingStore {
-        fn new_entry(&self, key: Vec<u8>, value: Vec<u8>) -> kv::kv::Entry {
-            self.inner.new_entry(key, value)
-        }
-        async fn merge(
-            &self,
-            key: &[u8],
-            operand: &[u8],
-        ) -> Result<Option<kv::kv::WriteHandle>, kv::kv::Error> {
-            self.inner.merge(key, operand).await
-        }
+    impl crate::common::RedisStore for ConflictingStore {
         async fn begin(
             &self,
             mutating: bool,
@@ -3512,6 +3455,42 @@ mod tests {
                 "commit attempts for retries={retries} conflicts={conflicts}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn analyze_counts_every_attempt_of_a_retried_command() {
+        use std::sync::atomic::AtomicUsize;
+        let store = std::sync::Arc::new(ConflictingStore {
+            inner: crate::testutil::test_store(),
+            failures: std::sync::Arc::new(AtomicUsize::new(2)),
+            commit_attempts: std::sync::Arc::new(AtomicUsize::new(0)),
+        });
+        let mut session = Session::new(
+            store,
+            std::sync::Arc::new(crate::common::WatchRegistry::new()),
+        );
+        session.set_conflict_retry_count(5);
+        let reply = dispatch(&mut session, &["analyze", "set", "k", "v"])
+            .await
+            .remove(0);
+        let RespValue::Array(Some(parts)) = reply else {
+            panic!("expected [reply, stats], got {reply:?}");
+        };
+        assert_eq!(parts[0], RespValue::SimpleString(Bytes::from_static(b"OK")));
+        let RespValue::Array(Some(stats)) = &parts[1] else {
+            panic!("expected stats, got {:?}", parts[1]);
+        };
+        let stat = |name: &str| {
+            let i = stats
+                .iter()
+                .position(|s| *s == RespValue::BulkString(Some(Bytes::from(name.to_string()))))
+                .unwrap_or_else(|| panic!("no {name}"));
+            stats[i + 1].clone()
+        };
+        // Two conflicts, then the commit that lands: three attempts, each of
+        // which wrote the key.
+        assert_eq!(stat("attempts"), RespValue::Integer(3));
+        assert_eq!(stat("keys_written"), RespValue::Integer(3));
     }
 
     #[tokio::test]

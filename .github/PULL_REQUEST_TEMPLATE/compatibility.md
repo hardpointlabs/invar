@@ -18,4 +18,3 @@
 - [ ] `cargo fmt` and `cargo clippy` pass locally
 - [ ] Unit tests added
 - [ ] Deno integration test added/updated (`test/`), if applicable
-- [ ] [COMPATIBILITY.md](../COMPATIBILITY.md) row updated (status + notes)

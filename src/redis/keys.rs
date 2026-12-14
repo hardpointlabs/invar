@@ -22,7 +22,6 @@ use crate::common::namespace::{
 use crate::common::op::{err_resp, DbError, DbOp, DbResult, NoOp, QueuedOp, WireOp};
 use crate::common::session::Session;
 use crate::common::ValueType;
-use crate::list;
 use crate::pattern::{GlobPattern, PatternMatcher};
 use crate::resp::RespValue;
 use smallvec::smallvec;
@@ -456,7 +455,7 @@ impl DbOp for MoveOp {
             } else {
                 ElementPrefix::legacy(legacy(&target))
             };
-            move_elements(tx, &source, base_type(item.metadata()), &from, &to).await?;
+            move_elements(tx, base_type(item.metadata()), &from, &to).await?;
             let (value, metadata) = if to.is_explicit() {
                 encode_sentinel(
                     namespace::payload(&item)?.to_vec(),
@@ -498,7 +497,7 @@ async fn rename_entry(tx: &dyn Tx, old: &[u8], new: &[u8], item: &Item) -> Resul
     match tx.get(new).await {
         Ok(existing) => {
             let prefix = prefix_of(&existing, &legacy(new))?;
-            clear_compound_entries(tx, new, &prefix, existing.metadata()).await?;
+            clear_compound_entries(tx, &prefix, existing.metadata()).await?;
         }
         Err(KvError::KeyNotFound) => {}
         Err(e) => return Err(e.into()),
@@ -763,7 +762,7 @@ impl DbOp for DelOp {
                     Ok(item) => item,
                 };
                 let prefix = prefix_of(&item, legacy_prefix)?;
-                clear_compound_entries(tx, public_key, &prefix, item.metadata()).await?;
+                clear_compound_entries(tx, &prefix, item.metadata()).await?;
                 tx.delete(public_key)?;
                 count += 1;
             }
@@ -775,9 +774,19 @@ impl DbOp for DelOp {
 
 /// The prefixes, under a value's element prefix, that its element entries
 /// live under, for the types that keep the elements as one family of keys.
-/// Lists are not covered: their nodes are found by walking the chain.
+///
+/// A list's pages live under `<namespace>:` (RFC 0005). Only a generated
+/// namespace (`+...`) holds nothing but the list: under a name-derived prefix
+/// (`-<db>:<name>:`) a scan would also match the entries of keys such as
+/// `<name>:other`, so a list in that (unsupported) layout has none listed.
 fn element_prefixes(base_type: u8, prefix: &[u8]) -> Vec<Vec<u8>> {
-    if base_type == ValueType::Set as u8
+    if base_type == ValueType::List as u8 {
+        if prefix.first() == Some(&b'+') {
+            vec![[prefix, b":"].concat()]
+        } else {
+            Vec::new()
+        }
+    } else if base_type == ValueType::Set as u8
         || base_type == ValueType::Hash as u8
         || base_type == ValueType::Stream as u8
         || base_type == ValueType::Bloom as u8
@@ -833,19 +842,15 @@ async fn move_prefix(tx: &dyn Tx, from: &[u8], to: &[u8]) -> Result<(), DbError>
     Ok(())
 }
 
-/// Moves the elements of the compound value whose sentinel is at
-/// `public_key` from element prefix `from` to element prefix `to`. O(size of
-/// the value). Does nothing for types that keep no elements.
+/// Moves the elements of a compound value of type `base_type` from element
+/// prefix `from` to element prefix `to`. O(size of the value). Does nothing
+/// for types that keep no elements.
 pub(crate) async fn move_elements(
     tx: &dyn Tx,
-    public_key: &[u8],
     base_type: u8,
     from: &[u8],
     to: &[u8],
 ) -> Result<(), DbError> {
-    if base_type == ValueType::List as u8 {
-        return list::move_nodes(tx, public_key, from, to).await;
-    }
     for (from, to) in element_prefixes(base_type, from)
         .into_iter()
         .zip(element_prefixes(base_type, to))
@@ -862,21 +867,16 @@ pub(crate) async fn move_elements(
 ///   live under `-<db>:<key>\x00...`.
 /// * Sorted-set score index entries live under `-<db>:<key>:score:` and
 ///   member index entries under `-<db>:<key>:member:`.
-/// * List nodes live under `-<db>:<key>:<nodeKey>`; they are found by walking
-///   the chain from the sentinel at `public_key`.
+/// * List pages live under `<namespace>:` (see [`element_prefixes`]).
 ///
 /// Returns without deleting anything for value types that keep no internal
 /// entries (strings, HyperLogLogs, JSON documents).
 async fn clear_compound_entries(
     tx: &dyn Tx,
-    public_key: &[u8],
     node_prefix: &[u8],
     metadata: u8,
 ) -> Result<(), DbError> {
     let metadata = base_type(metadata);
-    if metadata == ValueType::List as u8 {
-        return list::delete_nodes(tx, public_key, node_prefix).await;
-    }
     for prefix in element_prefixes(metadata, node_prefix) {
         let mut it = tx.new_prefix_iterator(&prefix).await?;
         let mut keys = Vec::new();
@@ -1333,6 +1333,9 @@ mod tests {
     async fn del_removes_every_internal_entry_of_each_compound_type() {
         for ty in ["list", "hash", "set", "zset", "stream", "bloom"] {
             for legacy in [false, true] {
+                if legacy && !LEGACY_TYPES.contains(&ty) {
+                    continue;
+                }
                 let session = test_session();
                 for op in build_ops(&session, ty, b"k") {
                     exec(&session, op).await;
@@ -1420,8 +1423,8 @@ mod tests {
         );
     }
 
-    /// `foo`'s list nodes share a string prefix with `foo:bar`'s; deleting one
-    /// must not touch the other.
+    /// Deleting the list `foo` must not touch the list `foo:bar`, whose name
+    /// starts with `foo:`.
     #[tokio::test]
     async fn del_of_a_list_leaves_a_similarly_named_list_intact() {
         let session = test_session();
@@ -1453,22 +1456,31 @@ mod tests {
         session
     }
 
-    /// A list's stored nodes must track its live elements: removing elements
-    /// deletes their nodes instead of orphaning them.
+    /// A list's stored pages must track its live elements: removing elements
+    /// deletes the pages they empty instead of orphaning them. Each element
+    /// here is over half the unit tests' page target, so it gets a page of
+    /// its own.
     #[tokio::test]
-    async fn list_removals_delete_the_removed_nodes() {
-        let s = list_of(&["a", "b", "c", "d", "e"]).await;
+    async fn list_removals_delete_the_pages_they_empty() {
+        let long = |v: &str| format!("{v}{}", "-".repeat(30));
+        let s = list_of(
+            &["a", "b", "c", "d", "e"]
+                .map(long)
+                .each_ref()
+                .map(String::as_str),
+        )
+        .await;
         assert_eq!(internal_entry_count(&s).await, 5);
 
         exec(&s, crate::list::lpop(&s, b"l")).await;
         assert_eq!(internal_entry_count(&s).await, 4, "LPOP");
         exec(&s, crate::list::rpop(&s, b"l")).await;
         assert_eq!(internal_entry_count(&s).await, 3, "RPOP");
-        exec(&s, crate::list::lrem(&s, b"l", 1, b"c")).await;
+        exec(&s, crate::list::lrem(&s, b"l", 1, long("c").as_bytes())).await;
         assert_eq!(internal_entry_count(&s).await, 2, "LREM");
         exec(
             &s,
-            crate::list::rpush(&s, b"l", &[bs("x"), bs("y"), bs("z")]),
+            crate::list::rpush(&s, b"l", &[bs(&long("x")), bs(&long("y")), bs(&long("z"))]),
         )
         .await;
         assert_eq!(internal_entry_count(&s).await, 5);
@@ -1558,6 +1570,9 @@ mod tests {
     // --- compound values in the legacy and the namespaced layout (RFC 0001) ---
 
     const TYPES: [&str; 6] = ["list", "hash", "set", "zset", "stream", "bloom"];
+    /// The types that can still be in the layout earlier releases wrote. Lists
+    /// have no such layout any more (RFC 0005).
+    const LEGACY_TYPES: [&str; 5] = ["hash", "set", "zset", "stream", "bloom"];
 
     /// An op that reads back everything of the value of type `ty` under `key`.
     fn read_op(session: &Session, ty: &str, key: &[u8]) -> QueuedOp {
@@ -1668,7 +1683,7 @@ mod tests {
     /// value's sentinel records that prefix and nothing is moved: O(1) here too.
     #[tokio::test]
     async fn renaming_a_legacy_value_does_not_touch_its_elements() {
-        for ty in TYPES {
+        for ty in LEGACY_TYPES {
             let s = test_session();
             build_legacy(&s, ty, b"old").await;
             let before = read_back(&s, ty, b"old").await;
@@ -1832,7 +1847,7 @@ mod tests {
 
     #[tokio::test]
     async fn move_carries_a_legacy_value_to_another_db() {
-        for ty in TYPES {
+        for ty in LEGACY_TYPES {
             let mut s = test_session();
             build_legacy(&s, ty, b"k").await;
             exec(&s, expire(&s, b"k", 100)).await;

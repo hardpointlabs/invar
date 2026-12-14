@@ -30,8 +30,10 @@ This RFC makes docdb read paths through arrays as DocumentDB does:
   to each element that is a document. A numeric segment (`a.0.b`) also indexes into the array. On the
   experiment's data this resolver gives DocumentDB's answer for every filter and `distinct` case. The sort
   follows the index keys, so an index-provided sort always agrees with the in-memory one.
-* **Indexes** accept paths through arrays and become multikey. As RFC 0004 decided, a compound index whose
-  fields resolve through two arrays in one document is still rejected.
+* **Indexes** accept paths through arrays and become multikey. A compound index may have several fields
+  through the same array (`{"a.b": 1, "a.c": 1}`), keyed as the cross product of their values. A compound
+  index whose fields resolve through two different arrays in one document is still rejected, as RFC 0004
+  decided.
 * **Projection** accepts dotted paths, applied to each document element.
 * **`$set` and `$unset`** accept numeric segments as array positions.
 * **Aggregation expressions** (`"$a.b"`) map over arrays, as DocumentDB's do.
@@ -114,10 +116,12 @@ key if the path found *missing* anywhere, or found nothing at all. Meeting an ar
 makes the field multikey. A unique index therefore treats `{}`, `{a: [{c: 1}]}`, `{a: []}` and `{a: [1,
 2]}` as duplicates of one another (U05–U08, U11–U16), as DocumentDB does.
 
-A compound index fails a write if **two of its fields both meet an array** in the document. This includes
-two fields through the same array, such as `{"a.b": 1, "a.c": 1}` over `{a: [{b: 1, c: 2}]}`. The rule is
-RFC 0004's, and it keeps a document's entries to one per distinct value of one field. DocumentDB accepts
-these indexes (I12, I14, I15).
+A compound index may have **several fields through the same array**. `{"a.b": 1, "a.c": 1}` over `{a: [{b:
+1, c: 2}, {b: 2, c: 1}]}` holds every pair of a `b` and a `c` from the document: `(1, 2)`, `(1, 1)`, `(2,
+2)` and `(2, 1)`. It holds the pairs from different elements too, because filters don't tie the two paths
+to one element (F20), and DocumentDB's index answers that filter the same way (I13). A compound index fails
+a write if **two of its fields meet different arrays**, such as `{"a.b": 1, x: 1}` over `{a: [{b: 1}], x:
+[1, 2]}`. That rule is RFC 0004's. DocumentDB accepts these indexes too (I14, I15).
 
 ## Projection
 
@@ -181,7 +185,8 @@ walk(value, steps):
 ```
 
 The resolver calls a visitor with each `Found::Value(&Bson)` or `Found::Missing`, and reports whether it
-met an array (including an array value at the end). A visitor means no allocation on the common path. A
+met an array (including an array value at the end), and which arrays, by their place in the document, for
+the compound index rule below. A visitor means no allocation on the common path. A
 canonical index is `0` or digits without a leading zero that fit in `usize`. Longer digit strings are field
 names only.
 
@@ -231,8 +236,13 @@ today's rule, applied to every value found. `Missing` contributes nothing (D04).
   anything was `Missing` or nothing was found (`missing_as_null`, which docdb always sets; without it, the
   missing key). They are de-duplicated per document, as today.
 * `multikey[field]` is set if the resolver met an array, as today for an array at the end.
-* If more than one field met an array, the write fails with `IndexError::ParallelArrays`, as today. RFC
-  0004's rule now covers arrays anywhere on the path.
+* A document's keys are the cross product of its fields' keys, as today. If more than one field met an
+  array, the cross product is allowed when the fields meet the **same arrays**. Take the arrays that every
+  such field met. At most one field may have met an array outside them. Otherwise the write fails with
+  `IndexError::ParallelArrays`. So `a.b` with `a.c` is accepted where `a` is the only array on either path.
+  It is also accepted where `b` is an array too, because only `a.b` met an extra array. It is rejected
+  where both `b` and `c` are arrays, or for `a.b` with `x`. RFC 0004 rejected every document in which
+  two fields met arrays; this relaxes that rule for fields that share their arrays.
 * `IndexError::ArrayInPath` goes away.
 
 These keys are a superset of what any filter on the path needs. A document matching `$eq v` has a key `v`
@@ -240,6 +250,12 @@ These keys are a superset of what any filter on the path needs. A document match
 matching `null` or `$exists: false` has the `null` key. Ranges over values are covered as before. The
 filter is evaluated on every document an index yields, so the extra `null` keys (from `{a: [1, 2]}`, say)
 only cost a fetch.
+
+The cross product is what keeps a compound index over one array correct. The planner bounds every field
+of a compound index (an equality prefix, then a range). For `{"a.b": 1, "a.c": 1}` it reads the key
+`(1, 1)`, which a document matches with `b` from one element and `c` from another (F20). Keying only the
+pairs that share an element (correlated keys) would lose such documents. Correlated keys need conditions
+tied to one element, which `$elemMatch` would add.
 
 **Existing data.** Before this change, a write that put an array in the middle of an indexed path failed.
 So no index today holds a document this change would key differently, and no migration or format change
@@ -330,8 +346,8 @@ message (`BadValue`) for compound indexes. Inserts and updates that a unique ind
   scanned (`$natural`), through a multikey index, and on a collection without indexes. Each sort runs both
   in memory and from an index.
 * **Rust units**: the resolver on each row of the guide's table; extraction (multikey through arrays, the
-  `null` key, `ParallelArrays` through one array and through two); sort keys equal to the least and greatest
-  extracted keys; projection trees; positional updates and their errors.
+  `null` key, the cross product through one array, `ParallelArrays` through two); sort keys equal to the
+  least and greatest extracted keys; projection trees; positional updates and their errors.
 * **Agreement**: a test that generates small documents of nested arrays, documents and scalars, and
   filters over them, and checks that every index read returns exactly what a scan returns. This is the
   property the shared resolver exists for, and the one DocumentDB fails in I16.
@@ -353,8 +369,10 @@ message (`BadValue`) for compound indexes. Inserts and updates that a unique ind
 * **Surprising `null` matches with numeric segments.** `{"a.0.b": null}` matches `{a: [{b: 1}]}` (N12),
   and an ascending sort on `a.0.b` puts such documents first. This is DocumentDB's filter behaviour, kept
   for compatibility.
-* **Compound indexes over one array are rejected**, though DocumentDB accepts them (I12). An index on
-  `{"lines.sku": 1, "lines.qty": 1}` can't hold any document where `lines` is an array.
+* **Compound indexes over one array grow quadratically.** `{"lines.sku": 1, "lines.qty": 1}` holds up to
+  one entry per pair of distinct values, so a document with 1,000 lines can have up to a million entries.
+  Most of them pair values from different elements. They're needed because filters match that way, but
+  they cost writes and storage.
 * **Three rules, not one.** The filter, projection and expression readings of `a.b` differ, as they do in
   DocumentDB. Only the filter's reading is shared with indexes.
 * **Behaviour changes for existing data.** Filters, sorts, `distinct` and `$group` over documents with
@@ -375,9 +393,12 @@ message (`BadValue`) for compound indexes. Inserts and updates that a unique ind
   then differ from DocumentDB (N12, N14, I18–I20).
 * **Sort as DocumentDB's in-memory sort.** DocumentDB's own index-provided sort disagrees with it (O03 vs
   I17), so no single rule matches both. Taking the index keys keeps docdb's two paths identical.
-* **Accept compound indexes over arrays (cross product).** DocumentDB does. A document's entries would
-  then grow with the product of its array lengths, and through one array they'd pair values from
-  different elements. RFC 0004 rejected it, and the maintainer confirmed that for two arrays.
+* **Compound indexes through one array: the cross product** (the maintainer's decision, as DocumentDB
+  does). Rejecting them, as RFC 0004 did, makes a common index shape unusable on array data. Correlated keys
+  would be smaller, but would lose documents the filter matches (see Index extraction).
+* **Compound indexes through two arrays: rejected.** DocumentDB accepts them. A document's entries would
+  grow with the product of unrelated arrays' lengths. RFC 0004 rejected them, and the maintainer
+  confirmed that.
 * **Keep refusing paths through arrays everywhere.** Correct, but filters today don't refuse; they answer
   differently. Making them refuse would break any client whose data has such arrays, and leave the shape
   unqueryable.
@@ -398,8 +419,10 @@ observations are kept apart.
   W..). The resolver's rule is a reading of those cases, checked with a prototype against all of them;
   DocumentDB doesn't document it.
 * **Decisions** by the maintainer: this RFC covers projection, positional updates and aggregation
-  expressions as well as filters; numeric segments follow DocumentDB; compound indexes over parallel
-  arrays are rejected. Error codes stay `BadValue`, by the aggregate RFC's decision.
+  expressions as well as filters; numeric segments follow DocumentDB; compound indexes over two arrays
+  are rejected, and over one array are allowed; the resolver is shared only by what an index read must
+  agree with (filters, sort, `distinct`, extraction); the behaviour changes for existing data are
+  accepted. Error codes stay `BadValue`, by the aggregate RFC's decision.
 * **Prior RFCs**: RFC 0004 (the resolver's place, `Implicit` traversal, `ParallelArrays`); the query
   planning RFC (one shared rule for everything an index answers).
 * **Departures from DocumentDB**, for review with this RFC:
@@ -409,8 +432,8 @@ observations are kept apart.
     the same (I17); its in-memory sort doesn't.
   * **Index reads match scans**: docdb's index on `a.0.b` returns document 19 for `null`, as DocumentDB's
     scan does and its index doesn't (I16).
-  * **Compound indexes over arrays**: two fields that meet arrays in one document are rejected, through
-    one array (I12) or two (I14, I15).
+  * **Compound indexes over two arrays**: two fields that meet different arrays in one document are
+    rejected (I14, I15). Through one array they're accepted, as in DocumentDB (I12, I13).
   * **Error codes**: `BadValue` where DocumentDB uses 28, 9, 34 (updates) and 31249 (projection).
   * **`$group` keys**: unchanged from the aggregate RFC. `{a: null}` and `{a: 5}` group under `null` by
     `"$a.b"`, where DocumentDB gives them a group with no `_id` (G01).
@@ -418,8 +441,5 @@ observations are kept apart.
 
 # Unresolved Questions
 
-> **Open Question:** should compound indexes allow fields that meet the **same** array, such as `{"a.b":
-> 1, "a.c": 1}`? DocumentDB accepts them (I12, I13). Keying the cross product within one array is bounded
-> by the square of its length. Correlated keys (one entry per element, `b` and `c` from that element)
-> need the resolver's provenance, but would answer `$elemMatch` too. This RFC rejects them, per RFC 0004,
-> until one of those is chosen.
+None at present. The one open question (compound indexes through the same array) was settled after
+review: they're allowed, with cross-product keys (see Index extraction).

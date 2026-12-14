@@ -4,6 +4,7 @@
 //! RESP codec ([`resp`]), command dispatch ([`commands`]), and the shared
 //! per-connection plumbing ([`common`]).
 
+pub mod analyze;
 pub mod bitmap;
 pub mod bloom;
 pub mod commands;
@@ -32,7 +33,7 @@ pub mod testutil;
 mod watch_tests;
 
 pub use common::session::DEFAULT_CONFLICT_RETRY_COUNT;
-pub use common::{Session, WatchRegistry};
+pub use common::{RedisStore, Session, WatchRegistry};
 pub use http::HttpListener;
 pub use listener::{ListenAddr, RedisListener};
 pub use pubsub::PubSubRegistry;

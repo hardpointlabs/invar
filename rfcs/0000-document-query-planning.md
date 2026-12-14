@@ -628,7 +628,7 @@ with the filter, which loses results. The parent RFC's resolver with provenance 
 ## Reverse scans
 
 A sort whose directions are all the reverse of an index's is provided by reading the index backward.
-`kv` has `Tx::new_reverse_range_iterator`: the same keys as the forward range iterator, and the same view
+`kv` has `Tx::new_range_iterator_rev`: the same keys as the forward range iterator, and the same view
 of the transaction's own writes (those made before it was created), in descending key order. SlateDB
 offers this as a scan with `IterationOrder::Descending`, which it also applies to the transaction's
 uncommitted writes; Fjall's transactional range is a double-ended iterator over the same merged view, read

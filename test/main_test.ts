@@ -54,6 +54,8 @@ function effectiveCase(testCase: TestCase, resp: Protocol): TestCase {
 // Maps compare by key (hash order is not part of the contract), sets ignore
 // order, arrays are ordered, and numbers must be actual numbers.
 function resp3Equal(actual: unknown, expected: unknown): boolean {
+  // error marker: any Error reply in this slot matches
+  if (isErrorMarker(expected)) return actual instanceof Error;
   if (expected !== null && typeof expected === "object" && !Array.isArray(expected)) {
     const tagged = expected as { $map?: [unknown, unknown][]; $set?: unknown[] };
     if (tagged.$map) {

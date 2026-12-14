@@ -281,9 +281,7 @@ impl IndexScan<'_> {
             };
             let iter = match self.direction {
                 ScanDirection::Forward => self.tx.new_range_iterator(start_bound, end_bound),
-                ScanDirection::Backward => {
-                    self.tx.new_reverse_range_iterator(start_bound, end_bound)
-                }
+                ScanDirection::Backward => self.tx.new_range_iterator_rev(start_bound, end_bound),
             }
             .await?;
             self.iter = Some(iter);
