@@ -1355,7 +1355,13 @@ pub fn dispatch_command(session: &mut Session, args: &[Bytes]) -> QueuedOp {
                     "ERR wrong number of arguments for 'linsert' command",
                 );
             }
-            let before = args[2].eq_ignore_ascii_case(b"before");
+            let before = if args[2].eq_ignore_ascii_case(b"before") {
+                true
+            } else if args[2].eq_ignore_ascii_case(b"after") {
+                false
+            } else {
+                return error_op(session, "ERR syntax error");
+            };
             list::linsert(session, &args[1], before, &args[3], &args[4])
         }
         b"lpushx" => {

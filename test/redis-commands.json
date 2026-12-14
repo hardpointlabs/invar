@@ -613,6 +613,33 @@
     "setup": [["RPUSH", "mylist16", "a", "b"]]
   },
   {
+    "name": "LINSERT unknown position is a syntax error",
+    "command": ["LINSERT", "linsert_badpos", "MIDDLE", "a", "x"],
+    "expected": "syntax error",
+    "type": "error",
+    "version": "2.0.0",
+    "description": "LINSERT accepts only BEFORE or AFTER",
+    "setup": [["DEL", "linsert_badpos"], ["RPUSH", "linsert_badpos", "a"]]
+  },
+  {
+    "name": "LINSERT unknown position leaves the list unchanged",
+    "command": ["LRANGE", "linsert_badpos2", "0", "-1"],
+    "expected": ["a"],
+    "type": "array",
+    "version": "2.0.0",
+    "description": "A rejected LINSERT position inserts nothing",
+    "setup": [["DEL", "linsert_badpos2"], ["RPUSH", "linsert_badpos2", "a"], ["LINSERT", "linsert_badpos2", "MIDDLE", "a", "x"]]
+  },
+  {
+    "name": "LINSERT unknown position checked before the key type",
+    "command": ["LINSERT", "linsert_badpos_str", "MIDDLE", "a", "x"],
+    "expected": "syntax error",
+    "type": "error",
+    "version": "2.0.0",
+    "description": "The position word is validated before WRONGTYPE",
+    "setup": [["DEL", "linsert_badpos_str"], ["SET", "linsert_badpos_str", "v"]]
+  },
+  {
     "name": "SADD",
     "command": ["SADD", "set_test1", "a", "b", "c"],
     "expected": 3,
