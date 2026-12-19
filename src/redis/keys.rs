@@ -727,7 +727,7 @@ impl DbOp for ExpireAtOp {
                 let result: DbResult = Box::new(0i64);
                 return Ok(result);
             }
-            let now = kv::time::now_millis();
+            let now = tx.now_millis();
             if at <= now {
                 // Already past: the key goes, as with `DEL`. A zero TTL
                 // would mean "never expires" to the store.
@@ -1662,11 +1662,11 @@ mod tests {
 
     #[tokio::test]
     async fn keys_skips_expired_keys() {
-        let session = test_session();
+        let (session, clock) = crate::testutil::test_session_with_clock();
         seed_string(&session, b"live", b"v").await;
         seed_string(&session, b"gone", b"v").await;
         exec(&session, pexpire(&session, b"gone", 5)).await;
-        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+        clock.advance(std::time::Duration::from_millis(10));
         assert_eq!(key_names(&session, b"*").await, ["live"]);
     }
 

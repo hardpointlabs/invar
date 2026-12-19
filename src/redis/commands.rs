@@ -450,7 +450,9 @@ pub fn dispatch_command(session: &mut Session, args: &[Bytes]) -> QueuedOp {
                                 "ERR value is not an integer or out of range",
                             );
                         };
-                        let Some(parsed) = strings::parse_expiry(option, value) else {
+                        let Some(parsed) =
+                            strings::parse_expiry(option, value, session.store().now_millis())
+                        else {
                             return error_op(session, "ERR invalid expire time in 'set' command");
                         };
                         expiry = Some(parsed);
@@ -507,7 +509,13 @@ pub fn dispatch_command(session: &mut Session, args: &[Bytes]) -> QueuedOp {
             let Some(seconds) = parse_i64(&args[2]) else {
                 return error_op(session, "ERR value is not an integer or out of range");
             };
-            if strings::parse_expiry(strings::ExpiryOption::Ex, seconds).is_none() {
+            if strings::parse_expiry(
+                strings::ExpiryOption::Ex,
+                seconds,
+                session.store().now_millis(),
+            )
+            .is_none()
+            {
                 return error_op(session, "ERR invalid expire time in 'setex' command");
             }
             strings::set_ex(session, &args[1], &args[3], seconds)
@@ -522,7 +530,9 @@ pub fn dispatch_command(session: &mut Session, args: &[Bytes]) -> QueuedOp {
             let Some(ms) = parse_i64(&args[2]) else {
                 return error_op(session, "ERR value is not an integer or out of range");
             };
-            if strings::parse_expiry(strings::ExpiryOption::Px, ms).is_none() {
+            if strings::parse_expiry(strings::ExpiryOption::Px, ms, session.store().now_millis())
+                .is_none()
+            {
                 return error_op(session, "ERR invalid expire time in 'psetex' command");
             }
             strings::pset_ex(session, &args[1], &args[3], ms)
@@ -1725,7 +1735,7 @@ pub fn dispatch_command(session: &mut Session, args: &[Bytes]) -> QueuedOp {
             // As in Redis, the expiry in Unix milliseconds must fit in an i64.
             let fits = seconds
                 .checked_mul(1000)
-                .and_then(|ms| ms.checked_add(kv::time::now_millis()));
+                .and_then(|ms| ms.checked_add(session.store().now_millis()));
             if fits.is_none() {
                 return error_op(session, "ERR invalid expire time in 'expire' command");
             }
@@ -1742,7 +1752,7 @@ pub fn dispatch_command(session: &mut Session, args: &[Bytes]) -> QueuedOp {
                 return error_op(session, "ERR value is not an integer or out of range");
             };
             // As in Redis, the expiry in Unix milliseconds must fit in an i64.
-            if millis.checked_add(kv::time::now_millis()).is_none() {
+            if millis.checked_add(session.store().now_millis()).is_none() {
                 return error_op(session, "ERR invalid expire time in 'pexpire' command");
             }
             keys::pexpire(session, &args[1], millis)
@@ -3389,6 +3399,9 @@ mod tests {
         fn discard(self: Box<Self>) {
             self.inner.discard()
         }
+        fn now_millis(&self) -> i64 {
+            self.inner.now_millis()
+        }
     }
 
     #[async_trait::async_trait]
@@ -3428,6 +3441,9 @@ mod tests {
         }
         fn ack_level(&self) -> kv::kv::AckLevel {
             self.inner.ack_level()
+        }
+        fn now_millis(&self) -> i64 {
+            self.inner.now_millis()
         }
     }
 
@@ -4921,5 +4937,93 @@ mod tests {
                 b"ERR wrong number of arguments for 'bitop' command"
             ))]
         );
+    }
+
+    // --- Expiry on a clock that only moves when the test moves it ---
+
+    const T0: i64 = kv::time::ManualClock::DEFAULT_START_MILLIS;
+
+    fn queued() -> RespValue {
+        RespValue::SimpleString(Bytes::from_static(b"QUEUED"))
+    }
+
+    #[tokio::test]
+    async fn ttls_count_down_with_the_store_clock() {
+        let (mut s, clock) = crate::testutil::test_session_with_clock();
+        dispatch(&mut s, &["set", "k", "v", "px", "1500"]).await;
+        assert_eq!(dispatch(&mut s, &["pttl", "k"]).await, vec![int(1500)]);
+        clock.advance(Duration::from_millis(1000));
+        assert_eq!(dispatch(&mut s, &["pttl", "k"]).await, vec![int(500)]);
+        clock.advance(Duration::from_millis(600));
+        assert_eq!(dispatch(&mut s, &["exists", "k"]).await, vec![int(0)]);
+    }
+
+    #[tokio::test]
+    async fn pexpireat_expires_the_key_once_the_clock_passes_it() {
+        let (mut s, clock) = crate::testutil::test_session_with_clock();
+        dispatch(&mut s, &["set", "k", "v"]).await;
+        let at = (T0 + 2000).to_string();
+        assert_eq!(
+            dispatch(&mut s, &["pexpireat", "k", &at]).await,
+            vec![int(1)]
+        );
+        assert_eq!(dispatch(&mut s, &["pttl", "k"]).await, vec![int(2000)]);
+        clock.advance(Duration::from_millis(1999));
+        assert_eq!(dispatch(&mut s, &["get", "k"]).await, vec![bulk("v")]);
+        clock.advance(Duration::from_millis(2));
+        assert_eq!(dispatch(&mut s, &["exists", "k"]).await, vec![int(0)]);
+    }
+
+    /// An absolute expiry equal to the current time is already due, as in
+    /// Redis, so the key is deleted at once; one millisecond later is not.
+    #[tokio::test]
+    async fn absolute_expiries_at_the_current_time_delete_the_key() {
+        let (mut s, _clock) = crate::testutil::test_session_with_clock();
+        let (now, next) = (T0.to_string(), (T0 + 1).to_string());
+
+        dispatch(&mut s, &["set", "a", "v"]).await;
+        let now_secs = (T0 / 1000).to_string();
+        assert_eq!(
+            dispatch(&mut s, &["expireat", "a", &now_secs]).await,
+            vec![int(1)]
+        );
+        assert_eq!(dispatch(&mut s, &["exists", "a"]).await, vec![int(0)]);
+
+        assert_eq!(
+            dispatch(&mut s, &["set", "b", "v", "pxat", &now]).await,
+            vec![ok_resp()]
+        );
+        assert_eq!(dispatch(&mut s, &["exists", "b"]).await, vec![int(0)]);
+        assert_eq!(
+            dispatch(&mut s, &["set", "c", "v", "pxat", &next]).await,
+            vec![ok_resp()]
+        );
+        assert_eq!(dispatch(&mut s, &["pttl", "c"]).await, vec![int(1)]);
+
+        dispatch(&mut s, &["set", "d", "v"]).await;
+        assert_eq!(
+            dispatch(&mut s, &["getex", "d", "pxat", &now]).await,
+            vec![bulk("v")]
+        );
+        assert_eq!(dispatch(&mut s, &["exists", "d"]).await, vec![int(0)]);
+    }
+
+    /// A relative TTL queued in MULTI counts from EXEC, not from when the
+    /// command was queued.
+    #[tokio::test]
+    async fn a_ttl_queued_in_multi_counts_from_exec() {
+        let (mut s, clock) = crate::testutil::test_session_with_clock();
+        assert_eq!(dispatch(&mut s, &["multi"]).await, vec![ok_resp()]);
+        assert_eq!(
+            dispatch(&mut s, &["set", "k", "v", "px", "1000"]).await,
+            vec![queued()]
+        );
+        assert_eq!(
+            dispatch(&mut s, &["pexpire", "j", "1000"]).await,
+            vec![queued()]
+        );
+        clock.advance(Duration::from_secs(5));
+        dispatch(&mut s, &["exec"]).await;
+        assert_eq!(dispatch(&mut s, &["pttl", "k"]).await, vec![int(1000)]);
     }
 }

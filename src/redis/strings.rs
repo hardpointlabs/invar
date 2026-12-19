@@ -81,9 +81,10 @@ pub enum ExpiryOption {
 
 /// Validates an expiry option's value as Redis does for `SET`, `SETEX`,
 /// `PSETEX` and `GETEX`: it must be positive, and the expiry in Unix
-/// milliseconds must fit in an `i64`. `None` means the caller replies
-/// `invalid expire time in '<command>' command`.
-pub fn parse_expiry(option: ExpiryOption, value: i64) -> Option<Expiry> {
+/// milliseconds must fit in an `i64` when `now` is the store clock's time.
+/// `None` means the caller replies `invalid expire time in '<command>'
+/// command`.
+pub fn parse_expiry(option: ExpiryOption, value: i64, now: i64) -> Option<Expiry> {
     if value <= 0 {
         return None;
     }
@@ -93,7 +94,7 @@ pub fn parse_expiry(option: ExpiryOption, value: i64) -> Option<Expiry> {
     };
     match option {
         ExpiryOption::Ex | ExpiryOption::Px => {
-            millis.checked_add(kv::time::now_millis())?;
+            millis.checked_add(now)?;
             Some(Expiry::After(Duration::from_millis(millis as u64)))
         }
         ExpiryOption::ExAt | ExpiryOption::PxAt => Some(Expiry::At(millis)),
@@ -444,7 +445,7 @@ impl DbOp for SetOp {
             // An absolute expiry that has passed (the parser keeps `KEEPTTL`
             // out of it). A zero TTL would mean "never expires" to the store,
             // so the key goes instead, as with `DEL`.
-            let due = matches!(expiry, Some(Expiry::At(at)) if at <= kv::time::now_millis());
+            let due = matches!(expiry, Some(Expiry::At(at)) if at <= tx.now_millis());
             if allowed && due {
                 if let Some(item) = &existing {
                     crate::keys::delete_value(tx, &key, item, &self.legacy_prefix).await?;
@@ -459,7 +460,7 @@ impl DbOp for SetOp {
                         // At least 1 ms: the clock may have reached `at` since
                         // `due` was decided.
                         Some(Expiry::At(at)) => Some(Duration::from_millis(
-                            at.saturating_sub(kv::time::now_millis()).max(1) as u64,
+                            at.saturating_sub(tx.now_millis()).max(1) as u64,
                         )),
                     }
                 };
@@ -758,9 +759,11 @@ impl DbOp for GetExOp {
             };
             let expiry = match option.filter(|_| !persist) {
                 None => None,
-                Some((option, value)) => Some(parse_expiry(option, value).ok_or_else(|| {
-                    DbError::Redis("invalid expire time in 'getex' command".into())
-                })?),
+                Some((option, value)) => {
+                    Some(parse_expiry(option, value, tx.now_millis()).ok_or_else(|| {
+                        DbError::Redis("invalid expire time in 'getex' command".into())
+                    })?)
+                }
             };
             let write = if persist {
                 Some(Duration::ZERO)
@@ -769,7 +772,7 @@ impl DbOp for GetExOp {
                     None => None,
                     Some(Expiry::After(ttl)) => Some(ttl),
                     Some(Expiry::At(at)) => {
-                        let remaining = at.saturating_sub(kv::time::now_millis());
+                        let remaining = at.saturating_sub(tx.now_millis());
                         if remaining <= 0 {
                             // Already due. A zero TTL would mean "never
                             // expires" to the store, so the key goes.

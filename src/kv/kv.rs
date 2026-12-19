@@ -33,7 +33,6 @@ use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
 
-use crate::time::now_millis;
 use async_trait::async_trait;
 
 /// A pinned, `Send` boxed future. The closure-based entry points on
@@ -173,6 +172,9 @@ pub struct Item {
     /// Absolute expiry time as Unix milliseconds, or `None` if the entry
     /// never expires.
     expire_ts: Option<i64>,
+    /// When the item was read, by the store's clock (Unix milliseconds): the
+    /// time [`Item::ttl`] counts from.
+    read_at: i64,
 }
 
 impl Item {
@@ -180,10 +182,11 @@ impl Item {
         &self.key
     }
 
-    /// Returns the remaining TTL, if present. An expired key will have a present, zero duration.
+    /// Returns the remaining TTL as of when the item was read, if present. An
+    /// expired key will have a present, zero duration.
     pub fn ttl(&self) -> Option<Duration> {
         self.expire_ts.map(|ts| {
-            let remaining_ms = ts.saturating_sub(now_millis()).max(0);
+            let remaining_ms = ts.saturating_sub(self.read_at).max(0);
             Duration::from_millis(remaining_ms as u64)
         })
     }
@@ -211,13 +214,21 @@ impl Item {
 
     /// Constructs an item from its raw parts. Used by backend
     /// implementations to translate a stored key-value pair into the
-    /// vendor-neutral [`Item`] view.
-    pub(crate) fn new(key: Vec<u8>, value: Vec<u8>, meta: u8, expire_ts: Option<i64>) -> Self {
+    /// vendor-neutral [`Item`] view. `read_at` is the store clock's time when
+    /// it was read.
+    pub(crate) fn new(
+        key: Vec<u8>,
+        value: Vec<u8>,
+        meta: u8,
+        expire_ts: Option<i64>,
+        read_at: i64,
+    ) -> Self {
         Self {
             key,
             value,
             meta,
             expire_ts,
+            read_at,
         }
     }
 }
@@ -307,12 +318,20 @@ pub trait Tx: Send + Sync + 'static {
     async fn commit(self: Box<Self>) -> Result<Option<WriteHandle>, Error>;
 
     fn discard(self: Box<Self>);
+
+    /// The current time by the store's clock, in Unix milliseconds: the time
+    /// that TTLs are stamped and checked against.
+    fn now_millis(&self) -> i64;
 }
 
 /// Abstraction over a transactional LSM Tree implementation.
 #[async_trait]
 pub trait KeyValueStore: Send + Sync + 'static {
     fn new_entry(&self, key: Vec<u8>, value: Vec<u8>) -> Entry;
+
+    /// The current time by the store's clock, in Unix milliseconds: the time
+    /// that TTLs are stamped and checked against.
+    fn now_millis(&self) -> i64;
 
     /// Create a new manually managed transaction. It's critical to call
     /// [`Tx::discard`] after use to ensure any resources are cleaned up.

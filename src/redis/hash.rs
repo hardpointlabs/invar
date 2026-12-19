@@ -1462,10 +1462,10 @@ mod tests {
     /// in a hash created later under the same name.
     #[tokio::test]
     async fn recreating_a_hash_does_not_resurrect_old_fields() {
-        let s = test_session();
+        let (s, clock) = crate::testutil::test_session_with_clock();
         exec(&s, hset(&s, b"h", &bs(&["old", "1"]))).await;
         exec(&s, crate::keys::pexpire(&s, b"h", 5)).await;
-        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+        clock.advance(std::time::Duration::from_millis(10));
 
         exec(&s, hset(&s, b"h", &bs(&["new", "2"]))).await;
 

@@ -1845,7 +1845,7 @@ mod tests {
 
     #[tokio::test]
     async fn recreating_a_stream_does_not_resurrect_old_entries() {
-        let s = test_session();
+        let (s, clock) = crate::testutil::test_session_with_clock();
         crate::testutil::exec(
             &s,
             xadd(
@@ -1860,7 +1860,7 @@ mod tests {
         )
         .await;
         crate::testutil::exec(&s, crate::keys::pexpire(&s, b"st", 5)).await;
-        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+        clock.advance(std::time::Duration::from_millis(10));
         crate::testutil::exec(
             &s,
             xadd(

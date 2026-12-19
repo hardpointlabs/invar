@@ -39,6 +39,10 @@ pub trait RedisStore: Send + Sync + 'static {
 
     /// The current acknowledgement level.
     fn ack_level(&self) -> AckLevel;
+
+    /// The current time by the store's clock, in Unix milliseconds: the time
+    /// that TTLs are stamped and checked against.
+    fn now_millis(&self) -> i64;
 }
 
 #[async_trait]
@@ -73,6 +77,10 @@ impl<S: KeyValueStore> RedisStore for S {
 
     fn ack_level(&self) -> AckLevel {
         KeyValueStore::ack_level(self)
+    }
+
+    fn now_millis(&self) -> i64 {
+        KeyValueStore::now_millis(self)
     }
 }
 
@@ -122,5 +130,9 @@ impl RedisStore for CountingStore {
 
     fn ack_level(&self) -> AckLevel {
         self.inner.ack_level()
+    }
+
+    fn now_millis(&self) -> i64 {
+        self.inner.now_millis()
     }
 }

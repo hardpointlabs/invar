@@ -14,7 +14,7 @@
 //! isolation with write-write conflict detection surfaced as
 //! [`Error::Conflict`].
 
-use crate::time::now_millis;
+use crate::time::{Clock, SystemClock};
 use std::collections::Bound;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -50,13 +50,14 @@ fn map_fjall_error(_err: fjall::Error) -> Error {
 /// Encodes a value for storage as `[meta][expiry millis u64 BE][value]`.
 ///
 /// A zero expiry means the entry never expires. When a TTL is set, the
-/// absolute expiry is computed at write time, which lets [`decode`] expose
-/// both `expires_at()` and the remaining `ttl()` on read.
-fn encode(meta: u8, ttl: Duration, value: &[u8]) -> Vec<u8> {
+/// absolute expiry is computed at write time from `now` (the store clock's
+/// Unix milliseconds), which lets [`decode`] expose both `expires_at()` and
+/// the remaining `ttl()` on read.
+fn encode(meta: u8, ttl: Duration, value: &[u8], now: i64) -> Vec<u8> {
     let expiry = if ttl.is_zero() {
         0
     } else {
-        (now_millis().saturating_add(ttl.as_millis() as i64)) as u64
+        (now.saturating_add(ttl.as_millis() as i64)) as u64
     };
 
     let mut out = Vec::with_capacity(HEADER_LEN + value.len());
@@ -81,10 +82,11 @@ fn decode(stored: &[u8]) -> (u8, u64, &[u8]) {
 }
 
 /// Translates a stored value into an [`Item`], treating entries that have
-/// passed their expiry as absent ([`Error::KeyNotFound`]).
-fn decode_item(key: Vec<u8>, stored: &[u8]) -> Result<Item, Error> {
+/// passed their expiry by `now` (the store clock's Unix milliseconds) as
+/// absent ([`Error::KeyNotFound`]).
+fn decode_item(key: Vec<u8>, stored: &[u8], now: i64) -> Result<Item, Error> {
     let (meta, expiry, value) = decode(stored);
-    if expiry != 0 && expiry as i64 <= now_millis() {
+    if expiry != 0 && expiry as i64 <= now {
         return Err(Error::KeyNotFound);
     }
 
@@ -93,7 +95,7 @@ fn decode_item(key: Vec<u8>, stored: &[u8]) -> Result<Item, Error> {
     } else {
         Some(expiry as i64)
     };
-    Ok(Item::new(key, value.to_vec(), meta, expire_ts))
+    Ok(Item::new(key, value.to_vec(), meta, expire_ts, now))
 }
 
 /// Fjall-backed [`KeyValueStore`].
@@ -102,23 +104,39 @@ pub struct FjallDb {
     db: OptimisticTxDatabase,
     keyspace: OptimisticTxKeyspace,
     acks: Arc<AckState>,
+    /// The wall clock that TTLs are stamped and checked against.
+    clock: Arc<dyn Clock>,
 }
 
 impl FjallDb {
     /// Opens (creating if needed) a durable store rooted at `path`.
     pub fn open(path: impl AsRef<Path>) -> Result<FjallDb, Error> {
-        Self::build(OptimisticTxDatabase::builder(path), false)
+        Self::build(
+            OptimisticTxDatabase::builder(path),
+            false,
+            Arc::new(SystemClock),
+        )
     }
 
     /// Opens a store at `path` that is cleaned up automatically when the
     /// store is dropped. Useful for tests.
     pub fn temporary(path: impl AsRef<Path>) -> Result<FjallDb, Error> {
-        Self::build(OptimisticTxDatabase::builder(path), true)
+        Self::temporary_with_clock(path, Arc::new(SystemClock))
+    }
+
+    /// Like [`FjallDb::temporary`], with TTLs stamped and checked against
+    /// `clock` (e.g. a [`crate::time::ManualClock`] in tests).
+    pub fn temporary_with_clock(
+        path: impl AsRef<Path>,
+        clock: Arc<dyn Clock>,
+    ) -> Result<FjallDb, Error> {
+        Self::build(OptimisticTxDatabase::builder(path), true, clock)
     }
 
     fn build(
         builder: fjall::DatabaseBuilder<OptimisticTxDatabase>,
         temporary: bool,
+        clock: Arc<dyn Clock>,
     ) -> Result<FjallDb, Error> {
         let builder = if temporary {
             builder.temporary(true)
@@ -133,6 +151,7 @@ impl FjallDb {
             db,
             keyspace,
             acks: Arc::new(AckState::default()),
+            clock,
         })
     }
 
@@ -157,6 +176,10 @@ impl KeyValueStore for FjallDb {
         Entry::new(key, value)
     }
 
+    fn now_millis(&self) -> i64 {
+        self.clock.now_millis()
+    }
+
     async fn begin(&self, _mutating: bool, _isolation: TxIsolation) -> Result<Box<dyn Tx>, Error> {
         let tx = self.db.write_tx().map_err(map_fjall_error)?;
         Ok(Box::new(FjallTx {
@@ -165,6 +188,7 @@ impl KeyValueStore for FjallDb {
             db: self.db.clone(),
             acks: self.acks.clone(),
             wrote: AtomicBool::new(false),
+            clock: self.clock.clone(),
         }))
     }
 
@@ -263,6 +287,7 @@ struct FjallTx {
     /// Whether this transaction wrote anything, so a read-only commit at
     /// [`AckLevel::Durable`] doesn't sync to disk.
     wrote: AtomicBool,
+    clock: Arc<dyn Clock>,
 }
 
 #[async_trait]
@@ -272,13 +297,18 @@ impl Tx for FjallTx {
         let value = tx.get(&self.keyspace, key).map_err(map_fjall_error)?;
         drop(tx);
         match value {
-            Some(value) => decode_item(key.to_vec(), &value),
+            Some(value) => decode_item(key.to_vec(), &value, self.clock.now_millis()),
             None => Err(Error::KeyNotFound),
         }
     }
 
     fn set(&self, entry: Entry) -> Result<(), Error> {
-        let stored = encode(entry.metadata_byte(), entry.ttl_value(), entry.value());
+        let stored = encode(
+            entry.metadata_byte(),
+            entry.ttl_value(),
+            entry.value(),
+            self.clock.now_millis(),
+        );
         let mut tx = self.tx.lock().expect("fjall tx mutex poisoned");
         tx.insert(&self.keyspace, entry.key(), stored);
         self.wrote.store(true, Ordering::Release);
@@ -306,6 +336,7 @@ impl Tx for FjallTx {
             cur: None,
             err: None,
             rev: false,
+            clock: self.clock.clone(),
         }))
     }
 
@@ -323,6 +354,7 @@ impl Tx for FjallTx {
             cur: None,
             err: None,
             rev: true,
+            clock: self.clock.clone(),
         }))
     }
 
@@ -335,6 +367,7 @@ impl Tx for FjallTx {
             cur: None,
             err: None,
             rev: false,
+            clock: self.clock.clone(),
         }))
     }
 
@@ -354,6 +387,10 @@ impl Tx for FjallTx {
         let tx = self.tx.into_inner().expect("fjall tx mutex poisoned");
         tx.rollback();
     }
+
+    fn now_millis(&self) -> i64 {
+        self.clock.now_millis()
+    }
 }
 
 /// Iterator over a range of the keyspace, seen through the enclosing
@@ -364,6 +401,7 @@ struct FjallIterator {
     err: Option<Error>,
     /// Yields keys in descending order (from the back of the range).
     rev: bool,
+    clock: Arc<dyn Clock>,
 }
 
 #[async_trait]
@@ -396,7 +434,7 @@ impl KeyValueIterator for FjallIterator {
                 }
             };
 
-            match decode_item(key, &value) {
+            match decode_item(key, &value, self.clock.now_millis()) {
                 Ok(item) => {
                     self.cur = Some(item);
                     return true;
@@ -769,7 +807,9 @@ mod tests {
 
     #[tokio::test]
     async fn item_expired_returns_key_not_found() {
-        let store = temp_store();
+        let clock = crate::time::ManualClock::new();
+        let path = tempfile::TempDir::new().expect("create tempdir").keep();
+        let store = FjallDb::temporary_with_clock(path, clock.clone()).expect("open");
         store
             .update(|tx: &dyn Tx| {
                 Box::pin(async move {
@@ -782,7 +822,8 @@ mod tests {
             .await
             .expect("set failed");
 
-        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(read_value(&store, b"short").await.is_ok());
+        clock.advance(Duration::from_millis(30));
         let err = read_value(&store, b"short").await;
         assert_eq!(err.unwrap_err(), Error::KeyNotFound);
         store.close().await.expect("close");

@@ -38,7 +38,7 @@ use crate::kv::{
     KeyValueStore, Tx, TxIsolation, WriteHandle,
 };
 use crate::metrics::MetricsRsRecorder;
-use crate::time::now_millis;
+use crate::time::{Clock, SlateClock, SystemClock};
 use crate::usage::UsageReporter;
 
 /// How long a commit at [`AckLevel::Durable`] waits to be confirmed durable
@@ -211,25 +211,39 @@ pub struct SlateDb {
     usage: Arc<UsageReporter>,
     acks: Arc<Acks>,
     flusher: Arc<DurableFlusher>,
+    /// The wall clock that TTLs are stamped and checked against.
+    clock: Arc<dyn Clock>,
 }
 
 impl SlateDb {
     pub async fn open(opts: SlateDbOpts) -> Result<SlateDb, Error> {
         let store = s3_store(opts.bucket_name);
         let cache = optional_cache(opts.cache_path.as_deref(), opts.cache_mem_limit).await;
-        Self::build(opts.path, store, cache).await
+        Self::build(opts.path, store, cache, None).await
     }
 
     /// Open a store backed by an in-memory object store (for tests).
     pub async fn in_memory() -> Result<SlateDb, Error> {
         let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
-        Self::build("test-db".to_string(), store, None).await
+        Self::build("test-db".to_string(), store, None, None).await
     }
 
+    /// Like [`SlateDb::in_memory`], with TTLs stamped and checked against
+    /// `clock` (e.g. a [`crate::time::ManualClock`] in tests), by SlateDB as
+    /// well as by Invar.
+    pub async fn in_memory_with_clock(clock: Arc<dyn Clock>) -> Result<SlateDb, Error> {
+        let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+        Self::build("test-db".to_string(), store, None, Some(clock)).await
+    }
+
+    /// Opens the store. Without a `clock`, SlateDB keeps its default clock,
+    /// which never goes backwards (SlateDB refuses one that does), and Invar
+    /// reads the system clock. With one, both use it.
     async fn build(
         path: String,
         store: Arc<dyn ObjectStore>,
         cache: Option<Arc<dyn DbCache>>,
+        clock: Option<Arc<dyn Clock>>,
     ) -> Result<SlateDb, Error> {
         let settings = Settings::from_env_with_default("SLATEDB_", Settings::default())
             .expect("couldn't read settings");
@@ -240,6 +254,10 @@ impl SlateDb {
         if let Some(c) = &cache {
             builder = builder.with_db_cache(c.clone(), db_cache_id(&path));
         }
+        if let Some(clock) = &clock {
+            builder = builder.with_system_clock(Arc::new(SlateClock(clock.clone())));
+        }
+        let clock = clock.unwrap_or_else(|| Arc::new(SystemClock));
 
         let db = builder.build().await.map_err(map_slate_error)?;
         // Must match how SlateDB resolves its own `path`, so we count exactly its keys.
@@ -255,6 +273,7 @@ impl SlateDb {
             usage,
             acks,
             flusher,
+            clock,
         })
     }
 
@@ -355,7 +374,14 @@ impl SlateFollower {
                 tracing::warn!(error = %e, "error closing follower reader");
             }
         }
-        match SlateDb::build(self.path.clone(), self.store.clone(), self.cache.clone()).await {
+        match SlateDb::build(
+            self.path.clone(),
+            self.store.clone(),
+            self.cache.clone(),
+            None,
+        )
+        .await
+        {
             Ok(db) => Ok(db),
             Err(e) => {
                 match Self::open_reader(&self.path, &self.store, &self.cache).await {
@@ -436,6 +462,10 @@ impl KeyValueStore for SlateDb {
         Entry::new(key, value)
     }
 
+    fn now_millis(&self) -> i64 {
+        self.clock.now_millis()
+    }
+
     async fn begin(&self, _mutating: bool, isolation: TxIsolation) -> Result<Box<dyn Tx>, Error> {
         let level = match isolation {
             TxIsolation::Snapshot => IsolationLevel::Snapshot,
@@ -447,6 +477,7 @@ impl KeyValueStore for SlateDb {
             pending_expiry: Mutex::new(HashMap::new()),
             db: self.db.clone(),
             acks: self.acks.clone(),
+            clock: self.clock.clone(),
         }))
     }
 
@@ -535,6 +566,7 @@ struct SlateTx {
     /// The store's handle, for waiting on durability at commit.
     db: Db,
     acks: Arc<Acks>,
+    clock: Arc<dyn Clock>,
 }
 
 impl SlateTx {
@@ -559,7 +591,13 @@ impl Tx for SlateTx {
                     Some(pending) => *pending,
                     None => kv.expire_ts,
                 };
-                let item = Item::new(kv.key.to_vec(), value.to_vec(), meta, expire_ts);
+                let item = Item::new(
+                    kv.key.to_vec(),
+                    value.to_vec(),
+                    meta,
+                    expire_ts,
+                    self.clock.now_millis(),
+                );
                 if item.is_expired() {
                     Err(Error::KeyNotFound)
                 } else {
@@ -575,7 +613,10 @@ impl Tx for SlateTx {
         let ttl = entry.ttl_value();
         self.pending_expiry().insert(
             entry.key().to_vec(),
-            (!ttl.is_zero()).then(|| now_millis().saturating_add(ttl.as_millis() as i64)),
+            (!ttl.is_zero()).then(|| {
+                let now = self.clock.now_millis();
+                now.saturating_add(ttl.as_millis() as i64)
+            }),
         );
         if !ttl.is_zero() {
             let ms = ttl.as_millis() as u64;
@@ -609,6 +650,7 @@ impl Tx for SlateTx {
             iter: Some(iter),
             err: None,
             cur: None,
+            clock: self.clock.clone(),
         }))
     }
 
@@ -627,6 +669,7 @@ impl Tx for SlateTx {
             iter: Some(iter),
             err: None,
             cur: None,
+            clock: self.clock.clone(),
         }))
     }
 
@@ -640,6 +683,7 @@ impl Tx for SlateTx {
             iter: Some(iter),
             err: None,
             cur: None,
+            clock: self.clock.clone(),
         }))
     }
 
@@ -657,12 +701,17 @@ impl Tx for SlateTx {
     fn discard(self: Box<Self>) {
         self.tx.rollback();
     }
+
+    fn now_millis(&self) -> i64 {
+        self.clock.now_millis()
+    }
 }
 
 struct SlateIterator {
     iter: Option<DbIterator>,
     err: Option<Error>,
     cur: Option<Item>,
+    clock: Arc<dyn Clock>,
 }
 
 #[async_trait]
@@ -682,6 +731,7 @@ impl KeyValueIterator for SlateIterator {
                     value.to_vec(),
                     meta,
                     kv.expire_ts,
+                    self.clock.now_millis(),
                 ));
                 true
             }
@@ -1446,7 +1496,7 @@ mod tests {
 
     /// Opens a writer on `store`, sharing it with other handles in the test.
     async fn writer_on(store: &Arc<dyn ObjectStore>) -> SlateDb {
-        SlateDb::build("shared-db".to_string(), store.clone(), None)
+        SlateDb::build("shared-db".to_string(), store.clone(), None, None)
             .await
             .expect("open writer")
     }
