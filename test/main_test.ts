@@ -189,6 +189,8 @@ async function executeCommand(client: Client, cmd: string[]): Promise<unknown> {
         }
         return await client.ping();
       case "set":
+        // With options (EX, NX, GET, ...), send it as is and keep the reply.
+        if (args.length > 2) return await client.sendCommand(["SET", ...args]);
         await client.set(args[0], args[1]);
         return "OK";
       case "get":

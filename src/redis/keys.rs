@@ -118,11 +118,14 @@ pub fn rename_nx(session: &Session, old_key: &[u8], new_key: &[u8]) -> QueuedOp 
 }
 
 /// `EXPIRE key seconds` — sets a TTL in seconds on a key, returning 1 if the
-/// key exists and 0 otherwise.
+/// key exists and 0 otherwise. A TTL that is not positive deletes the key (and
+/// the elements of a compound value, as `DEL` does). The command parser
+/// rejects times whose expiry would overflow.
 pub fn expire(session: &Session, key: &[u8], seconds: i64) -> QueuedOp {
     QueuedOp {
         db_op: Box::new(ExpireOp {
             key: session.public_key(key),
+            legacy_prefix: session.private_key(key),
             seconds,
         }),
         wire_op: Box::new(IntWire),
@@ -134,11 +137,13 @@ pub fn expire(session: &Session, key: &[u8], seconds: i64) -> QueuedOp {
 }
 
 /// `PEXPIRE key milliseconds` — sets a TTL in milliseconds on a key, returning
-/// 1 if the key exists and 0 otherwise.
+/// 1 if the key exists and 0 otherwise. A TTL that is not positive deletes the
+/// key, as with [`expire`].
 pub fn pexpire(session: &Session, key: &[u8], milliseconds: i64) -> QueuedOp {
     QueuedOp {
         db_op: Box::new(PExpireOp {
             key: session.public_key(key),
+            legacy_prefix: session.private_key(key),
             milliseconds,
         }),
         wire_op: Box::new(IntWire),
@@ -627,15 +632,14 @@ impl DbOp for RenameNXOp {
 
 struct ExpireOp {
     key: Vec<u8>,
+    legacy_prefix: Vec<u8>,
     seconds: i64,
 }
 
 impl DbOp for ExpireOp {
     fn run<'a>(&'a self, tx: &'a dyn Tx) -> BoxFuture<'a, Result<DbResult, DbError>> {
-        let key = self.key.clone();
-        let seconds = self.seconds;
         Box::pin(async move {
-            let item = match tx.get(&key).await {
+            let item = match tx.get(&self.key).await {
                 Ok(item) => item,
                 Err(KvError::KeyNotFound) => {
                     let result: DbResult = Box::new(0i64);
@@ -643,14 +647,17 @@ impl DbOp for ExpireOp {
                 }
                 Err(e) => return Err(e.into()),
             };
-            let ttl = u64::try_from(seconds)
-                .ok()
-                .map(std::time::Duration::from_secs)
-                .unwrap_or(std::time::Duration::ZERO);
-            let entry = Entry::new(key, item.value().to_vec())
-                .metadata(item.metadata())
-                .ttl(ttl);
-            tx.set(entry)?;
+            if self.seconds <= 0 {
+                // Already due. A zero TTL would mean "never expires" to the
+                // store, so the key goes, as with `DEL`.
+                delete_value(tx, &self.key, &item, &self.legacy_prefix).await?;
+            } else {
+                let ttl = std::time::Duration::from_secs(self.seconds as u64);
+                let entry = Entry::new(self.key.clone(), item.value().to_vec())
+                    .metadata(item.metadata())
+                    .ttl(ttl);
+                tx.set(entry)?;
+            }
             let result: DbResult = Box::new(1i64);
             Ok(result)
         })
@@ -659,15 +666,14 @@ impl DbOp for ExpireOp {
 
 struct PExpireOp {
     key: Vec<u8>,
+    legacy_prefix: Vec<u8>,
     milliseconds: i64,
 }
 
 impl DbOp for PExpireOp {
     fn run<'a>(&'a self, tx: &'a dyn Tx) -> BoxFuture<'a, Result<DbResult, DbError>> {
-        let key = self.key.clone();
-        let milliseconds = self.milliseconds;
         Box::pin(async move {
-            let item = match tx.get(&key).await {
+            let item = match tx.get(&self.key).await {
                 Ok(item) => item,
                 Err(KvError::KeyNotFound) => {
                     let result: DbResult = Box::new(0i64);
@@ -675,14 +681,17 @@ impl DbOp for PExpireOp {
                 }
                 Err(e) => return Err(e.into()),
             };
-            let ttl = u64::try_from(milliseconds)
-                .ok()
-                .map(std::time::Duration::from_millis)
-                .unwrap_or(std::time::Duration::ZERO);
-            let entry = Entry::new(key, item.value().to_vec())
-                .metadata(item.metadata())
-                .ttl(ttl);
-            tx.set(entry)?;
+            if self.milliseconds <= 0 {
+                // Already due. A zero TTL would mean "never expires" to the
+                // store, so the key goes, as with `DEL`.
+                delete_value(tx, &self.key, &item, &self.legacy_prefix).await?;
+            } else {
+                let ttl = std::time::Duration::from_millis(self.milliseconds as u64);
+                let entry = Entry::new(self.key.clone(), item.value().to_vec())
+                    .metadata(item.metadata())
+                    .ttl(ttl);
+                tx.set(entry)?;
+            }
             let result: DbResult = Box::new(1i64);
             Ok(result)
         })
@@ -718,16 +727,11 @@ impl DbOp for ExpireAtOp {
                 let result: DbResult = Box::new(0i64);
                 return Ok(result);
             }
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis() as i64;
+            let now = kv::time::now_millis();
             if at <= now {
                 // Already past: the key goes, as with `DEL`. A zero TTL
                 // would mean "never expires" to the store.
-                let prefix = prefix_of(&item, &self.legacy_prefix)?;
-                clear_compound_entries(tx, &prefix, item.metadata()).await?;
-                tx.delete(&self.key)?;
+                delete_value(tx, &self.key, &item, &self.legacy_prefix).await?;
             } else {
                 let ttl = std::time::Duration::from_millis((at - now) as u64);
                 let entry = Entry::new(self.key.clone(), item.value().to_vec())
@@ -858,9 +862,7 @@ impl DbOp for DelOp {
                     Err(e) => return Err(e.into()),
                     Ok(item) => item,
                 };
-                let prefix = prefix_of(&item, legacy_prefix)?;
-                clear_compound_entries(tx, &prefix, item.metadata()).await?;
-                tx.delete(public_key)?;
+                delete_value(tx, public_key, &item, legacy_prefix).await?;
                 count += 1;
             }
             let result: DbResult = Box::new(count);
@@ -954,6 +956,21 @@ pub(crate) async fn move_elements(
     {
         move_prefix(tx, &from, &to).await?;
     }
+    Ok(())
+}
+
+/// Deletes the value `item` read from `public_key`, with the element entries
+/// of a compound value, as `DEL` does. `legacy_prefix` is the key's
+/// name-derived element prefix (`Session::private_key`).
+pub(crate) async fn delete_value(
+    tx: &dyn Tx,
+    public_key: &[u8],
+    item: &Item,
+    legacy_prefix: &[u8],
+) -> Result<(), DbError> {
+    let prefix = prefix_of(item, legacy_prefix)?;
+    clear_compound_entries(tx, &prefix, item.metadata()).await?;
+    tx.delete(public_key)?;
     Ok(())
 }
 

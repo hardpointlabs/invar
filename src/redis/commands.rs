@@ -2,7 +2,7 @@
 //! enforcing the `MULTI`/`EXEC`/`DISCARD` lifecycle, and flushes any queued
 //! operations through the session's transaction dispatcher.
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use bytes::Bytes;
 
@@ -425,7 +425,7 @@ pub fn dispatch_command(session: &mut Session, args: &[Bytes]) -> QueuedOp {
             }
             let key = args[1].as_ref();
             let value = args[2].as_ref();
-            let mut ttl: Option<Duration> = None;
+            let mut expiry: Option<strings::Expiry> = None;
             let mut mode = strings::SetMode::None;
             let mut get = false;
             let mut keepttl = false;
@@ -433,91 +433,28 @@ pub fn dispatch_command(session: &mut Session, args: &[Bytes]) -> QueuedOp {
             let mut i = 3;
             while i < args.len() {
                 match args[i].as_ref().to_ascii_uppercase().as_slice() {
-                    b"EX" => {
+                    opt @ (b"EX" | b"PX" | b"EXAT" | b"PXAT") => {
+                        let (option, directive) = match opt {
+                            b"EX" => (strings::ExpiryOption::Ex, "EX"),
+                            b"PX" => (strings::ExpiryOption::Px, "PX"),
+                            b"EXAT" => (strings::ExpiryOption::ExAt, "EXAT"),
+                            _ => (strings::ExpiryOption::PxAt, "PXAT"),
+                        };
                         i += 1;
                         if i >= args.len() {
                             return error_op(session, "ERR syntax error");
                         }
-                        let Some(seconds) = parse_i64(&args[i]) else {
+                        let Some(value) = parse_i64(&args[i]) else {
                             return error_op(
                                 session,
                                 "ERR value is not an integer or out of range",
                             );
                         };
-                        if seconds <= 0 {
+                        let Some(parsed) = strings::parse_expiry(option, value) else {
                             return error_op(session, "ERR invalid expire time in 'set' command");
-                        }
-                        ttl = Some(Duration::from_secs(seconds as u64));
-                        expire_directive = Some("EX");
-                    }
-                    b"PX" => {
-                        i += 1;
-                        if i >= args.len() {
-                            return error_op(session, "ERR syntax error");
-                        }
-                        let Some(ms) = parse_i64(&args[i]) else {
-                            return error_op(
-                                session,
-                                "ERR value is not an integer or out of range",
-                            );
                         };
-                        if ms <= 0 {
-                            return error_op(session, "ERR invalid expire time in 'set' command");
-                        }
-                        ttl = Some(Duration::from_millis(ms as u64));
-                        expire_directive = Some("PX");
-                    }
-                    b"EXAT" => {
-                        i += 1;
-                        if i >= args.len() {
-                            return error_op(session, "ERR syntax error");
-                        }
-                        let Some(ts) = parse_i64(&args[i]) else {
-                            return error_op(
-                                session,
-                                "ERR value is not an integer or out of range",
-                            );
-                        };
-                        if ts <= 0 {
-                            return error_op(session, "ERR invalid expire time in 'set' command");
-                        }
-                        let now_ms = SystemTime::now()
-                            .duration_since(UNIX_EPOCH)
-                            .unwrap_or_default()
-                            .as_millis() as i64;
-                        let remaining = ts * 1000 - now_ms;
-                        if remaining <= 0 {
-                            ttl = Some(Duration::ZERO);
-                        } else {
-                            ttl = Some(Duration::from_millis(remaining as u64));
-                        }
-                        expire_directive = Some("EXAT");
-                    }
-                    b"PXAT" => {
-                        i += 1;
-                        if i >= args.len() {
-                            return error_op(session, "ERR syntax error");
-                        }
-                        let Some(ts_ms) = parse_i64(&args[i]) else {
-                            return error_op(
-                                session,
-                                "ERR value is not an integer or out of range",
-                            );
-                        };
-                        if ts_ms <= 0 {
-                            return error_op(session, "ERR invalid expire time in 'set' command");
-                        }
-                        let now_ms = SystemTime::now()
-                            .duration_since(UNIX_EPOCH)
-                            .unwrap_or_default()
-                            .as_millis() as i64;
-                        let remaining = ts_ms - now_ms;
-                        if remaining <= 0 {
-                            ttl = Some(Duration::ZERO);
-                        } else {
-                            ttl = Some(Duration::from_millis(remaining as u64));
-                        }
-                        expire_directive = Some("PXAT");
+                        expiry = Some(parsed);
+                        expire_directive = Some(directive);
                     }
                     b"NX" => {
                         if mode == strings::SetMode::Xx {
@@ -555,7 +492,7 @@ pub fn dispatch_command(session: &mut Session, args: &[Bytes]) -> QueuedOp {
                 }
                 i += 1;
             }
-            strings::set_full(session, key, value, ttl, mode, get, keepttl)
+            strings::set_full(session, key, value, expiry, mode, get, keepttl)
         }
         b"get" => {
             if args.len() != 2 {
@@ -570,6 +507,9 @@ pub fn dispatch_command(session: &mut Session, args: &[Bytes]) -> QueuedOp {
             let Some(seconds) = parse_i64(&args[2]) else {
                 return error_op(session, "ERR value is not an integer or out of range");
             };
+            if strings::parse_expiry(strings::ExpiryOption::Ex, seconds).is_none() {
+                return error_op(session, "ERR invalid expire time in 'setex' command");
+            }
             strings::set_ex(session, &args[1], &args[3], seconds)
         }
         b"psetex" => {
@@ -582,6 +522,9 @@ pub fn dispatch_command(session: &mut Session, args: &[Bytes]) -> QueuedOp {
             let Some(ms) = parse_i64(&args[2]) else {
                 return error_op(session, "ERR value is not an integer or out of range");
             };
+            if strings::parse_expiry(strings::ExpiryOption::Px, ms).is_none() {
+                return error_op(session, "ERR invalid expire time in 'psetex' command");
+            }
             strings::pset_ex(session, &args[1], &args[3], ms)
         }
         b"getset" => {
@@ -1779,6 +1722,13 @@ pub fn dispatch_command(session: &mut Session, args: &[Bytes]) -> QueuedOp {
             let Some(seconds) = parse_i64(&args[2]) else {
                 return error_op(session, "ERR value is not an integer or out of range");
             };
+            // As in Redis, the expiry in Unix milliseconds must fit in an i64.
+            let fits = seconds
+                .checked_mul(1000)
+                .and_then(|ms| ms.checked_add(kv::time::now_millis()));
+            if fits.is_none() {
+                return error_op(session, "ERR invalid expire time in 'expire' command");
+            }
             keys::expire(session, &args[1], seconds)
         }
         b"pexpire" => {
@@ -1791,6 +1741,10 @@ pub fn dispatch_command(session: &mut Session, args: &[Bytes]) -> QueuedOp {
             let Some(millis) = parse_i64(&args[2]) else {
                 return error_op(session, "ERR value is not an integer or out of range");
             };
+            // As in Redis, the expiry in Unix milliseconds must fit in an i64.
+            if millis.checked_add(kv::time::now_millis()).is_none() {
+                return error_op(session, "ERR invalid expire time in 'pexpire' command");
+            }
             keys::pexpire(session, &args[1], millis)
         }
         b"expireat" | b"pexpireat" => {
