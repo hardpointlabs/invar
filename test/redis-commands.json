@@ -333,6 +333,208 @@
     "setup": [["SET", "exptest", "value"]]
   },
   {
+    "name": "PEXPIREAT future",
+    "command": ["PEXPIREAT", "pxat:k", "4102444800000"],
+    "expected": 1,
+    "type": "integer",
+    "version": "2.6.0",
+    "description": "Sets an absolute expiry in milliseconds",
+    "setup": [["SET", "pxat:k", "v"]]
+  },
+  {
+    "name": "PEXPIREAT sets a TTL",
+    "command": ["PTTL", "pxat:ttl"],
+    "expected": "> 0",
+    "type": "integer_gt",
+    "version": "2.6.0",
+    "description": "The key has a TTL after PEXPIREAT",
+    "setup": [["SET", "pxat:ttl", "v"], ["PEXPIREAT", "pxat:ttl", "4102444800000"]]
+  },
+  {
+    "name": "EXPIREAT sets a TTL",
+    "command": ["TTL", "xat:ttl"],
+    "expected": "> 0",
+    "type": "integer_gt",
+    "version": "1.2.0",
+    "description": "The key has a TTL after EXPIREAT",
+    "setup": [["SET", "xat:ttl", "v"], ["EXPIREAT", "xat:ttl", "4102444800"]]
+  },
+  {
+    "name": "PEXPIREAT missing key",
+    "command": ["PEXPIREAT", "pxat:missing", "4102444800000"],
+    "expected": 0,
+    "type": "integer",
+    "version": "2.6.0",
+    "description": "A missing key gets no expiry"
+  },
+  {
+    "name": "EXPIREAT in the past",
+    "command": ["EXPIREAT", "xat:past", "1"],
+    "expected": 1,
+    "type": "integer",
+    "version": "1.2.0",
+    "description": "A timestamp in the past deletes the key and returns 1",
+    "setup": [["SET", "xat:past", "v"]]
+  },
+  {
+    "name": "EXPIREAT in the past deletes the key",
+    "command": ["EXISTS", "xat:past2"],
+    "expected": 0,
+    "type": "integer",
+    "version": "1.2.0",
+    "description": "The key is gone after a timestamp in the past",
+    "setup": [["SET", "xat:past2", "v"], ["EXPIREAT", "xat:past2", "1"]]
+  },
+  {
+    "name": "PEXPIREAT in the past deletes a hash's fields",
+    "command": ["HGETALL", "pxat:hash"],
+    "expected": ["c", "3"],
+    "type": "array",
+    "expected_resp3": {"$map": [["c", "3"]]},
+    "type_resp3": "resp3",
+    "version": "2.6.0",
+    "description": "The fields of a hash deleted by PEXPIREAT do not come back",
+    "setup": [["DEL", "pxat:hash"], ["HSET", "pxat:hash", "a", "1", "b", "2"], ["PEXPIREAT", "pxat:hash", "1"], ["HSET", "pxat:hash", "c", "3"]]
+  },
+  {
+    "name": "PEXPIREAT NX without expiry",
+    "command": ["PEXPIREAT", "pxat:nx", "4102444800000", "NX"],
+    "expected": 1,
+    "type": "integer",
+    "version": "7.0.0",
+    "description": "NX sets an expiry on a key without one",
+    "setup": [["SET", "pxat:nx", "v"]]
+  },
+  {
+    "name": "PEXPIREAT NX with expiry",
+    "command": ["PEXPIREAT", "pxat:nx2", "4102444800000", "NX"],
+    "expected": 0,
+    "type": "integer",
+    "version": "7.0.0",
+    "description": "NX leaves an existing expiry alone",
+    "setup": [["SET", "pxat:nx2", "v"], ["PEXPIREAT", "pxat:nx2", "4102444800000"]]
+  },
+  {
+    "name": "PEXPIREAT XX without expiry",
+    "command": ["PEXPIREAT", "pxat:xx", "4102444800000", "XX"],
+    "expected": 0,
+    "type": "integer",
+    "version": "7.0.0",
+    "description": "XX needs an existing expiry",
+    "setup": [["SET", "pxat:xx", "v"]]
+  },
+  {
+    "name": "PEXPIREAT GT without expiry",
+    "command": ["PEXPIREAT", "pxat:gt", "4102444800000", "GT"],
+    "expected": 0,
+    "type": "integer",
+    "version": "7.0.0",
+    "description": "GT treats a key without an expiry as never expiring",
+    "setup": [["SET", "pxat:gt", "v"]]
+  },
+  {
+    "name": "PEXPIREAT GT later",
+    "command": ["PEXPIREAT", "pxat:gt2", "4102444900000", "GT"],
+    "expected": 1,
+    "type": "integer",
+    "version": "7.0.0",
+    "description": "GT sets a later expiry",
+    "setup": [["SET", "pxat:gt2", "v"], ["PEXPIREAT", "pxat:gt2", "4102444800000"]]
+  },
+  {
+    "name": "PEXPIREAT GT equal",
+    "command": ["PEXPIREAT", "pxat:gt3", "4102444800000", "GT"],
+    "expected": 0,
+    "type": "integer",
+    "version": "7.0.0",
+    "description": "GT does not set an equal expiry",
+    "setup": [["SET", "pxat:gt3", "v"], ["PEXPIREAT", "pxat:gt3", "4102444800000"]]
+  },
+  {
+    "name": "PEXPIREAT LT without expiry",
+    "command": ["PEXPIREAT", "pxat:lt", "4102444800000", "LT"],
+    "expected": 1,
+    "type": "integer",
+    "version": "7.0.0",
+    "description": "LT treats a key without an expiry as never expiring",
+    "setup": [["SET", "pxat:lt", "v"]]
+  },
+  {
+    "name": "PEXPIREAT LT later",
+    "command": ["PEXPIREAT", "pxat:lt2", "4102444900000", "LT"],
+    "expected": 0,
+    "type": "integer",
+    "version": "7.0.0",
+    "description": "LT does not set a later expiry",
+    "setup": [["SET", "pxat:lt2", "v"], ["PEXPIREAT", "pxat:lt2", "4102444800000"]]
+  },
+  {
+    "name": "PEXPIREAT XX LT earlier",
+    "command": ["PEXPIREAT", "pxat:xxlt", "4102444700000", "XX", "LT"],
+    "expected": 1,
+    "type": "integer",
+    "version": "7.0.0",
+    "description": "XX combines with LT",
+    "setup": [["SET", "pxat:xxlt", "v"], ["PEXPIREAT", "pxat:xxlt", "4102444800000"]]
+  },
+  {
+    "name": "PEXPIREAT GT in the past keeps the key",
+    "command": ["EXISTS", "pxat:gtpast"],
+    "expected": 1,
+    "type": "integer",
+    "version": "7.0.0",
+    "description": "A condition that fails does not delete the key",
+    "setup": [["SET", "pxat:gtpast", "v"], ["PEXPIREAT", "pxat:gtpast", "1", "GT"]]
+  },
+  {
+    "name": "PEXPIREAT NX with GT",
+    "command": ["PEXPIREAT", "pxat:err", "4102444800000", "NX", "GT"],
+    "expected": "ERR NX and XX, GT or LT options at the same time are not compatible",
+    "type": "error",
+    "version": "7.0.0",
+    "description": "NX cannot be combined with XX, GT or LT"
+  },
+  {
+    "name": "PEXPIREAT GT with LT",
+    "command": ["PEXPIREAT", "pxat:err", "4102444800000", "GT", "LT"],
+    "expected": "ERR GT and LT options at the same time are not compatible",
+    "type": "error",
+    "version": "7.0.0",
+    "description": "GT cannot be combined with LT"
+  },
+  {
+    "name": "PEXPIREAT unknown option",
+    "command": ["PEXPIREAT", "pxat:err", "4102444800000", "BOGUS"],
+    "expected": "ERR Unsupported option BOGUS",
+    "type": "error",
+    "version": "7.0.0",
+    "description": "Unknown options are rejected"
+  },
+  {
+    "name": "PEXPIREAT non-integer",
+    "command": ["PEXPIREAT", "pxat:err", "soon"],
+    "expected": "ERR value is not an integer or out of range",
+    "type": "error",
+    "version": "2.6.0",
+    "description": "The timestamp must be an integer"
+  },
+  {
+    "name": "EXPIREAT overflow",
+    "command": ["EXPIREAT", "xat:err", "9223372036854775807"],
+    "expected": "ERR invalid expire time in 'expireat' command",
+    "type": "error",
+    "version": "1.2.0",
+    "description": "A seconds timestamp that overflows in milliseconds is rejected"
+  },
+  {
+    "name": "EXPIREAT wrong arity",
+    "command": ["EXPIREAT", "xat:err"],
+    "expected": "ERR wrong number of arguments for 'expireat' command",
+    "type": "error",
+    "version": "1.2.0",
+    "description": "EXPIREAT needs a key and a timestamp"
+  },
+  {
     "name": "OBJECT IDLETIME returns nil",
     "command": ["OBJECT", "IDLETIME", "anykey"],
     "expected": null,

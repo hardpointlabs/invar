@@ -1793,6 +1793,58 @@ pub fn dispatch_command(session: &mut Session, args: &[Bytes]) -> QueuedOp {
             };
             keys::pexpire(session, &args[1], millis)
         }
+        b"expireat" | b"pexpireat" => {
+            let seconds = name.as_slice() == b"expireat";
+            let cmd = if seconds { "expireat" } else { "pexpireat" };
+            if args.len() < 3 {
+                return error_op(
+                    session,
+                    format!("ERR wrong number of arguments for '{cmd}' command"),
+                );
+            }
+            // Options are checked before the timestamp, as in Redis.
+            let mut conditions = keys::ExpireConditions::default();
+            for opt in &args[3..] {
+                match opt.to_ascii_lowercase().as_slice() {
+                    b"nx" => conditions.nx = true,
+                    b"xx" => conditions.xx = true,
+                    b"gt" => conditions.gt = true,
+                    b"lt" => conditions.lt = true,
+                    _ => {
+                        return error_op(
+                            session,
+                            format!("ERR Unsupported option {}", String::from_utf8_lossy(opt)),
+                        );
+                    }
+                }
+            }
+            if conditions.nx && (conditions.xx || conditions.gt || conditions.lt) {
+                return error_op(
+                    session,
+                    "ERR NX and XX, GT or LT options at the same time are not compatible",
+                );
+            }
+            if conditions.gt && conditions.lt {
+                return error_op(
+                    session,
+                    "ERR GT and LT options at the same time are not compatible",
+                );
+            }
+            let Some(when) = parse_i64(&args[2]) else {
+                return error_op(session, "ERR value is not an integer or out of range");
+            };
+            let Some(unix_millis) = (if seconds {
+                when.checked_mul(1000)
+            } else {
+                Some(when)
+            }) else {
+                return error_op(
+                    session,
+                    format!("ERR invalid expire time in '{cmd}' command"),
+                );
+            };
+            keys::expire_at(session, &args[1], unix_millis, conditions)
+        }
         b"persist" => {
             if args.len() != 2 {
                 return error_op(
