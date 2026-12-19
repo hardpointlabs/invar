@@ -324,6 +324,41 @@
     "description": "Flush all databases"
   },
   {
+    "name": "PERSIST without a TTL",
+    "command": ["PERSIST", "persist:none"],
+    "expected": 0,
+    "type": "integer",
+    "version": "2.2.0",
+    "description": "PERSIST on a key without a TTL replies 0 and leaves it alone",
+    "setup": [["SET", "persist:none", "v"]]
+  },
+  {
+    "name": "PERSIST with a TTL",
+    "command": ["PERSIST", "persist:ttl"],
+    "expected": 1,
+    "type": "integer",
+    "version": "2.2.0",
+    "description": "PERSIST removes a TTL and replies 1",
+    "setup": [["SET", "persist:ttl", "v"], ["EXPIRE", "persist:ttl", "100"]]
+  },
+  {
+    "name": "PERSIST removes the TTL",
+    "command": ["TTL", "persist:ttl2"],
+    "expected": -1,
+    "type": "integer",
+    "version": "2.2.0",
+    "description": "The key has no TTL after PERSIST",
+    "setup": [["SET", "persist:ttl2", "v"], ["EXPIRE", "persist:ttl2", "100"], ["PERSIST", "persist:ttl2"]]
+  },
+  {
+    "name": "PERSIST missing key",
+    "command": ["PERSIST", "persist:missing"],
+    "expected": 0,
+    "type": "integer",
+    "version": "2.2.0",
+    "description": "PERSIST on a missing key replies 0"
+  },
+  {
     "name": "EXPIRE",
     "command": ["EXPIRE", "exptest", "10"],
     "expected": 1,

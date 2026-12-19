@@ -83,10 +83,11 @@ fn decode(stored: &[u8]) -> (u8, u64, &[u8]) {
 
 /// Translates a stored value into an [`Item`], treating entries that have
 /// passed their expiry by `now` (the store clock's Unix milliseconds) as
-/// absent ([`Error::KeyNotFound`]).
+/// absent ([`Error::KeyNotFound`]). As in Redis, an entry is still live at its
+/// expiry time and gone a millisecond later.
 fn decode_item(key: Vec<u8>, stored: &[u8], now: i64) -> Result<Item, Error> {
     let (meta, expiry, value) = decode(stored);
-    if expiry != 0 && expiry as i64 <= now {
+    if expiry != 0 && (expiry as i64) < now {
         return Err(Error::KeyNotFound);
     }
 
@@ -802,6 +803,15 @@ mod tests {
             })
             .await
             .expect("get failed");
+        store.close().await.expect("close");
+    }
+
+    #[tokio::test]
+    async fn expiry_boundary_matches_redis() {
+        let clock = crate::time::ManualClock::new();
+        let path = tempfile::TempDir::new().expect("create tempdir").keep();
+        let store = FjallDb::temporary_with_clock(path, clock.clone()).expect("open");
+        crate::kv::conformance::expiry_boundary(&store, &clock).await;
         store.close().await.expect("close");
     }
 

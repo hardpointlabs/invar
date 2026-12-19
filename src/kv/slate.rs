@@ -723,22 +723,30 @@ impl KeyValueIterator for SlateIterator {
         let Some(iter) = self.iter.as_mut() else {
             return false;
         };
-        match iter.next().await {
-            Ok(Some(kv)) => {
-                let (value, meta) = decode_value(&kv.value);
-                self.cur = Some(Item::new(
-                    kv.key.to_vec(),
-                    value.to_vec(),
-                    meta,
-                    kv.expire_ts,
-                    self.clock.now_millis(),
-                ));
-                true
-            }
-            Ok(None) => false,
-            Err(e) => {
-                self.err = Some(map_slate_error(e));
-                false
+        // SlateDB drops expired rows only when it compacts, so skip them
+        // here, as the Fjall iterator does.
+        loop {
+            match iter.next().await {
+                Ok(Some(kv)) => {
+                    let (value, meta) = decode_value(&kv.value);
+                    let item = Item::new(
+                        kv.key.to_vec(),
+                        value.to_vec(),
+                        meta,
+                        kv.expire_ts,
+                        self.clock.now_millis(),
+                    );
+                    if item.is_expired() {
+                        continue;
+                    }
+                    self.cur = Some(item);
+                    return true;
+                }
+                Ok(None) => return false,
+                Err(e) => {
+                    self.err = Some(map_slate_error(e));
+                    return false;
+                }
             }
         }
     }
@@ -1059,6 +1067,18 @@ mod tests {
             })
             .await
             .expect("get failed");
+        store.close().await.expect("close");
+    }
+
+    /// SlateDB filters expired rows itself, so this also checks that it and
+    /// Invar agree on the boundary.
+    #[tokio::test]
+    async fn expiry_boundary_matches_redis() {
+        let clock = crate::time::ManualClock::new();
+        let store = SlateDb::in_memory_with_clock(clock.clone())
+            .await
+            .expect("open");
+        crate::kv::conformance::expiry_boundary(&store, &clock).await;
         store.close().await.expect("close");
     }
 

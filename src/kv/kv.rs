@@ -197,9 +197,11 @@ impl Item {
         self.expire_ts
     }
 
-    /// Returns `true` if this item has a TTL that has already elapsed.
+    /// Returns `true` if this item's expiry had passed when it was read. As
+    /// in Redis, a key is still live at its expiry time and gone a
+    /// millisecond later.
     pub fn is_expired(&self) -> bool {
-        self.ttl().map(|d| d.is_zero()).unwrap_or(false)
+        self.expire_ts.is_some_and(|ts| ts < self.read_at)
     }
 
     /// Returns the metadata byte set when the entry was written.
@@ -485,5 +487,54 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = FjallDb::temporary(dir.path()).unwrap();
         descending_iterators_mirror_ascending_ones(&store).await;
+    }
+}
+
+/// Shared checks that every backend must pass.
+#[cfg(test)]
+pub(crate) mod conformance {
+    use std::time::Duration;
+
+    use super::{Entry, Error, KeyValueStore, TxIsolation};
+    use crate::time::ManualClock;
+
+    /// A key is still live at its expiry time and gone a millisecond later,
+    /// as in Redis, through `get` and through iterators. `clock` must be the
+    /// store's clock.
+    pub(crate) async fn expiry_boundary<S: KeyValueStore>(store: &S, clock: &ManualClock) {
+        let tx = store
+            .begin(true, TxIsolation::Snapshot)
+            .await
+            .expect("begin");
+        tx.set(Entry::new(b"k".to_vec(), b"v".to_vec()).ttl(Duration::from_millis(100)))
+            .expect("set");
+        tx.commit().await.expect("commit");
+
+        clock.advance(Duration::from_millis(100));
+        assert_eq!(
+            visible(store).await,
+            (true, true),
+            "gone at its expiry time"
+        );
+        clock.advance(Duration::from_millis(1));
+        assert_eq!(visible(store).await, (false, false), "still there after it");
+    }
+
+    /// Whether `k` is seen by `get`, and by a prefix iterator.
+    async fn visible<S: KeyValueStore>(store: &S) -> (bool, bool) {
+        let tx = store
+            .begin(false, TxIsolation::Snapshot)
+            .await
+            .expect("begin");
+        let got = match tx.get(b"k").await {
+            Ok(_) => true,
+            Err(Error::KeyNotFound) => false,
+            Err(e) => panic!("get failed: {e:?}"),
+        };
+        let mut it = tx.new_prefix_iterator(b"k").await.expect("iterator");
+        let iterated = it.next().await;
+        it.close().await.expect("close");
+        tx.discard();
+        (got, iterated)
     }
 }

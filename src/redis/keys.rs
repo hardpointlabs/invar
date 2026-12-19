@@ -761,7 +761,8 @@ impl DbOp for PersistOp {
                 }
                 Err(e) => return Err(e.into()),
             };
-            if item.ttl().is_some_and(|ttl| ttl.is_zero()) {
+            if item.ttl().is_none() {
+                // No expiry to remove: the key is left alone.
                 let result: DbResult = Box::new(0i64);
                 return Ok(result);
             }

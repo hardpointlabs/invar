@@ -5008,6 +5008,26 @@ mod tests {
         assert_eq!(dispatch(&mut s, &["exists", "d"]).await, vec![int(0)]);
     }
 
+    /// As in Redis, a key is still live at its expiry time, with a TTL of 0,
+    /// and gone a millisecond later.
+    #[tokio::test]
+    async fn a_key_lives_until_its_expiry_time() {
+        let (mut s, clock) = crate::testutil::test_session_with_clock();
+        dispatch(&mut s, &["set", "k", "v", "px", "100"]).await;
+        dispatch(&mut s, &["set", "p", "v", "px", "100"]).await;
+        clock.advance(Duration::from_millis(100));
+        assert_eq!(dispatch(&mut s, &["get", "k"]).await, vec![bulk("v")]);
+        assert_eq!(dispatch(&mut s, &["pttl", "k"]).await, vec![int(0)]);
+        assert_eq!(dispatch(&mut s, &["persist", "p"]).await, vec![int(1)]);
+        clock.advance(Duration::from_millis(1));
+        assert_eq!(
+            dispatch(&mut s, &["get", "k"]).await,
+            vec![RespValue::BulkString(None)]
+        );
+        assert_eq!(dispatch(&mut s, &["pttl", "k"]).await, vec![int(-2)]);
+        assert_eq!(dispatch(&mut s, &["get", "p"]).await, vec![bulk("v")]);
+    }
+
     /// A relative TTL queued in MULTI counts from EXEC, not from when the
     /// command was queued.
     #[tokio::test]
