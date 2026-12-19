@@ -1,5 +1,6 @@
 //! Redis keyspace commands: `EXISTS`, `MGET`, `MOVE`, `RENAME`, `RENAMENX`,
-//! `EXPIRE`, `TTL`, `PTTL`, `TYPE`, `DEL`/`UNLINK`, and `SCAN`.
+//! `EXPIRE`, `EXPIREAT`/`PEXPIREAT`, `TTL`, `PTTL`, `TYPE`, `DEL`/`UNLINK`,
+//! and `SCAN`.
 //!
 //! Port of the Go `redis/keys` package. Most commands operate on the public
 //! key of whatever value type happens to be stored there and deliberately do
@@ -139,6 +140,50 @@ pub fn pexpire(session: &Session, key: &[u8], milliseconds: i64) -> QueuedOp {
         db_op: Box::new(PExpireOp {
             key: session.public_key(key),
             milliseconds,
+        }),
+        wire_op: Box::new(IntWire),
+        is_mutating: true,
+        allowed_in_tx: true,
+        abort_in_tx: false,
+        keys: Some(session.key_sv(key)),
+    }
+}
+
+/// The `NX`/`XX`/`GT`/`LT` conditions of `EXPIREAT` and `PEXPIREAT`. `XX`
+/// may be combined with `GT` or `LT`; the command parser rejects the other
+/// combinations.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ExpireConditions {
+    /// Set the expiry only when the key has none.
+    pub nx: bool,
+    /// Set the expiry only when the key already has one.
+    pub xx: bool,
+    /// Set the expiry only when it is later than the current one. A key
+    /// without an expiry counts as expiring never, so `GT` never sets one.
+    pub gt: bool,
+    /// Set the expiry only when it is earlier than the current one. A key
+    /// without an expiry counts as expiring never, so `LT` always sets one.
+    pub lt: bool,
+}
+
+/// `EXPIREAT key unix-time-seconds [NX|XX|GT|LT]` and `PEXPIREAT key
+/// unix-time-milliseconds [NX|XX|GT|LT]` — sets the key to expire at an
+/// absolute Unix time, given here in milliseconds. Returns 1 if the expiry
+/// was set and 0 if the key is missing or a condition was not met. A time
+/// that is not in the future deletes the key (and the elements of a compound
+/// value, as `DEL` does) and returns 1.
+pub fn expire_at(
+    session: &Session,
+    key: &[u8],
+    unix_millis: i64,
+    conditions: ExpireConditions,
+) -> QueuedOp {
+    QueuedOp {
+        db_op: Box::new(ExpireAtOp {
+            key: session.public_key(key),
+            legacy_prefix: session.private_key(key),
+            unix_millis,
+            conditions,
         }),
         wire_op: Box::new(IntWire),
         is_mutating: true,
@@ -638,6 +683,58 @@ impl DbOp for PExpireOp {
                 .metadata(item.metadata())
                 .ttl(ttl);
             tx.set(entry)?;
+            let result: DbResult = Box::new(1i64);
+            Ok(result)
+        })
+    }
+}
+
+struct ExpireAtOp {
+    key: Vec<u8>,
+    legacy_prefix: Vec<u8>,
+    unix_millis: i64,
+    conditions: ExpireConditions,
+}
+
+impl DbOp for ExpireAtOp {
+    fn run<'a>(&'a self, tx: &'a dyn Tx) -> BoxFuture<'a, Result<DbResult, DbError>> {
+        Box::pin(async move {
+            let item = match tx.get(&self.key).await {
+                Ok(item) => item,
+                Err(KvError::KeyNotFound) => {
+                    let result: DbResult = Box::new(0i64);
+                    return Ok(result);
+                }
+                Err(e) => return Err(e.into()),
+            };
+            let at = self.unix_millis;
+            let current = item.expires_at();
+            let ExpireConditions { nx, xx, gt, lt } = self.conditions;
+            let unmet = (nx && current.is_some())
+                || (xx && current.is_none())
+                || (gt && current.is_none_or(|current| at <= current))
+                || (lt && current.is_some_and(|current| at >= current));
+            if unmet {
+                let result: DbResult = Box::new(0i64);
+                return Ok(result);
+            }
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as i64;
+            if at <= now {
+                // Already past: the key goes, as with `DEL`. A zero TTL
+                // would mean "never expires" to the store.
+                let prefix = prefix_of(&item, &self.legacy_prefix)?;
+                clear_compound_entries(tx, &prefix, item.metadata()).await?;
+                tx.delete(&self.key)?;
+            } else {
+                let ttl = std::time::Duration::from_millis((at - now) as u64);
+                let entry = Entry::new(self.key.clone(), item.value().to_vec())
+                    .metadata(item.metadata())
+                    .ttl(ttl);
+                tx.set(entry)?;
+            }
             let result: DbResult = Box::new(1i64);
             Ok(result)
         })

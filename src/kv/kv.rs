@@ -188,6 +188,12 @@ impl Item {
         })
     }
 
+    /// Returns the absolute expiry time as Unix milliseconds, or `None` if
+    /// the entry never expires.
+    pub fn expires_at(&self) -> Option<i64> {
+        self.expire_ts
+    }
+
     /// Returns `true` if this item has a TTL that has already elapsed.
     pub fn is_expired(&self) -> bool {
         self.ttl().map(|d| d.is_zero()).unwrap_or(false)
