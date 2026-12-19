@@ -68,11 +68,17 @@ impl ManualClock {
     /// Moves the clock forward by `by`.
     pub fn advance(&self, by: Duration) {
         let by = i64::try_from(by.as_millis()).unwrap_or(i64::MAX);
-        self.now_millis
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |now| {
-                Some(now.saturating_add(by))
-            })
-            .ok();
+        let mut now = self.now_millis.load(Ordering::SeqCst);
+        // A plain CAS loop: `fetch_update` is deprecated on newer toolchains
+        // and its replacement is missing on older ones.
+        while let Err(actual) = self.now_millis.compare_exchange_weak(
+            now,
+            now.saturating_add(by),
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        ) {
+            now = actual;
+        }
     }
 }
 
