@@ -8,7 +8,7 @@
 //! the metadata byte and reply `WRONGTYPE` when the key holds another value
 //! type, mirroring Go.
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use bytes::Bytes;
 use kv::kv::{BoxFuture, Entry, Error as KvError, Tx};
@@ -55,10 +55,64 @@ async fn read_string(tx: &dyn Tx, key: &[u8]) -> Result<Option<Vec<u8>>, DbError
     Ok(Some(item.value().to_vec()))
 }
 
+/// When a written key expires: a time from when the write runs, or an
+/// absolute Unix time in milliseconds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Expiry {
+    /// Expires this long after the write (`EX`, `PX`, `SETEX`, `PSETEX`).
+    After(Duration),
+    /// Expires at this Unix time in milliseconds (`EXAT`, `PXAT`). A time
+    /// that has passed when the write runs deletes the key.
+    At(i64),
+}
+
+/// An expiry option of `SET` or `GETEX`, which `SETEX` and `PSETEX` share.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExpiryOption {
+    /// `EX seconds`.
+    Ex,
+    /// `PX milliseconds`.
+    Px,
+    /// `EXAT unix-time-seconds`.
+    ExAt,
+    /// `PXAT unix-time-milliseconds`.
+    PxAt,
+}
+
+/// Validates an expiry option's value as Redis does for `SET`, `SETEX`,
+/// `PSETEX` and `GETEX`: it must be positive, and the expiry in Unix
+/// milliseconds must fit in an `i64` when `now` is the store clock's time.
+/// `None` means the caller replies `invalid expire time in '<command>'
+/// command`.
+pub fn parse_expiry(option: ExpiryOption, value: i64, now: i64) -> Option<Expiry> {
+    if value <= 0 {
+        return None;
+    }
+    let millis = match option {
+        ExpiryOption::Ex | ExpiryOption::ExAt => value.checked_mul(1000)?,
+        ExpiryOption::Px | ExpiryOption::PxAt => value,
+    };
+    match option {
+        ExpiryOption::Ex | ExpiryOption::Px => {
+            millis.checked_add(now)?;
+            Some(Expiry::After(Duration::from_millis(millis as u64)))
+        }
+        ExpiryOption::ExAt | ExpiryOption::PxAt => Some(Expiry::At(millis)),
+    }
+}
+
 /// `SET key value [EX seconds] [PX milliseconds]` — stores a string value,
 /// optionally with a TTL.
 pub fn set(session: &Session, key: &[u8], value: &[u8], ttl: Option<Duration>) -> QueuedOp {
-    set_full(session, key, value, ttl, SetMode::None, false, false)
+    set_full(
+        session,
+        key,
+        value,
+        ttl.map(Expiry::After),
+        SetMode::None,
+        false,
+        false,
+    )
 }
 
 /// The conditional component of `SET key value [NX|XX]`.
@@ -73,12 +127,14 @@ pub enum SetMode {
 }
 
 /// Fully-featured `SET` supporting `NX`/`XX` conditions, the `GET` option
-/// (returns the previous value), and `KEEPTTL` (retain the existing TTL).
+/// (returns the previous value), and `KEEPTTL` (retain the existing TTL). An
+/// [`Expiry::At`] that has passed deletes the key (and the elements of a
+/// compound value it held, as `DEL` does) instead of writing it.
 pub fn set_full(
     session: &Session,
     key: &[u8],
     value: &[u8],
-    ttl: Option<Duration>,
+    expiry: Option<Expiry>,
     mode: SetMode,
     get: bool,
     keepttl: bool,
@@ -88,8 +144,9 @@ pub fn set_full(
     QueuedOp {
         db_op: Box::new(SetOp {
             key: storage_key,
+            legacy_prefix: session.private_key(key),
             value: value.to_vec(),
-            ttl,
+            expiry,
             mode,
             get,
             keepttl,
@@ -103,22 +160,18 @@ pub fn set_full(
 }
 
 /// `SETEX key seconds value` — stores a string value with a TTL in seconds.
+/// The command parser rejects a TTL that [`parse_expiry`] refuses.
 pub fn set_ex(session: &Session, key: &[u8], value: &[u8], seconds: i64) -> QueuedOp {
-    let ttl = u64::try_from(seconds)
-        .ok()
-        .map(Duration::from_secs)
-        .unwrap_or(Duration::ZERO);
-    set_full(session, key, value, Some(ttl), SetMode::None, false, false)
+    let ttl = Duration::from_secs(u64::try_from(seconds).unwrap_or(0));
+    set(session, key, value, Some(ttl))
 }
 
 /// `PSETEX key milliseconds value` — stores a string value with a TTL in
-/// milliseconds.
+/// milliseconds. The command parser rejects a TTL that [`parse_expiry`]
+/// refuses.
 pub fn pset_ex(session: &Session, key: &[u8], value: &[u8], ms: i64) -> QueuedOp {
-    let ttl = u64::try_from(ms)
-        .ok()
-        .map(Duration::from_millis)
-        .unwrap_or(Duration::ZERO);
-    set_full(session, key, value, Some(ttl), SetMode::None, false, false)
+    let ttl = Duration::from_millis(u64::try_from(ms).unwrap_or(0));
+    set(session, key, value, Some(ttl))
 }
 
 /// `GET key` — returns the string value stored at key, or nil if missing.
@@ -354,8 +407,9 @@ struct SetResult {
 /// A string write, with an optional TTL (`SET`, `SETEX`, `PSETEX`).
 struct SetOp {
     key: Vec<u8>,
+    legacy_prefix: Vec<u8>,
     value: Vec<u8>,
-    ttl: Option<Duration>,
+    expiry: Option<Expiry>,
     mode: SetMode,
     get: bool,
     keepttl: bool,
@@ -365,7 +419,7 @@ impl DbOp for SetOp {
     fn run<'a>(&'a self, tx: &'a dyn Tx) -> BoxFuture<'a, Result<DbResult, DbError>> {
         let key = self.key.clone();
         let value = self.value.clone();
-        let ttl = self.ttl;
+        let expiry = self.expiry;
         let mode = self.mode;
         let get = self.get;
         let keepttl = self.keepttl;
@@ -388,11 +442,27 @@ impl DbOp for SetOp {
             };
             let old = existing.as_ref().map(|i| i.value().to_vec());
 
-            if allowed {
+            // An absolute expiry that has passed (the parser keeps `KEEPTTL`
+            // out of it). A zero TTL would mean "never expires" to the store,
+            // so the key goes instead, as with `DEL`.
+            let due = matches!(expiry, Some(Expiry::At(at)) if at <= tx.now_millis());
+            if allowed && due {
+                if let Some(item) = &existing {
+                    crate::keys::delete_value(tx, &key, item, &self.legacy_prefix).await?;
+                }
+            } else if allowed {
                 let effective_ttl = if keepttl {
-                    existing.as_ref().map(|i| i.ttl()).unwrap()
+                    existing.as_ref().and_then(|i| i.ttl())
                 } else {
-                    ttl
+                    match expiry {
+                        None => None,
+                        Some(Expiry::After(ttl)) => Some(ttl),
+                        // At least 1 ms: the clock may have reached `at` since
+                        // `due` was decided.
+                        Some(Expiry::At(at)) => Some(Duration::from_millis(
+                            at.saturating_sub(tx.now_millis()).max(1) as u64,
+                        )),
+                    }
                 };
                 let mut entry = Entry::new(key, value).metadata(TYPE_STRING);
                 if let Some(ttl) = effective_ttl {
@@ -676,25 +746,43 @@ impl DbOp for GetExOp {
             }
             let val = item.value().to_vec();
 
-            // Apply the requested TTL change.
-            let now_ms = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis() as i64;
+            // Apply the requested TTL change. As in Redis, the expiry is
+            // validated only once the key is known to hold a string.
+            let option = if let Some(secs) = ex_sec {
+                Some((ExpiryOption::Ex, secs))
+            } else if let Some(ms) = px_ms {
+                Some((ExpiryOption::Px, ms))
+            } else if let Some(secs) = exat_sec {
+                Some((ExpiryOption::ExAt, secs))
+            } else {
+                pxat_ms.map(|ms| (ExpiryOption::PxAt, ms))
+            };
+            let expiry = match option.filter(|_| !persist) {
+                None => None,
+                Some((option, value)) => {
+                    Some(parse_expiry(option, value, tx.now_millis()).ok_or_else(|| {
+                        DbError::Redis("invalid expire time in 'getex' command".into())
+                    })?)
+                }
+            };
             let write = if persist {
                 Some(Duration::ZERO)
-            } else if let Some(secs) = ex_sec {
-                u64::try_from(secs).ok().map(Duration::from_secs)
-            } else if let Some(ms) = px_ms {
-                u64::try_from(ms).ok().map(Duration::from_millis)
-            } else if let Some(secs) = exat_sec {
-                let ttl_ms = secs.saturating_mul(1000).saturating_sub(now_ms);
-                Some(Duration::from_millis(ttl_ms.max(0) as u64))
-            } else if let Some(ms) = pxat_ms {
-                let ttl_ms = ms.saturating_sub(now_ms);
-                Some(Duration::from_millis(ttl_ms.max(0) as u64))
             } else {
-                None
+                match expiry {
+                    None => None,
+                    Some(Expiry::After(ttl)) => Some(ttl),
+                    Some(Expiry::At(at)) => {
+                        let remaining = at.saturating_sub(tx.now_millis());
+                        if remaining <= 0 {
+                            // Already due. A zero TTL would mean "never
+                            // expires" to the store, so the key goes.
+                            tx.delete(&key)?;
+                            let result: DbResult = Box::new(Some(val));
+                            return Ok(result);
+                        }
+                        Some(Duration::from_millis(remaining as u64))
+                    }
+                }
             };
             if let Some(ttl) = write {
                 let mut entry = Entry::new(key, val.clone()).metadata(TYPE_STRING);

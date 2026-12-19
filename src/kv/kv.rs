@@ -33,7 +33,6 @@ use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
 
-use crate::time::now_millis;
 use async_trait::async_trait;
 
 /// A pinned, `Send` boxed future. The closure-based entry points on
@@ -173,6 +172,9 @@ pub struct Item {
     /// Absolute expiry time as Unix milliseconds, or `None` if the entry
     /// never expires.
     expire_ts: Option<i64>,
+    /// When the item was read, by the store's clock (Unix milliseconds): the
+    /// time [`Item::ttl`] counts from.
+    read_at: i64,
 }
 
 impl Item {
@@ -180,10 +182,11 @@ impl Item {
         &self.key
     }
 
-    /// Returns the remaining TTL, if present. An expired key will have a present, zero duration.
+    /// Returns the remaining TTL as of when the item was read, if present. An
+    /// expired key will have a present, zero duration.
     pub fn ttl(&self) -> Option<Duration> {
         self.expire_ts.map(|ts| {
-            let remaining_ms = ts.saturating_sub(now_millis()).max(0);
+            let remaining_ms = ts.saturating_sub(self.read_at).max(0);
             Duration::from_millis(remaining_ms as u64)
         })
     }
@@ -194,9 +197,11 @@ impl Item {
         self.expire_ts
     }
 
-    /// Returns `true` if this item has a TTL that has already elapsed.
+    /// Returns `true` if this item's expiry had passed when it was read. As
+    /// in Redis, a key is still live at its expiry time and gone a
+    /// millisecond later.
     pub fn is_expired(&self) -> bool {
-        self.ttl().map(|d| d.is_zero()).unwrap_or(false)
+        self.expire_ts.is_some_and(|ts| ts < self.read_at)
     }
 
     /// Returns the metadata byte set when the entry was written.
@@ -211,13 +216,21 @@ impl Item {
 
     /// Constructs an item from its raw parts. Used by backend
     /// implementations to translate a stored key-value pair into the
-    /// vendor-neutral [`Item`] view.
-    pub(crate) fn new(key: Vec<u8>, value: Vec<u8>, meta: u8, expire_ts: Option<i64>) -> Self {
+    /// vendor-neutral [`Item`] view. `read_at` is the store clock's time when
+    /// it was read.
+    pub(crate) fn new(
+        key: Vec<u8>,
+        value: Vec<u8>,
+        meta: u8,
+        expire_ts: Option<i64>,
+        read_at: i64,
+    ) -> Self {
         Self {
             key,
             value,
             meta,
             expire_ts,
+            read_at,
         }
     }
 }
@@ -307,12 +320,20 @@ pub trait Tx: Send + Sync + 'static {
     async fn commit(self: Box<Self>) -> Result<Option<WriteHandle>, Error>;
 
     fn discard(self: Box<Self>);
+
+    /// The current time by the store's clock, in Unix milliseconds: the time
+    /// that TTLs are stamped and checked against.
+    fn now_millis(&self) -> i64;
 }
 
 /// Abstraction over a transactional LSM Tree implementation.
 #[async_trait]
 pub trait KeyValueStore: Send + Sync + 'static {
     fn new_entry(&self, key: Vec<u8>, value: Vec<u8>) -> Entry;
+
+    /// The current time by the store's clock, in Unix milliseconds: the time
+    /// that TTLs are stamped and checked against.
+    fn now_millis(&self) -> i64;
 
     /// Create a new manually managed transaction. It's critical to call
     /// [`Tx::discard`] after use to ensure any resources are cleaned up.
@@ -466,5 +487,54 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = FjallDb::temporary(dir.path()).unwrap();
         descending_iterators_mirror_ascending_ones(&store).await;
+    }
+}
+
+/// Shared checks that every backend must pass.
+#[cfg(test)]
+pub(crate) mod conformance {
+    use std::time::Duration;
+
+    use super::{Entry, Error, KeyValueStore, TxIsolation};
+    use crate::time::ManualClock;
+
+    /// A key is still live at its expiry time and gone a millisecond later,
+    /// as in Redis, through `get` and through iterators. `clock` must be the
+    /// store's clock.
+    pub(crate) async fn expiry_boundary<S: KeyValueStore>(store: &S, clock: &ManualClock) {
+        let tx = store
+            .begin(true, TxIsolation::Snapshot)
+            .await
+            .expect("begin");
+        tx.set(Entry::new(b"k".to_vec(), b"v".to_vec()).ttl(Duration::from_millis(100)))
+            .expect("set");
+        tx.commit().await.expect("commit");
+
+        clock.advance(Duration::from_millis(100));
+        assert_eq!(
+            visible(store).await,
+            (true, true),
+            "gone at its expiry time"
+        );
+        clock.advance(Duration::from_millis(1));
+        assert_eq!(visible(store).await, (false, false), "still there after it");
+    }
+
+    /// Whether `k` is seen by `get`, and by a prefix iterator.
+    async fn visible<S: KeyValueStore>(store: &S) -> (bool, bool) {
+        let tx = store
+            .begin(false, TxIsolation::Snapshot)
+            .await
+            .expect("begin");
+        let got = match tx.get(b"k").await {
+            Ok(_) => true,
+            Err(Error::KeyNotFound) => false,
+            Err(e) => panic!("get failed: {e:?}"),
+        };
+        let mut it = tx.new_prefix_iterator(b"k").await.expect("iterator");
+        let iterated = it.next().await;
+        it.close().await.expect("close");
+        tx.discard();
+        (got, iterated)
     }
 }

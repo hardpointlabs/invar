@@ -324,6 +324,41 @@
     "description": "Flush all databases"
   },
   {
+    "name": "PERSIST without a TTL",
+    "command": ["PERSIST", "persist:none"],
+    "expected": 0,
+    "type": "integer",
+    "version": "2.2.0",
+    "description": "PERSIST on a key without a TTL replies 0 and leaves it alone",
+    "setup": [["SET", "persist:none", "v"]]
+  },
+  {
+    "name": "PERSIST with a TTL",
+    "command": ["PERSIST", "persist:ttl"],
+    "expected": 1,
+    "type": "integer",
+    "version": "2.2.0",
+    "description": "PERSIST removes a TTL and replies 1",
+    "setup": [["SET", "persist:ttl", "v"], ["EXPIRE", "persist:ttl", "100"]]
+  },
+  {
+    "name": "PERSIST removes the TTL",
+    "command": ["TTL", "persist:ttl2"],
+    "expected": -1,
+    "type": "integer",
+    "version": "2.2.0",
+    "description": "The key has no TTL after PERSIST",
+    "setup": [["SET", "persist:ttl2", "v"], ["EXPIRE", "persist:ttl2", "100"], ["PERSIST", "persist:ttl2"]]
+  },
+  {
+    "name": "PERSIST missing key",
+    "command": ["PERSIST", "persist:missing"],
+    "expected": 0,
+    "type": "integer",
+    "version": "2.2.0",
+    "description": "PERSIST on a missing key replies 0"
+  },
+  {
     "name": "EXPIRE",
     "command": ["EXPIRE", "exptest", "10"],
     "expected": 1,
@@ -533,6 +568,241 @@
     "type": "error",
     "version": "1.2.0",
     "description": "EXPIREAT needs a key and a timestamp"
+  },
+  {
+    "name": "EXPIRE 0",
+    "command": ["EXPIRE", "due:a", "0"],
+    "expected": 1,
+    "type": "integer",
+    "version": "1.0.0",
+    "description": "A TTL that is not positive deletes the key and returns 1 (#264)",
+    "setup": [["SET", "due:a", "v"]]
+  },
+  {
+    "name": "EXPIRE 0 deletes the key",
+    "command": ["EXISTS", "due:b"],
+    "expected": 0,
+    "type": "integer",
+    "version": "1.0.0",
+    "description": "The key is gone after EXPIRE 0 (#264)",
+    "setup": [["SET", "due:b", "v"], ["EXPIRE", "due:b", "0"]]
+  },
+  {
+    "name": "EXPIRE 0 deletes a key with a TTL",
+    "command": ["EXISTS", "due:c"],
+    "expected": 0,
+    "type": "integer",
+    "version": "1.0.0",
+    "description": "EXPIRE 0 deletes the key rather than clearing its TTL (#264)",
+    "setup": [["SET", "due:c", "v"], ["EXPIRE", "due:c", "100"], ["EXPIRE", "due:c", "0"]]
+  },
+  {
+    "name": "EXPIRE 0 missing key",
+    "command": ["EXPIRE", "due:missing", "0"],
+    "expected": 0,
+    "type": "integer",
+    "version": "1.0.0",
+    "description": "A missing key replies 0"
+  },
+  {
+    "name": "PEXPIRE negative deletes a list's elements",
+    "command": ["LRANGE", "due:list", "0", "-1"],
+    "expected": ["c"],
+    "type": "array",
+    "version": "2.6.0",
+    "description": "The elements of a list deleted by PEXPIRE do not come back (#264)",
+    "setup": [["DEL", "due:list"], ["RPUSH", "due:list", "a", "b"], ["PEXPIRE", "due:list", "-1"], ["RPUSH", "due:list", "c"]]
+  },
+  {
+    "name": "EXPIRE overflow",
+    "command": ["EXPIRE", "due:of", "9223372036854776"],
+    "expected": "ERR invalid expire time in 'expire' command",
+    "type": "error",
+    "version": "1.0.0",
+    "description": "An expiry that overflows in Unix milliseconds is rejected (the test runner parses EXPIRE and SETEX times as JS numbers, so this value is exact as a double)"
+  },
+  {
+    "name": "EXPIRE overflow keeps the key",
+    "command": ["GET", "due:of2"],
+    "expected": "v",
+    "type": "bulk_string",
+    "version": "1.0.0",
+    "description": "A rejected EXPIRE leaves the key alone (the test runner parses EXPIRE and SETEX times as JS numbers, so this value is exact as a double)",
+    "setup": [["SET", "due:of2", "v"], ["EXPIRE", "due:of2", "9223372036854776"]]
+  },
+  {
+    "name": "EXPIRE negative overflow",
+    "command": ["EXPIRE", "due:of", "-9223372036854776"],
+    "expected": "ERR invalid expire time in 'expire' command",
+    "type": "error",
+    "version": "1.0.0",
+    "description": "A negative expiry that overflows in milliseconds is rejected, not treated as due (the test runner parses EXPIRE and SETEX times as JS numbers, so this value is exact as a double)"
+  },
+  {
+    "name": "PEXPIRE overflow",
+    "command": ["PEXPIRE", "due:of", "9223372036854775807"],
+    "expected": "ERR invalid expire time in 'pexpire' command",
+    "type": "error",
+    "version": "2.6.0",
+    "description": "An expiry that overflows in Unix milliseconds is rejected"
+  },
+  {
+    "name": "SETEX 0",
+    "command": ["SETEX", "due:sx", "0", "v"],
+    "expected": "ERR invalid expire time in 'setex' command",
+    "type": "error",
+    "version": "2.0.0",
+    "description": "SETEX needs a positive TTL"
+  },
+  {
+    "name": "SETEX 0 writes nothing",
+    "command": ["EXISTS", "due:sx2"],
+    "expected": 0,
+    "type": "integer",
+    "version": "2.0.0",
+    "description": "A rejected SETEX does not store the key",
+    "setup": [["DEL", "due:sx2"], ["SETEX", "due:sx2", "0", "v"]]
+  },
+  {
+    "name": "PSETEX negative",
+    "command": ["PSETEX", "due:psx", "-5", "v"],
+    "expected": "ERR invalid expire time in 'psetex' command",
+    "type": "error",
+    "version": "2.6.0",
+    "description": "PSETEX needs a positive TTL"
+  },
+  {
+    "name": "SETEX overflow",
+    "command": ["SETEX", "due:sx", "9223372036854776", "v"],
+    "expected": "ERR invalid expire time in 'setex' command",
+    "type": "error",
+    "version": "2.0.0",
+    "description": "An expiry that overflows in Unix milliseconds is rejected (the test runner parses EXPIRE and SETEX times as JS numbers, so this value is exact as a double)"
+  },
+  {
+    "name": "SET EX overflow",
+    "command": ["SET", "due:set", "v", "EX", "9223372036854775807"],
+    "expected": "ERR invalid expire time in 'set' command",
+    "type": "error",
+    "version": "2.6.12",
+    "description": "An expiry that overflows in Unix milliseconds is rejected"
+  },
+  {
+    "name": "SET EXAT overflow",
+    "command": ["SET", "due:set", "v", "EXAT", "9223372036854775807"],
+    "expected": "ERR invalid expire time in 'set' command",
+    "type": "error",
+    "version": "6.2.0",
+    "description": "A seconds timestamp that overflows in milliseconds is rejected"
+  },
+  {
+    "name": "SET EXAT in the past",
+    "command": ["SET", "due:at", "v", "EXAT", "1"],
+    "expected": "OK",
+    "type": "simple_string",
+    "version": "6.2.0",
+    "description": "SET with a past timestamp replies OK (#264)"
+  },
+  {
+    "name": "SET EXAT in the past deletes the key",
+    "command": ["EXISTS", "due:at2"],
+    "expected": 0,
+    "type": "integer",
+    "version": "6.2.0",
+    "description": "The key is gone after SET with a past timestamp (#264)",
+    "setup": [["SET", "due:at2", "v", "EXAT", "1"]]
+  },
+  {
+    "name": "SET PXAT in the past with GET",
+    "command": ["SET", "due:atg", "new", "PXAT", "1", "GET"],
+    "expected": "old",
+    "type": "bulk_string",
+    "version": "6.2.0",
+    "description": "GET returns the old value of a key deleted by a past timestamp (#264)",
+    "setup": [["SET", "due:atg", "old"]]
+  },
+  {
+    "name": "SET PXAT in the past deletes an old key",
+    "command": ["EXISTS", "due:atg2"],
+    "expected": 0,
+    "type": "integer",
+    "version": "6.2.0",
+    "description": "The key is gone after SET with a past timestamp (#264)",
+    "setup": [["SET", "due:atg2", "old"], ["SET", "due:atg2", "new", "PXAT", "1"]]
+  },
+  {
+    "name": "SET XX PXAT in the past on a missing key",
+    "command": ["SET", "due:atxx", "v", "XX", "PXAT", "1"],
+    "expected": null,
+    "type": "null",
+    "version": "6.2.0",
+    "description": "XX still applies with a past timestamp",
+    "setup": [["DEL", "due:atxx"]]
+  },
+  {
+    "name": "SET PXAT in the past deletes a hash's fields",
+    "command": ["HGETALL", "due:hash"],
+    "expected": ["g", "2"],
+    "type": "array",
+    "expected_resp3": {"$map": [["g", "2"]]},
+    "type_resp3": "resp3",
+    "version": "6.2.0",
+    "description": "The fields of a hash replaced by a due SET do not come back (#264)",
+    "setup": [["DEL", "due:hash"], ["HSET", "due:hash", "f", "1"], ["SET", "due:hash", "v", "PXAT", "1"], ["HSET", "due:hash", "g", "2"]]
+  },
+  {
+    "name": "SET KEEPTTL on a missing key",
+    "command": ["SET", "due:keepttl", "v", "KEEPTTL"],
+    "expected": "OK",
+    "type": "simple_string",
+    "version": "6.0.0",
+    "description": "KEEPTTL on a missing key stores it without a TTL",
+    "setup": [["DEL", "due:keepttl"]]
+  },
+  {
+    "name": "GETEX EXAT in the past",
+    "command": ["GETEX", "due:gx", "EXAT", "1"],
+    "expected": "v",
+    "type": "bulk_string",
+    "version": "6.2.0",
+    "description": "GETEX returns the value of a key it deletes (#264)",
+    "setup": [["SET", "due:gx", "v"]]
+  },
+  {
+    "name": "GETEX PXAT in the past deletes the key",
+    "command": ["EXISTS", "due:gx2"],
+    "expected": 0,
+    "type": "integer",
+    "version": "6.2.0",
+    "description": "The key is gone after GETEX with a past timestamp (#264)",
+    "setup": [["SET", "due:gx2", "v"], ["GETEX", "due:gx2", "PXAT", "1"]]
+  },
+  {
+    "name": "GETEX EX 0",
+    "command": ["GETEX", "due:gx3", "EX", "0"],
+    "expected": "ERR invalid expire time in 'getex' command",
+    "type": "error",
+    "version": "6.2.0",
+    "description": "GETEX needs a positive TTL (#264)",
+    "setup": [["SET", "due:gx3", "v"]]
+  },
+  {
+    "name": "GETEX EX 0 on a missing key",
+    "command": ["GETEX", "due:gxmissing", "EX", "0"],
+    "expected": null,
+    "type": "null",
+    "version": "6.2.0",
+    "description": "The key is looked up before the TTL is checked, as in Redis",
+    "setup": [["DEL", "due:gxmissing"]]
+  },
+  {
+    "name": "GETEX PX overflow keeps the key",
+    "command": ["GET", "due:gx4"],
+    "expected": "v",
+    "type": "bulk_string",
+    "version": "6.2.0",
+    "description": "A rejected GETEX leaves the key alone",
+    "setup": [["SET", "due:gx4", "v"], ["GETEX", "due:gx4", "PX", "9223372036854775807"]]
   },
   {
     "name": "OBJECT IDLETIME returns nil",

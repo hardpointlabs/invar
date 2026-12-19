@@ -5,14 +5,22 @@
 use std::sync::Arc;
 
 use kv::fjall::FjallDb;
+use kv::time::ManualClock;
 
 use crate::common::{RedisStore, Session, WatchRegistry};
 
-/// Opens a temporary Fjall-backed store.
+/// Opens a temporary Fjall-backed store on a [`ManualClock`] that nothing
+/// advances, so its time stands still. Use [`test_session_with_clock`] to
+/// move time.
 pub(crate) fn test_store() -> Arc<dyn RedisStore> {
+    test_store_with_clock(ManualClock::new())
+}
+
+/// Opens a temporary Fjall-backed store whose TTLs run on `clock`.
+pub(crate) fn test_store_with_clock(clock: Arc<ManualClock>) -> Arc<dyn RedisStore> {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.keep();
-    Arc::new(FjallDb::temporary(&path).expect("fjall"))
+    Arc::new(FjallDb::temporary_with_clock(&path, clock).expect("fjall"))
 }
 
 /// Renders a reply the way a RESP2 connection would see it.
@@ -34,6 +42,17 @@ pub(crate) fn wire(protocol: crate::resp::Protocol, reply: crate::resp::RespValu
 /// Builds a session over a fresh test store.
 pub(crate) fn test_session() -> Session {
     Session::new(test_store(), Arc::new(WatchRegistry::new()))
+}
+
+/// Builds a session over a fresh test store, with the clock its TTLs run on:
+/// advance it to make keys expire, without sleeping.
+pub(crate) fn test_session_with_clock() -> (Session, Arc<ManualClock>) {
+    let clock = ManualClock::new();
+    let session = Session::new(
+        test_store_with_clock(clock.clone()),
+        Arc::new(WatchRegistry::new()),
+    );
+    (session, clock)
 }
 
 /// Runs one op in its own transaction (committing if it mutates) and renders

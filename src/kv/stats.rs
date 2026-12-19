@@ -153,6 +153,10 @@ impl Tx for CountedTx {
     fn discard(self: Box<Self>) {
         self.inner.discard()
     }
+
+    fn now_millis(&self) -> i64 {
+        self.inner.now_millis()
+    }
 }
 
 struct CountedIter {

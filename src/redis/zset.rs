@@ -3239,10 +3239,10 @@ mod tests {
 
     #[tokio::test]
     async fn recreating_a_sorted_set_does_not_resurrect_old_members() {
-        let s = test_session();
+        let (s, clock) = crate::testutil::test_session_with_clock();
         crate::testutil::exec(&s, zadd(&s, b"z", &bs(&["1", "old"]))).await;
         crate::testutil::exec(&s, crate::keys::pexpire(&s, b"z", 5)).await;
-        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+        clock.advance(std::time::Duration::from_millis(10));
         crate::testutil::exec(&s, zadd(&s, b"z", &bs(&["2", "new"]))).await;
         assert_eq!(
             crate::testutil::exec(&s, zrange(&s, b"z", 0, -1, false)).await,
