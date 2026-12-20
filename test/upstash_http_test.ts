@@ -46,6 +46,7 @@ const UNSUPPORTED = new Set([
 // this suite skips, so they can't be meaningful here.
 const DEPENDS_ON_SKIPPED = new Set([
   "Confirm the SET before the WRONGTYPE persisted despite the later failure",
+  "The source after RPOPLPUSH to a string key inside MULTI",
 ]);
 
 function unsupported(cmd: string[]): boolean {
