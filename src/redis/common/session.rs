@@ -55,6 +55,16 @@ impl ConflictRetries {
     }
 }
 
+/// The reply to an `EXEC` discarded because one of its commands failed with
+/// `reply`. Worded as Valkey words a transaction it aborts at `EXEC` time.
+fn exec_abort(reply: &RespValue) -> RespValue {
+    let reason = match reply {
+        RespValue::Error(e) => String::from_utf8_lossy(e).into_owned(),
+        _ => "ERR command failed".to_owned(),
+    };
+    RespValue::Error(format!("EXECABORT Transaction discarded because of: {reason}").into())
+}
+
 /// The reply for a batch that kept losing write conflicts.
 fn conflict_error() -> RespValue {
     RespValue::Error(Bytes::from_static(b"ERR Couldn't commit transaction"))
@@ -563,8 +573,11 @@ impl Session {
     /// operations.
     ///
     /// When `batch` is true (executing an `EXEC`) the results are wrapped in a
-    /// single RESP array and a runtime error in one command does not roll back
-    /// its siblings — matching Redis semantics.
+    /// single RESP array. A runtime error in any command discards the whole
+    /// transaction, as it does outside `EXEC`, and `EXEC` replies with
+    /// `EXECABORT`. Redis instead commits the other commands, but a command
+    /// that fails after it has written would then commit half of itself
+    /// (RFC 0003, "Transactions").
     ///
     /// Returns the RESP replies to send to the client.
     pub async fn dispatch_pending_ops(&mut self, batch: bool) -> Vec<RespValue> {
@@ -688,10 +701,12 @@ impl Session {
                     continue 'commit;
                 }
 
-                if outcome.is_err() && !batch {
-                    // Any claims made by earlier ops in this batch must be
-                    // returned to the front of their queues since the
-                    // transaction will be discarded.
+                if outcome.is_err() {
+                    // The command may have written before it failed, so
+                    // nothing in this transaction can commit. Any claims made
+                    // by earlier ops in the batch must be returned to the
+                    // front of their queues.
+                    tx.discard();
                     for (j, result) in outcomes.iter().enumerate() {
                         if let Ok(r) = result {
                             self.queue[j].db_op.release_claims(r);
@@ -699,11 +714,13 @@ impl Session {
                     }
                     let reply = self.queue[i].wire_op.reply(outcome);
                     self.queue.clear();
-                    return vec![reply];
+                    if !batch {
+                        return vec![reply];
+                    }
+                    // Only EXEC consumes the WATCH set.
+                    self.watched_keys.clear();
+                    return vec![exec_abort(&reply)];
                 }
-                // Inside EXEC a runtime error is confined to its own array
-                // element: sibling commands still run and the transaction
-                // still commits.
                 outcomes.push(outcome);
             }
 

@@ -1211,10 +1211,10 @@
   {
     "name": "RPOPLPUSH to a string key inside MULTI",
     "command": ["EXEC"],
-    "expected": [{"error": true}],
-    "type": "array",
-    "version": "1.2.0",
-    "description": "The command's own reply in EXEC is WRONGTYPE (#236)",
+    "expected": "EXECABORT Transaction discarded because of: WRONGTYPE",
+    "type": "error",
+    "version": "invar",
+    "description": "Unlike Redis, a runtime error discards the whole transaction (#236)",
     "setup": [["DEL", "rpl_tx_src", "rpl_tx_str"], ["RPUSH", "rpl_tx_src", "a", "b"], ["SET", "rpl_tx_str", "x"], ["MULTI"], ["RPOPLPUSH", "rpl_tx_src", "rpl_tx_str"]]
   },
   {
@@ -1223,7 +1223,7 @@
     "expected": ["a", "b"],
     "type": "array",
     "version": "1.2.0",
-    "description": "The element was not popped and lost when EXEC committed (#236)"
+    "description": "The element was not popped and lost (#236)"
   },
   {
     "name": "SADD",
@@ -2010,12 +2010,12 @@
     "setup": [["DEL", "zscan_missing_badopt"]]
   },
   {
-    "name": "ZSCAN option error inside MULTI does not abort EXEC",
+    "name": "ZSCAN option error inside MULTI aborts EXEC",
     "command": ["EXEC"],
-    "expected": [{"error": true}, 1],
-    "type": "array",
-    "version": "2.8.0",
-    "description": "A bad ZSCAN option is a runtime error: EXEC still runs the rest of the transaction",
+    "expected": "EXECABORT Transaction discarded because of: ERR",
+    "type": "error",
+    "version": "invar",
+    "description": "A bad ZSCAN option is a runtime error. Unlike Redis, which runs the rest of the transaction, Invar discards all of it",
     "setup": [["DEL", "zscan_multi"], ["ZADD", "zscan_multi", "1", "a"], ["MULTI"], ["ZSCAN", "zscan_multi", "0", "COUNT", "0"], ["ZCARD", "zscan_multi"]]
   },
   {
@@ -3347,19 +3347,38 @@
     "version_note": "run immediately after the previous test case"
   },
   {
-    "name": "MULTI runtime error doesn't roll back sibling commands",
+    "name": "A runtime error inside MULTI discards the whole transaction",
     "command": ["EXEC"],
-    "expected": ["OK", {"error": true}],
-    "type": "array",
-    "version": "1.2.0",
+    "expected": "EXECABORT Transaction discarded because of: WRONGTYPE",
+    "type": "error",
+    "version": "invar",
+    "description": "Unlike Redis, which commits the other commands, Invar discards all of them, as it does for a single failed command",
     "setup": [["DEL", "multi_runtime_key"], ["MULTI"], ["SET", "multi_runtime_key", "hello"], ["LPUSH", "multi_runtime_key", "val"]]
   },
   {
-    "name": "Confirm the SET before the WRONGTYPE persisted despite the later failure",
+    "name": "Nothing from a transaction discarded by a runtime error persisted",
     "command": ["GET", "multi_runtime_key"],
-    "expected": "hello",
-    "type": "bulk_string",
-    "version": "1.2.0"
+    "expected": null,
+    "type": "null",
+    "version": "invar",
+    "description": "The SET before the WRONGTYPE was discarded with it"
+  },
+  {
+    "name": "A script that fails inside MULTI discards the whole transaction",
+    "command": ["EXEC"],
+    "expected": "EXECABORT Transaction discarded because of: ERR Error running script",
+    "type": "error",
+    "version": "invar",
+    "description": "Unlike Redis, neither the script's own write nor the commands before it are kept",
+    "setup": [["DEL", "multi_script_a", "multi_script_b"], ["MULTI"], ["SET", "multi_script_a", "1"], ["EVAL", "redis.call('set', KEYS[1], '2') return redis.call('incr', KEYS[2], 'extra')", "2", "multi_script_b", "multi_script_a"]]
+  },
+  {
+    "name": "Nothing from a transaction discarded by a failed script persisted",
+    "command": ["MGET", "multi_script_a", "multi_script_b"],
+    "expected": [null, null],
+    "type": "array",
+    "version": "invar",
+    "description": "Neither the SET before the script nor the script's own SET was kept"
   },
   {
     "name": "Commands within one EXEC see each other's writes",
