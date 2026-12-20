@@ -393,12 +393,25 @@ async fn own_script_write(store: Arc<dyn RedisStore>) {
     assert_eq!(run(&mut a, &["exec"]).await, nil());
 }
 
-/// A script that fails inside `EXEC` keeps the writes it had already made, as
-/// the rest of the batch still commits.
+/// A script that fails inside `EXEC` discards the whole transaction, as it is
+/// discarded outside `MULTI`, so nothing was written.
 async fn failed_script_inside_exec(store: Arc<dyn RedisStore>) {
     let script = "redis.call('set', 'k', '2') return redis.call('nosuchcommand')";
     let r = meddle_with_k(store, &[&["multi"], &["eval", script, "0"], &["exec"]]).await;
-    assert_eq!(r, nil());
+    assert!(is_committed(&r), "got {r:?}");
+}
+
+/// A command that fails inside `EXEC` discards the whole transaction,
+/// including the writes of the commands before it, so nothing was written.
+async fn failed_command_inside_exec(store: Arc<dyn RedisStore>) {
+    let meddle: &[&[&str]] = &[
+        &["multi"],
+        &["set", "k", "2"],
+        &["lpush", "k", "x"],
+        &["exec"],
+    ];
+    let r = meddle_with_k(store, meddle).await;
+    assert!(is_committed(&r), "got {r:?}");
 }
 
 async fn nested_script_write(store: Arc<dyn RedisStore>) {
@@ -912,6 +925,7 @@ both_backends!(
     evalsha_write,
     own_script_write,
     failed_script_inside_exec,
+    failed_command_inside_exec,
     nested_script_write,
     script_flushdb_then_recreate,
     script_without_a_write_to_the_key_does_not_abort,

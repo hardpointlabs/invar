@@ -301,8 +301,16 @@ Behaves as `MULTI`, the commands, `EXEC` **[D]**. The success response has the s
 transaction is *discarded as a whole*, answered by a single `{"error": …}` object, for a syntax error, an unsupported
 command, or a command exceeding the request-size or quota limits **[D]**. A command that is valid but fails at
 execution time does **not** abort the others: the failure appears as that command's `{"error"}` item and the rest are
-applied **[D]**. This is Redis's own `EXEC` semantics and Invar already implements it. `WATCH`, `UNWATCH` and `DISCARD`
-are unsupported **[D]**.
+applied **[D]**. This is Redis's own `EXEC` semantics. `WATCH`, `UNWATCH` and `DISCARD` are unsupported **[D]**.
+
+*Amended December 2026.* Invar does not apply the rest: a command that fails at execution time discards the whole
+transaction, as the queue-time errors above do, and the response is that single `{"error": …}` object with status `400`
+**[Invar]**. The error is `EXECABORT Transaction discarded because of: ` followed by the command's own error, as Valkey
+words a transaction it aborts at `EXEC` time. The RESP listener's `EXEC` does the same. Redis can apply the rest because
+its commands check for every error before they write, so one that fails has written nothing. Invar's commands do not
+always do so, and all of a transaction's commands share one storage transaction, so applying the rest would commit the
+writes a failed command made before it failed (#236). Discarding the whole transaction is how Invar already handles a
+single command that fails.
 
 ### Server-sent events (`/subscribe`, `/psubscribe`)
 
@@ -382,8 +390,9 @@ hyper service  ->  parse (path | json | pipeline | multi-exec)
   `MULTI`.
 * **`/multi-exec`**: `MULTI`, then `enqueue_command` per row, then `EXEC`. Invar's `abort_in_tx` already models "reject
   at queue time and dirty the transaction": the first queue-time error aborts, `EXEC` is not sent, and the response is
-  `400` with that error. Otherwise `EXEC`'s array of replies is mapped item by item. Invar already guarantees the
-  atomicity, so no new transactional code is needed.
+  `400` with that error. A command that fails when `EXEC` runs it discards the transaction too (see *Transactions*), and
+  `EXEC`'s `EXECABORT` error is likewise answered with `400`. Otherwise `EXEC`'s array of replies is mapped item by
+  item. Invar already guarantees the atomicity, so no new transactional code is needed.
 * **Restricted commands** are filtered before dispatch, as above, and counted as an enqueue-time error in
   `/multi-exec`.
 
@@ -480,6 +489,9 @@ in-flight SSE streams).
   `POST` to a reachable listener) can modify data. With no credential to withhold, the proxy is the only defence.
 * **Semantics that differ from the RESP listener**: no `SELECT`, no blocking commands, no connection state. A command
   that works over RESP may be rejected over HTTP.
+* **Semantics that differ from Upstash** (amended December 2026): a `/multi-exec` whose command fails at execution time
+  is discarded as a whole, where Upstash applies the other commands (see *Transactions*). A client that expects the
+  other commands' results in that case gets a single error instead.
 
 # Rationale / Alternatives
 

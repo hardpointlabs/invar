@@ -10,6 +10,13 @@
 //!
 //! `redis.call()` errors propagate as Lua runtime exceptions automatically.
 //!
+//! A command that fails after it has written leaves part of its work in the
+//! script's transaction, and nothing can undo just that part. So the script
+//! fails once it finishes, even if it caught the error (with `redis.pcall()` or
+//! Lua's `pcall()`), and its transaction is discarded. A command that fails
+//! before writing anything leaves nothing behind, and the script carries on
+//! and commits as in Redis.
+//!
 //! piccolo's [`Lua`] is `!Send` while the op's future must be `Send`, so the
 //! interpreter is created, run to completion, and dropped entirely within the
 //! synchronous section of `EvalOp::run` — before the future ever reaches an
@@ -17,6 +24,7 @@
 
 use std::cell::UnsafeCell;
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
@@ -241,6 +249,11 @@ struct ScriptContext {
     deferred_claims: Mutex<Vec<Claim>>,
     /// Public storage keys written by `redis.call()` so far.
     written_keys: Mutex<HashSet<String>>,
+    /// The error of the first `redis.call()` or `redis.pcall()` that failed
+    /// after it had written. Its partial writes can't be undone, so the
+    /// script fails once it finishes and its transaction is discarded, even
+    /// if the script caught the error.
+    failed_after_write: Mutex<Option<String>>,
 }
 
 // SAFETY: ScriptContext is used within a single-threaded Lua interpreter.
@@ -322,6 +335,69 @@ fn resp_to_piccolo<'gc>(ctx: Context<'gc>, resp: RespValue) -> Value<'gc> {
     }
 }
 
+/// The script's transaction as one `redis.call()` sees it, noting whether
+/// the command writes anything. A command that fails after writing has left
+/// part of its work in the transaction, which nothing can undo.
+struct WriteWatch {
+    inner: &'static dyn Tx,
+    wrote: AtomicBool,
+}
+
+#[async_trait::async_trait]
+impl Tx for WriteWatch {
+    async fn get(&self, key: &[u8]) -> Result<kv::kv::Item, kv::kv::Error> {
+        self.inner.get(key).await
+    }
+
+    fn set(&self, entry: kv::kv::Entry) -> Result<(), kv::kv::Error> {
+        self.wrote.store(true, Ordering::Relaxed);
+        self.inner.set(entry)
+    }
+
+    fn delete(&self, key: &[u8]) -> Result<(), kv::kv::Error> {
+        self.wrote.store(true, Ordering::Relaxed);
+        self.inner.delete(key)
+    }
+
+    async fn new_range_iterator(
+        &self,
+        start: std::ops::Bound<&[u8]>,
+        end: std::ops::Bound<&[u8]>,
+    ) -> Result<Box<dyn kv::kv::KeyValueIterator>, kv::kv::Error> {
+        self.inner.new_range_iterator(start, end).await
+    }
+
+    async fn new_range_iterator_rev(
+        &self,
+        start: std::ops::Bound<&[u8]>,
+        end: std::ops::Bound<&[u8]>,
+    ) -> Result<Box<dyn kv::kv::KeyValueIterator>, kv::kv::Error> {
+        self.inner.new_range_iterator_rev(start, end).await
+    }
+
+    async fn new_prefix_iterator(
+        &self,
+        prefix: &[u8],
+    ) -> Result<Box<dyn kv::kv::KeyValueIterator>, kv::kv::Error> {
+        self.inner.new_prefix_iterator(prefix).await
+    }
+
+    /// Never called: a command only borrows the transaction, and the script's
+    /// transaction is committed by whoever began it.
+    async fn commit(self: Box<Self>) -> Result<Option<kv::kv::WriteHandle>, kv::kv::Error> {
+        unreachable!("a command run by a script cannot commit its transaction")
+    }
+
+    /// Never called, for the same reason as `commit`.
+    fn discard(self: Box<Self>) {
+        unreachable!("a command run by a script cannot discard its transaction")
+    }
+
+    fn now_millis(&self) -> i64 {
+        self.inner.now_millis()
+    }
+}
+
 /// Executes a Redis command from within a Lua script, sharing the script's transaction.
 ///
 /// This is the core of `redis.call()`: it parses the command, dispatches it,
@@ -358,8 +434,10 @@ fn execute_redis_call<'gc>(
     session.switch_db(script_ctx.current_db);
     let cmd = dispatch_command(&mut session, &args);
 
-    // Get the transaction reference
-    let tx = unsafe {
+    // Get the transaction reference. Its lifetime is unbounded, so it can be
+    // `'static` as `WriteWatch` needs: the transaction outlives the script
+    // (see `ScriptContext`), and the `WriteWatch` only lives for this call.
+    let tx: &'static dyn Tx = unsafe {
         let tx_opt = &*script_ctx.tx.get();
         match tx_opt {
             Some(tx_ptr) => &**tx_ptr,
@@ -371,9 +449,22 @@ fn execute_redis_call<'gc>(
         }
     };
 
+    let watched = WriteWatch {
+        inner: tx,
+        wrote: AtomicBool::new(false),
+    };
     let mut outcome = tokio::task::block_in_place(|| {
-        tokio::runtime::Handle::current().block_on(cmd.db_op.run(tx))
+        tokio::runtime::Handle::current().block_on(cmd.db_op.run(&watched))
     });
+    if let Err(err) = &outcome {
+        if watched.wrote.load(Ordering::Relaxed) {
+            script_ctx
+                .failed_after_write
+                .lock()
+                .unwrap()
+                .get_or_insert_with(|| err.to_string());
+        }
+    }
 
     // Push any claim the op made (XADD/ZADD waking a blocked reader) onto the
     // script's deferred list. Requesting a `WireOp::reply` here would wake the
@@ -676,6 +767,7 @@ fn run_script(op: &EvalOp, sha1: &str, tx: &dyn Tx) -> Result<(EvalResult, Vec<C
         current_db: *current_db,
         deferred_claims: Mutex::new(Vec::new()),
         written_keys: Mutex::default(),
+        failed_after_write: Mutex::default(),
     });
 
     let outcome = lua.try_enter(|ctx| {
@@ -944,12 +1036,28 @@ fn run_script(op: &EvalOp, sha1: &str, tx: &dyn Tx) -> Result<(EvalResult, Vec<C
     // failed script's writes count too: inside `EXEC` they still commit.
     *written_keys.lock().unwrap() = std::mem::take(&mut *script_ctx.written_keys.lock().unwrap());
 
+    let failed_after_write = script_ctx.failed_after_write.lock().unwrap().take();
     match outcome {
-        Ok(result) => {
+        Ok(result) if failed_after_write.is_none() => {
             // The script succeeded; hand its deferred claims to the caller so
             // they can be woken once the containing transaction commits.
             let claims = std::mem::take(&mut *script_ctx.deferred_claims.lock().unwrap());
             Ok((result, claims))
+        }
+        Ok(_) => {
+            // A command failed after it had written, and the script caught the
+            // error. Its partial writes are in the transaction, so the script
+            // fails and the transaction is discarded; its claims go back as
+            // below.
+            let claims = std::mem::take(&mut *script_ctx.deferred_claims.lock().unwrap());
+            for claim in &claims {
+                registry.release_front(claim);
+            }
+            Err(DbError::Redis(format!(
+                "Error running script (new script): a command failed after it had written, \
+                 so the script was discarded: {}",
+                failed_after_write.unwrap_or_default()
+            )))
         }
         Err(err) => {
             // The script failed; any XADD/ZADD claims made before the failure
@@ -2051,5 +2159,80 @@ mod tests {
         ))
         .await;
         assert_eq!(expect_bulk(&reply).as_deref(), Some(b"nested!".as_slice()));
+    }
+
+    /// Runs `args` through `session` as a client would send them.
+    async fn send(session: &mut Session, args: &[&str]) -> RespValue {
+        let args: Vec<Bytes> = args
+            .iter()
+            .map(|a| Bytes::copy_from_slice(a.as_bytes()))
+            .collect();
+        let mut replies = crate::commands::enqueue_command(session, &args).await;
+        assert_eq!(replies.len(), 1, "{replies:?}");
+        replies.remove(0)
+    }
+
+    /// A command that fails after it has written fails the script, even when
+    /// `redis.pcall` caught the error, so the script's transaction is
+    /// discarded and none of its writes are kept.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_caught_command_that_failed_after_writing_fails_the_script() {
+        let mut s = test_session();
+        send(&mut s, &["rpush", "src", "a", "b"]).await;
+        send(&mut s, &["rpush", "dst", "x"]).await;
+        // Remove the destination's only page, so RPOPLPUSH fails once it has
+        // already popped the source (#156).
+        let ns = crate::testutil::namespace_of(&s, b"dst").await;
+        let pages = crate::testutil::entries_snapshot(&s, &ns).await;
+        assert_eq!(pages.len(), 1);
+        {
+            let store = s.store();
+            let tx = store.begin(true, TxIsolation::Snapshot).await.expect("tx");
+            tx.delete(&pages[0].0).expect("delete");
+            tx.commit().await.expect("commit");
+        }
+        let script = "local r = redis.pcall('rpoplpush', KEYS[1], KEYS[2]) \
+                      redis.call('set', KEYS[3], 'v') return 'ok'";
+        let reply = send(&mut s, &["eval", script, "3", "src", "dst", "other"]).await;
+        let RespValue::Error(msg) = &reply else {
+            panic!("expected an error, got {reply:?}");
+        };
+        assert!(
+            msg.starts_with(
+                b"ERR Error running script (new script): a command failed after it had written"
+            ),
+            "{msg:?}"
+        );
+        assert_eq!(
+            send(&mut s, &["lrange", "src", "0", "-1"]).await,
+            RespValue::Array(Some(vec![
+                RespValue::BulkString(Some(Bytes::from_static(b"a"))),
+                RespValue::BulkString(Some(Bytes::from_static(b"b"))),
+            ]))
+        );
+        assert_eq!(
+            send(&mut s, &["get", "other"]).await,
+            RespValue::BulkString(None)
+        );
+    }
+
+    /// A command that fails before it writes anything leaves nothing to
+    /// undo: `redis.pcall` returns its error and the script commits, as in
+    /// Redis.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_caught_command_that_failed_without_writing_keeps_the_script() {
+        let mut s = test_session();
+        send(&mut s, &["set", "str", "x"]).await;
+        let script = "redis.call('set', KEYS[1], 'v') \
+                      local r = redis.pcall('lpush', KEYS[2], 'y') return 'ok'";
+        let reply = send(&mut s, &["eval", script, "2", "written", "str"]).await;
+        assert_eq!(
+            reply,
+            RespValue::BulkString(Some(Bytes::from_static(b"ok")))
+        );
+        assert_eq!(
+            send(&mut s, &["get", "written"]).await,
+            RespValue::BulkString(Some(Bytes::from_static(b"v")))
+        );
     }
 }

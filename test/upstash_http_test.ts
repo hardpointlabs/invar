@@ -45,8 +45,9 @@ const UNSUPPORTED = new Set([
 // Cases with no setup of their own that read state written by an earlier case
 // this suite skips, so they can't be meaningful here.
 const DEPENDS_ON_SKIPPED = new Set([
-  "Confirm the SET before the WRONGTYPE persisted despite the later failure",
+  "Nothing from a transaction discarded by a runtime error persisted",
   "The source after RPOPLPUSH to a string key inside MULTI",
+  "Nothing from a transaction discarded by a failed script persisted",
 ]);
 
 function unsupported(cmd: string[]): boolean {
