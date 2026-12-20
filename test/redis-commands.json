@@ -1265,6 +1265,78 @@
     "setup": [["SADD", "set_test7", "someval"]]
   },
   {
+    "name": "SRANDMEMBER with count of one",
+    "command": ["SRANDMEMBER", "set_srand_one", "1"],
+    "expected": ["a"],
+    "type": "array",
+    "version": "2.6.0",
+    "description": "An explicit count, even 1, replies an array",
+    "setup": [["DEL", "set_srand_one"], ["SADD", "set_srand_one", "a"]]
+  },
+  {
+    "name": "SRANDMEMBER positive count is capped",
+    "command": ["SRANDMEMBER", "set_srand_cap", "5"],
+    "expected": ["a"],
+    "type": "array",
+    "version": "2.6.0",
+    "description": "A positive count returns distinct members, at most the set size",
+    "setup": [["DEL", "set_srand_cap"], ["SADD", "set_srand_cap", "a"]]
+  },
+  {
+    "name": "SRANDMEMBER negative count repeats",
+    "command": ["SRANDMEMBER", "set_srand_neg", "-3"],
+    "expected": ["a", "a", "a"],
+    "type": "array",
+    "version": "2.6.0",
+    "description": "A negative count samples with replacement, exactly |count| members",
+    "setup": [["DEL", "set_srand_neg"], ["SADD", "set_srand_neg", "a"]]
+  },
+  {
+    "name": "SRANDMEMBER without count on a missing key",
+    "command": ["SRANDMEMBER", "set_srand_missing"],
+    "expected": null,
+    "type": "null",
+    "version": "1.0.0",
+    "description": "SRANDMEMBER without a count returns null for a missing key",
+    "setup": [["DEL", "set_srand_missing"]]
+  },
+  {
+    "name": "SRANDMEMBER with count on a missing key",
+    "command": ["SRANDMEMBER", "set_srand_missing_count", "2"],
+    "expected": [],
+    "type": "array",
+    "version": "2.6.0",
+    "description": "SRANDMEMBER with a count returns an empty array for a missing key",
+    "setup": [["DEL", "set_srand_missing_count"]]
+  },
+  {
+    "name": "SRANDMEMBER too many arguments",
+    "command": ["SRANDMEMBER", "set_srand_extra", "1", "x"],
+    "expected": "syntax error",
+    "type": "error",
+    "version": "2.6.0",
+    "description": "SRANDMEMBER rejects arguments after the count",
+    "setup": [["DEL", "set_srand_extra"], ["SADD", "set_srand_extra", "a"]]
+  },
+  {
+    "name": "SRANDMEMBER non-integer count",
+    "command": ["SRANDMEMBER", "set_srand_nan", "x"],
+    "expected": "not an integer",
+    "type": "error",
+    "version": "2.6.0",
+    "description": "SRANDMEMBER rejects a count that is not an integer",
+    "setup": [["DEL", "set_srand_nan"], ["SADD", "set_srand_nan", "a"]]
+  },
+  {
+    "name": "SRANDMEMBER negative count out of range",
+    "command": ["SRANDMEMBER", "set_srand_huge", "-1048577"],
+    "expected": "out of range",
+    "type": "error",
+    "version": "2.6.0",
+    "description": "Invar bounds a negative count to 1048576 members, so a huge one cannot exhaust memory",
+    "setup": [["DEL", "set_srand_huge"], ["SADD", "set_srand_huge", "a"]]
+  },
+  {
     "name": "SMOVE",
     "command": ["SMOVE", "src_set", "dst_set", "moveme"],
     "expected": 1,
@@ -2097,6 +2169,109 @@
     "setup": [["DEL", "zint_zrand"], ["ZADD", "zint_zrand", "1", "a"]]
   },
   {
+    "name": "ZRANDMEMBER without count",
+    "command": ["ZRANDMEMBER", "zint_zrand_one"],
+    "expected": "a",
+    "type": "bulk_string",
+    "version": "6.2.0",
+    "description": "ZRANDMEMBER without a count returns a single bulk string",
+    "setup": [["DEL", "zint_zrand_one"], ["ZADD", "zint_zrand_one", "1", "a"]]
+  },
+  {
+    "name": "ZRANDMEMBER without count on a missing key",
+    "command": ["ZRANDMEMBER", "zint_zrand_missing"],
+    "expected": null,
+    "type": "null",
+    "version": "6.2.0",
+    "description": "ZRANDMEMBER without a count returns null for a missing key",
+    "setup": [["DEL", "zint_zrand_missing"]]
+  },
+  {
+    "name": "ZRANDMEMBER with count on a missing key",
+    "command": ["ZRANDMEMBER", "zint_zrand_missing_count", "3"],
+    "expected": [],
+    "type": "array",
+    "version": "6.2.0",
+    "description": "ZRANDMEMBER with a count returns an empty array for a missing key",
+    "setup": [["DEL", "zint_zrand_missing_count"]]
+  },
+  {
+    "name": "ZRANDMEMBER negative count repeats",
+    "command": ["ZRANDMEMBER", "zint_zrand_neg", "-3"],
+    "expected": ["a", "a", "a"],
+    "type": "array",
+    "version": "6.2.0",
+    "description": "A negative count samples with replacement, exactly |count| members and no scores",
+    "setup": [["DEL", "zint_zrand_neg"], ["ZADD", "zint_zrand_neg", "1", "a"]]
+  },
+  {
+    "name": "ZRANDMEMBER positive count is capped",
+    "command": ["ZRANDMEMBER", "zint_zrand_cap", "5"],
+    "expected": ["a"],
+    "type": "array",
+    "version": "6.2.0",
+    "description": "A positive count returns distinct members, at most the set size",
+    "setup": [["DEL", "zint_zrand_cap"], ["ZADD", "zint_zrand_cap", "1", "a"]]
+  },
+  {
+    "name": "ZRANDMEMBER WITHSCORES",
+    "command": ["ZRANDMEMBER", "zint_zrand_ws", "2", "WITHSCORES"],
+    "expected": ["a", "1"],
+    "type": "array",
+    "expected_resp3": [["a", 1]],
+    "type_resp3": "resp3",
+    "version": "6.2.0",
+    "description": "ZRANDMEMBER WITHSCORES returns members with their scores",
+    "setup": [["DEL", "zint_zrand_ws"], ["ZADD", "zint_zrand_ws", "1", "a"]]
+  },
+  {
+    "name": "ZRANDMEMBER negative count WITHSCORES",
+    "command": ["ZRANDMEMBER", "zint_zrand_negws", "-2", "withscores"],
+    "expected": ["a", "1", "a", "1"],
+    "type": "array",
+    "expected_resp3": [["a", 1], ["a", 1]],
+    "type_resp3": "resp3",
+    "version": "6.2.0",
+    "description": "WITHSCORES applies to a negative count too",
+    "setup": [["DEL", "zint_zrand_negws"], ["ZADD", "zint_zrand_negws", "1", "a"]]
+  },
+  {
+    "name": "ZRANDMEMBER unknown option",
+    "command": ["ZRANDMEMBER", "zint_zrand_bad", "1", "WITHVALUES"],
+    "expected": "syntax error",
+    "type": "error",
+    "version": "6.2.0",
+    "description": "ZRANDMEMBER rejects a trailing argument other than WITHSCORES",
+    "setup": [["DEL", "zint_zrand_bad"], ["ZADD", "zint_zrand_bad", "1", "a"]]
+  },
+  {
+    "name": "ZRANDMEMBER too many arguments",
+    "command": ["ZRANDMEMBER", "zint_zrand_extra", "1", "WITHSCORES", "x"],
+    "expected": "syntax error",
+    "type": "error",
+    "version": "6.2.0",
+    "description": "ZRANDMEMBER rejects arguments after WITHSCORES",
+    "setup": [["DEL", "zint_zrand_extra"], ["ZADD", "zint_zrand_extra", "1", "a"]]
+  },
+  {
+    "name": "ZRANDMEMBER negative count out of range",
+    "command": ["ZRANDMEMBER", "zint_zrand_huge", "-1048577"],
+    "expected": "out of range",
+    "type": "error",
+    "version": "6.2.0",
+    "description": "Invar bounds a negative count to 1048576 members, so a huge one cannot exhaust memory",
+    "setup": [["DEL", "zint_zrand_huge"], ["ZADD", "zint_zrand_huge", "1", "a"]]
+  },
+  {
+    "name": "ZRANDMEMBER largest negative count",
+    "command": ["ZRANDMEMBER", "zint_zrand_max", "-1048576"],
+    "expected": 1048576,
+    "type": "array_length",
+    "version": "6.2.0",
+    "description": "A negative count at the bound is served in full",
+    "setup": [["DEL", "zint_zrand_max"], ["ZADD", "zint_zrand_max", "1", "a"]]
+  },
+  {
     "name": "ZDIFF returns difference",
     "command": ["ZDIFF", "2", "zint_zdiff_a", "zint_zdiff_b"],
     "expected": ["a", "c"],
@@ -2704,6 +2879,51 @@
     "version": "2.0.0",
     "description": "HRANDFIELD returns null for a non-existing key",
     "setup": [["DEL", "h_norand"]]
+  },
+  {
+    "name": "HRANDFIELD with count of one",
+    "command": ["HRANDFIELD", "h_rand_one", "1"],
+    "expected": ["f"],
+    "type": "array",
+    "version": "6.2.0",
+    "description": "An explicit count, even 1, replies an array",
+    "setup": [["DEL", "h_rand_one"], ["HSET", "h_rand_one", "f", "v"]]
+  },
+  {
+    "name": "HRANDFIELD with count on a missing key",
+    "command": ["HRANDFIELD", "h_rand_missing_count", "2"],
+    "expected": [],
+    "type": "array",
+    "version": "6.2.0",
+    "description": "HRANDFIELD with a count returns an empty array for a missing key",
+    "setup": [["DEL", "h_rand_missing_count"]]
+  },
+  {
+    "name": "HRANDFIELD too many arguments",
+    "command": ["HRANDFIELD", "h_rand_extra", "1", "WITHVALUES", "x"],
+    "expected": "syntax error",
+    "type": "error",
+    "version": "6.2.0",
+    "description": "HRANDFIELD rejects arguments after WITHVALUES",
+    "setup": [["DEL", "h_rand_extra"], ["HSET", "h_rand_extra", "f", "v"]]
+  },
+  {
+    "name": "HRANDFIELD negative count out of range",
+    "command": ["HRANDFIELD", "h_rand_huge", "-9223372036854775808"],
+    "expected": "out of range",
+    "type": "error",
+    "version": "6.2.0",
+    "description": "Invar bounds a negative count to 1048576 fields, so a huge one cannot exhaust memory",
+    "setup": [["DEL", "h_rand_huge"], ["HSET", "h_rand_huge", "f", "v"]]
+  },
+  {
+    "name": "HRANDFIELD WITHVALUES count out of range",
+    "command": ["HRANDFIELD", "h_rand_halfrange", "4611686018427387904", "WITHVALUES"],
+    "expected": "out of range",
+    "type": "error",
+    "version": "6.2.0",
+    "description": "With WITHVALUES the count is bounded to half the range, as in Redis",
+    "setup": [["DEL", "h_rand_halfrange"], ["HSET", "h_rand_halfrange", "f", "v"]]
   },
   {
     "name": "HSETNX sets a new field",

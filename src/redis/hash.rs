@@ -374,10 +374,16 @@ pub fn hincrbyfloat(session: &Session, key: &[u8], field: &[u8], amount: f64) ->
 }
 
 /// `HRANDFIELD key [count [WITHVALUES]]` — returns random fields (and
-/// optionally their values).  `count > 0` → at most `count` distinct fields
-/// without replacement; `count < 0` → `-count` fields with replacement;
-/// missing key → null.
-pub fn hrandfield(session: &Session, key: &[u8], count: i64, with_values: bool) -> QueuedOp {
+/// optionally their values). Without a `count`, one field as a bulk string
+/// (null when the key is missing). `count > 0` → at most `count` distinct
+/// fields without replacement; `count < 0` → `-count` fields with
+/// replacement; missing key → empty array.
+pub fn hrandfield(
+    session: &Session,
+    key: &[u8],
+    count: Option<i64>,
+    with_values: bool,
+) -> QueuedOp {
     QueuedOp {
         db_op: Box::new(HRandFieldOp {
             public_key: session.public_key(key),
@@ -385,7 +391,10 @@ pub fn hrandfield(session: &Session, key: &[u8], count: i64, with_values: bool) 
             count,
             with_values,
         }),
-        wire_op: Box::new(HRandFieldWire { count, with_values }),
+        wire_op: Box::new(HRandFieldWire {
+            single: count.is_none(),
+            with_values,
+        }),
         is_mutating: false,
         allowed_in_tx: true,
         abort_in_tx: false,
@@ -886,7 +895,8 @@ impl DbOp for HIncrByFloatOp {
 struct HRandFieldOp {
     public_key: Vec<u8>,
     node_prefix: Vec<u8>,
-    count: i64,
+    /// `None` when the command had no count: sample one field.
+    count: Option<i64>,
     with_values: bool,
 }
 
@@ -894,7 +904,7 @@ impl DbOp for HRandFieldOp {
     fn run<'a>(&'a self, tx: &'a dyn Tx) -> BoxFuture<'a, Result<DbResult, DbError>> {
         let public_key = self.public_key.clone();
         let node_prefix = self.node_prefix.clone();
-        let count = self.count;
+        let count = self.count.unwrap_or(1);
         let with_values = self.with_values;
         Box::pin(async move {
             let node_prefix = resolve_prefix(tx, &public_key, &node_prefix).await?;
@@ -961,7 +971,7 @@ impl DbOp for HRandFieldOp {
                 }
             } else {
                 // Negative count: sample with replacement.
-                let n = (-count) as usize;
+                let n = count.unsigned_abs() as usize;
                 if with_values {
                     let mut r = Vec::with_capacity(n * 2);
                     for _ in 0..n {
@@ -1217,10 +1227,12 @@ impl WireOp for OkWire {
     }
 }
 
-/// Replies `HRANDFIELD`: a null bulk string when the key is missing, an array
-/// of bulk strings otherwise.
+/// Replies `HRANDFIELD`. Without a count (`single`), one field as a bulk
+/// string, or a null bulk string when the key is missing; with one, an array
+/// of fields (empty when the key is missing), paired with values on RESP3
+/// with `WITHVALUES`.
 struct HRandFieldWire {
-    count: i64,
+    single: bool,
     with_values: bool,
 }
 
@@ -1229,11 +1241,11 @@ impl WireOp for HRandFieldWire {
         match result {
             Ok(res) => match res.downcast::<Option<Vec<Vec<u8>>>>() {
                 Ok(boxed) => match *boxed {
-                    None => RespValue::BulkString(None),
+                    None if self.single => RespValue::BulkString(None),
+                    None => RespValue::Array(Some(Vec::new())),
                     Some(items) => {
-                        if self.count == 1 && !items.is_empty() {
-                            // When count is 1 with no WITHVALUES, return a single bulk string.
-                            RespValue::BulkString(Some(Bytes::copy_from_slice(&items[0])))
+                        if self.single {
+                            RespValue::BulkString(items.first().map(|f| Bytes::copy_from_slice(f)))
                         } else if self.with_values {
                             // Pairs on RESP3, the flat list on RESP2.
                             RespValue::Pairs(bulk_pairs(&items))
@@ -1807,7 +1819,14 @@ mod tests {
     #[tokio::test]
     async fn hrandfield_missing_key_is_null() {
         let session = test_session();
-        let r = exec(&session, hrandfield(&session, b"missing", 1, false)).await;
+        let r = exec(&session, hrandfield(&session, b"missing", None, false)).await;
         assert_eq!(expect_bulk(&r), None);
+    }
+
+    #[tokio::test]
+    async fn hrandfield_missing_key_with_count_is_empty_array() {
+        let session = test_session();
+        let r = exec(&session, hrandfield(&session, b"missing", Some(1), false)).await;
+        assert_eq!(r, RespValue::Array(Some(Vec::new())));
     }
 }

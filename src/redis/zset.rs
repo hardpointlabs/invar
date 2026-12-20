@@ -1063,17 +1063,28 @@ pub fn zmscore(session: &Session, key: &[u8], members: &[Bytes]) -> QueuedOp {
     }
 }
 
-/// `ZRANDMEMBER key [count]` — random members. A negative `count` includes
-/// scores.
-pub fn zrandmember(session: &Session, key: &[u8], count: i64) -> QueuedOp {
+/// `ZRANDMEMBER key [count [WITHSCORES]]` — random members. Without a
+/// `count`, one member as a bulk string (null when the key is missing).
+/// `count > 0` → at most `count` distinct members, without replacement;
+/// `count < 0` → exactly `-count` members, with replacement, so the caller
+/// must bound a negative `count`.
+pub fn zrandmember(
+    session: &Session,
+    key: &[u8],
+    count: Option<i64>,
+    with_scores: bool,
+) -> QueuedOp {
     QueuedOp {
         db_op: Box::new(ZRandMemberOp {
             node: NodeRef::new(session, key),
             count,
         }),
-        wire_op: Box::new(MemberScoreArrayWire {
-            with_scores: count < 0,
-            paired: true,
+        wire_op: Box::new(ZRandMemberWire {
+            single: count.is_none(),
+            array: MemberScoreArrayWire {
+                with_scores,
+                paired: true,
+            },
         }),
         is_mutating: false,
         allowed_in_tx: true,
@@ -2302,42 +2313,40 @@ impl DbOp for ZMScoreOp {
 /// `ZRANDMEMBER`.
 struct ZRandMemberOp {
     node: NodeRef,
-    count: i64,
+    /// `None` when the command had no count: sample one member.
+    count: Option<i64>,
 }
 
 impl DbOp for ZRandMemberOp {
     fn run<'a>(&'a self, tx: &'a dyn Tx) -> BoxFuture<'a, Result<DbResult, DbError>> {
         let node = self.node.clone();
-        let count = self.count;
+        let count = self.count.unwrap_or(1);
         Box::pin(async move {
             let node = node.resolved(tx).await?;
             let entries = load_all_members(tx, &node).await?;
             let n = entries.len();
-            let mut count = count;
             if count == 0 || n == 0 {
                 let empty: Vec<MemberScore> = Vec::new();
                 let result: DbResult = Box::new(empty);
                 return Ok(result);
             }
-            if count < 0 {
-                count = -count;
-            }
-            if count >= n as i64 {
-                count = n as i64;
-            }
-            let perm = random_perm(n);
-            let mut result = Vec::with_capacity(count as usize);
-            for i in 0..count as usize {
-                result.push(MemberScore {
-                    member: entries[perm[i]].member.clone(),
-                    score: entries[perm[i]].score,
-                });
-            }
-            if self.count >= 0 {
-                for e in &mut result {
-                    e.score = 0.0;
-                }
-            }
+            let pick = |i: usize| MemberScore {
+                member: entries[i].member.clone(),
+                score: entries[i].score,
+            };
+            let result: Vec<MemberScore> = if count > 0 {
+                // Distinct members, without replacement, capped at the set size.
+                random_perm(n)
+                    .into_iter()
+                    .take(count as usize)
+                    .map(pick)
+                    .collect()
+            } else {
+                // Exactly `-count` members, with replacement.
+                (0..count.unsigned_abs())
+                    .map(|_| pick(rand_index(n as u32)))
+                    .collect()
+            };
             let result: DbResult = Box::new(result);
             Ok(result)
         })
@@ -2730,6 +2739,31 @@ impl WireOp for MemberScoreArrayWire {
                         }
                         RespValue::Array(Some(items))
                     }
+                }
+                Err(_) => internal_error(),
+            },
+            Err(e) => err_resp(&e),
+        }
+    }
+}
+
+/// Replies `ZRANDMEMBER`. Without a count (`single`), one member as a bulk
+/// string, or a null bulk string when the key is missing or empty; with one,
+/// an array of members, scored with `WITHSCORES`, as `array` replies it.
+struct ZRandMemberWire {
+    single: bool,
+    array: MemberScoreArrayWire,
+}
+
+impl WireOp for ZRandMemberWire {
+    fn reply(&self, result: Result<DbResult, DbError>) -> RespValue {
+        if !self.single {
+            return self.array.reply(result);
+        }
+        match result {
+            Ok(res) => match res.downcast::<Vec<MemberScore>>() {
+                Ok(boxed) => {
+                    RespValue::BulkString(boxed.first().map(|e| Bytes::copy_from_slice(&e.member)))
                 }
                 Err(_) => internal_error(),
             },

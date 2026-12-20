@@ -18,7 +18,7 @@ use crate::json;
 use crate::keys;
 use crate::list;
 use crate::pubsub;
-use crate::resp::{ok_resp, RespValue};
+use crate::resp::{ok_resp, RespValue, DEFAULT_MAX_ARRAY_LEN};
 use crate::script;
 use crate::server;
 use crate::set;
@@ -1386,13 +1386,16 @@ pub fn dispatch_command(session: &mut Session, args: &[Bytes]) -> QueuedOp {
             set::spop(session, &args[1])
         }
         b"srandmember" => {
-            if args.len() != 2 {
+            if args.len() < 2 {
                 return error_op(
                     session,
                     "ERR wrong number of arguments for 'srandmember' command",
                 );
             }
-            set::srandmember(session, &args[1], 1)
+            match parse_rand_count(args, None) {
+                Ok((count, _)) => set::srandmember(session, &args[1], count),
+                Err(msg) => error_op(session, msg),
+            }
         }
         b"smove" => {
             if args.len() != 4 {
@@ -2233,14 +2236,12 @@ pub fn dispatch_command(session: &mut Session, args: &[Bytes]) -> QueuedOp {
                     "ERR wrong number of arguments for 'zrandmember' command",
                 );
             }
-            let mut count = 1i64;
-            if args.len() >= 3 {
-                let Some(parsed) = parse_i64(&args[2]) else {
-                    return error_op(session, "ERR value is not an integer or out of range");
-                };
-                count = parsed;
+            match parse_rand_count(args, Some(&b"withscores"[..])) {
+                Ok((count, with_scores)) => {
+                    zset::zrandmember(session, &args[1], count, with_scores)
+                }
+                Err(msg) => error_op(session, msg),
             }
-            zset::zrandmember(session, &args[1], count)
         }
         b"zunion" | b"zunionstore" => {
             let is_store = name == b"zunionstore";
@@ -2439,22 +2440,10 @@ pub fn dispatch_command(session: &mut Session, args: &[Bytes]) -> QueuedOp {
                     "ERR wrong number of arguments for 'hrandfield' command",
                 );
             }
-            let mut count = 1i64;
-            let mut with_values = false;
-            if args.len() >= 3 {
-                let Some(parsed) = parse_i64(&args[2]) else {
-                    return error_op(session, "ERR value is not an integer or out of range");
-                };
-                count = parsed;
+            match parse_rand_count(args, Some(&b"withvalues"[..])) {
+                Ok((count, with_values)) => hash::hrandfield(session, &args[1], count, with_values),
+                Err(msg) => error_op(session, msg),
             }
-            if args.len() >= 4 {
-                if args[3].eq_ignore_ascii_case(b"withvalues") {
-                    with_values = true;
-                } else {
-                    return error_op(session, "ERR syntax error");
-                }
-            }
-            hash::hrandfield(session, &args[1], count, with_values)
         }
         b"hstrlen" => {
             if args.len() != 3 {
@@ -2896,6 +2885,39 @@ fn parse_i64(bytes: &[u8]) -> Option<i64> {
     std::str::from_utf8(bytes).ok()?.parse().ok()
 }
 
+/// Parses the `[count [OPTION]]` tail of `SRANDMEMBER`, `HRANDFIELD` and
+/// `ZRANDMEMBER` (`args[2..]`), into the count (`None` when absent) and
+/// whether `option` was given. `option` is `None` for a command that takes
+/// none. Checks run in Redis's order: the count, then trailing arguments,
+/// then the count's range with the option, which Redis halves because the
+/// option doubles the reply.
+///
+/// Unlike Redis, a negative count (exactly `-count` members, built in memory
+/// before replying) is bounded by [`DEFAULT_MAX_ARRAY_LEN`], so a huge one
+/// cannot exhaust memory and abort the process. A positive count needs no
+/// bound: the reply is capped at the collection's size.
+fn parse_rand_count(
+    args: &[Bytes],
+    option: Option<&[u8]>,
+) -> Result<(Option<i64>, bool), &'static str> {
+    let Some(raw) = args.get(2) else {
+        return Ok((None, false));
+    };
+    let count = parse_i64(raw).ok_or("ERR value is not an integer or out of range")?;
+    if count < 0 && count.unsigned_abs() > DEFAULT_MAX_ARRAY_LEN as u64 {
+        return Err("ERR value is out of range");
+    }
+    let with_option = match (&args[3..], option) {
+        ([], _) => false,
+        ([arg], Some(option)) if arg.eq_ignore_ascii_case(option) => true,
+        _ => return Err("ERR syntax error"),
+    };
+    if with_option && !(-(i64::MAX / 2)..=i64::MAX / 2).contains(&count) {
+        return Err("ERR value is out of range");
+    }
+    Ok((Some(count), with_option))
+}
+
 /// Parses a base-10 64-bit float, stripping trailing garbage.
 /// How a `ZRANGE` interprets its two range arguments.
 enum ZRangeKind {
@@ -3039,6 +3061,18 @@ mod tests {
         )
         .await;
         assert_wire(&mut s, &["hrandfield", "nope"], "$-1\r\n", "_\r\n").await;
+        // An explicit count, even 1, is always an array; empty when missing.
+        let f = "*1\r\n$1\r\nf\r\n";
+        assert_wire(&mut s, &["hrandfield", "h", "1"], f, f).await;
+        assert_wire(&mut s, &["hrandfield", "h"], "$1\r\nf\r\n", "$1\r\nf\r\n").await;
+        assert_wire(&mut s, &["hrandfield", "nope", "1"], "*0\r\n", "*0\r\n").await;
+        // SRANDMEMBER follows the same shapes.
+        dispatch(&mut s, &["sadd", "sr", "m"]).await;
+        let m = "*1\r\n$1\r\nm\r\n";
+        assert_wire(&mut s, &["srandmember", "sr", "1"], m, m).await;
+        assert_wire(&mut s, &["srandmember", "sr"], "$1\r\nm\r\n", "$1\r\nm\r\n").await;
+        assert_wire(&mut s, &["srandmember", "nope"], "$-1\r\n", "_\r\n").await;
+        assert_wire(&mut s, &["srandmember", "nope", "-2"], "*0\r\n", "*0\r\n").await;
 
         dispatch(&mut s, &["sadd", "s1", "a", "b"]).await;
         dispatch(&mut s, &["sadd", "s2", "b"]).await;
@@ -3136,7 +3170,23 @@ mod tests {
         for cmd in ["zunion", "zinter", "zdiff"] {
             assert_wire(&mut s, &[cmd, "1", "r", "withscores"], one_flat, one_pairs).await;
         }
-        assert_wire(&mut s, &["zrandmember", "r", "-1"], one_flat, one_pairs).await;
+        for count in ["1", "-1"] {
+            assert_wire(
+                &mut s,
+                &["zrandmember", "r", count, "withscores"],
+                one_flat,
+                one_pairs,
+            )
+            .await;
+        }
+        // Without WITHSCORES a negative count is plain members, repeated.
+        let only = "$4\r\nonly\r\n";
+        let three = format!("*3\r\n{only}{only}{only}");
+        assert_wire(&mut s, &["zrandmember", "r", "-3"], &three, &three).await;
+        // Without a count: a bulk string, or null for a missing key.
+        assert_wire(&mut s, &["zrandmember", "r"], only, only).await;
+        assert_wire(&mut s, &["zrandmember", "nope"], "$-1\r\n", "_\r\n").await;
+        assert_wire(&mut s, &["zrandmember", "nope", "-2"], "*0\r\n", "*0\r\n").await;
 
         // Pops: without a count a single flat [member, score]; with one, pairs.
         assert_wire(

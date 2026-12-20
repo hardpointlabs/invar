@@ -349,16 +349,19 @@ pub fn spop(session: &Session, key: &[u8]) -> QueuedOp {
 }
 
 /// `SRANDMEMBER key [count]` — returns random members without removing them.
-/// Positive or zero `count` samples without replacement; a negative count
-/// samples with replacement.
-pub fn srandmember(session: &Session, key: &[u8], count: i64) -> QueuedOp {
+/// Without a `count`, one member as a bulk string (null when the key is
+/// missing). Positive or zero `count` samples without replacement; a negative
+/// count samples with replacement; either replies an array.
+pub fn srandmember(session: &Session, key: &[u8], count: Option<i64>) -> QueuedOp {
     QueuedOp {
         db_op: Box::new(SRandMemberOp {
             public_key: session.public_key(key),
             node_prefix: session.private_key(key),
             count,
         }),
-        wire_op: Box::new(SRandMemberWire { count }),
+        wire_op: Box::new(SRandMemberWire {
+            single: count.is_none(),
+        }),
         is_mutating: false,
         allowed_in_tx: true,
         abort_in_tx: false,
@@ -751,14 +754,15 @@ impl DbOp for SPopOp {
 struct SRandMemberOp {
     public_key: Vec<u8>,
     node_prefix: Vec<u8>,
-    count: i64,
+    /// `None` when the command had no count: sample one member.
+    count: Option<i64>,
 }
 
 impl DbOp for SRandMemberOp {
     fn run<'a>(&'a self, tx: &'a dyn Tx) -> BoxFuture<'a, Result<DbResult, DbError>> {
         let public_key = self.public_key.clone();
         let node_prefix = self.node_prefix.clone();
-        let count = self.count;
+        let count = self.count.unwrap_or(1);
         Box::pin(async move {
             let node_prefix = resolve_prefix(tx, &public_key, &node_prefix).await?;
             let all = load_set_members(tx, &public_key, &node_prefix).await?;
@@ -782,7 +786,7 @@ impl DbOp for SRandMemberOp {
                 };
                 Box::new(out)
             } else {
-                let n = (-count) as usize;
+                let n = count.unsigned_abs() as usize;
                 let mut out = Vec::with_capacity(n);
                 for _ in 0..n {
                     let i = rand_index(members.len() as u32);
@@ -1061,7 +1065,7 @@ impl WireOp for SetWire {
 /// Replies `SRANDMEMBER`: a single bulk string (null when empty) for a count
 /// of 1, otherwise an array of bulk strings.
 struct SRandMemberWire {
-    count: i64,
+    single: bool,
 }
 
 impl WireOp for SRandMemberWire {
@@ -1071,7 +1075,7 @@ impl WireOp for SRandMemberWire {
                 let Ok(boxed) = res.downcast::<Vec<Vec<u8>>>() else {
                     return internal_error();
                 };
-                if self.count == 1 {
+                if self.single {
                     match boxed.first() {
                         Some(member) => RespValue::BulkString(Some(Bytes::copy_from_slice(member))),
                         None => RespValue::BulkString(None),
@@ -1712,7 +1716,7 @@ mod tests {
         let key = b"myset";
         add(&session, key, &[b"a", b"b", b"c"]).await;
 
-        let replies = exec(&session, srandmember(&session, key, 1)).await;
+        let replies = exec(&session, srandmember(&session, key, None)).await;
         let got = expect_bulk(&[replies]).expect("member");
         assert!(matches!(got.as_ref(), b"a" | b"b" | b"c"));
 
@@ -1726,7 +1730,7 @@ mod tests {
         let key = b"myset";
         add(&session, key, &[b"a", b"b", b"c"]).await;
 
-        let replies = exec(&session, srandmember(&session, key, 2)).await;
+        let replies = exec(&session, srandmember(&session, key, Some(2))).await;
         let got = expect_bulk_array(&[replies]);
         assert_eq!(got.len(), 2);
         // No duplicate in a without-replacement sample.
@@ -1739,7 +1743,7 @@ mod tests {
         let key = b"myset";
         add(&session, key, &[b"a"]).await;
 
-        let replies = exec(&session, srandmember(&session, key, -3)).await;
+        let replies = exec(&session, srandmember(&session, key, Some(-3))).await;
         let got = expect_bulk_array(&[replies]);
         assert_eq!(got.len(), 3);
         for member in &got {
@@ -1748,10 +1752,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn srandmember_missing_key_is_empty() {
+    async fn srandmember_missing_key_is_null() {
         let session = test_session();
-        let replies = exec(&session, srandmember(&session, b"nonexistent", 1)).await;
+        let replies = exec(&session, srandmember(&session, b"nonexistent", None)).await;
         assert_eq!(expect_bulk(&[replies]), None);
+    }
+
+    #[tokio::test]
+    async fn srandmember_count_of_one_is_an_array() {
+        let session = test_session();
+        let key = b"myset";
+        add(&session, key, &[b"a"]).await;
+
+        let replies = exec(&session, srandmember(&session, key, Some(1))).await;
+        assert_eq!(
+            expect_bulk_array(&[replies]),
+            vec![Bytes::from_static(b"a")]
+        );
+        let replies = exec(&session, srandmember(&session, b"nonexistent", Some(1))).await;
+        assert!(expect_bulk_array(&[replies]).is_empty());
     }
 
     #[tokio::test]
