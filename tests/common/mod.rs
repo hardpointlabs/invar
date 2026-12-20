@@ -9,6 +9,14 @@
 //! both servers on free local ports, runs every case against them, and stops them when it
 //! finishes, whether it passes or fails.
 //!
+//! Invar differs from Valkey on purpose in one way, which the comparison allows for. Inside
+//! `MULTI`, a command that fails discards the whole transaction: Invar rejects a command whose
+//! arguments are invalid when it is queued (#249), and aborts `EXEC` when a command fails as it
+//! runs (RFC 0003). Valkey instead replies to each such command with its error in `EXEC`'s reply
+//! and commits the rest. So where Invar discarded a transaction, the keys are put back on Valkey
+//! as they were before `MULTI`, and Invar's replies to the transaction are accepted if they are
+//! the ones it should give, given Valkey's (see [`reconcile`]).
+//!
 //! The number of cases is controlled by `PROPTEST_CASES`. A failing case is shrunk to a minimal
 //! one, saved next to the test as `<test>.proptest-regressions` and replayed first on later runs.
 //!
@@ -470,6 +478,12 @@ fn check_case(
     normalize: fn(&[Vec<u8>], Value) -> Value,
 ) -> Result<(), TestCaseError> {
     let hello = cmd!["HELLO", case.protocol.to_string()];
+    // The keys a case can touch: those the dump reads the type of.
+    let keys: Vec<&Vec<u8>> = dump
+        .iter()
+        .filter(|c| c[0].eq_ignore_ascii_case(b"TYPE"))
+        .map(|c| &c[1])
+        .collect();
     let mut transcripts = Vec::new();
     let Pair { invar, valkey } = pair;
     for server in [invar, valkey] {
@@ -485,7 +499,13 @@ fn check_case(
         let mut replies = Vec::new();
         // The commands queued since `MULTI`, so that the replies in `EXEC`'s are normalized too.
         let mut queued: Option<Vec<&Cmd>> = None;
+        // Valkey's keys as they were before the current `MULTI`.
+        let mut saved = None;
         for cmd in case.commands.iter().chain(dump) {
+            let name = cmd[0].to_ascii_uppercase();
+            if server.what == "valkey" && name == b"MULTI" {
+                saved = Some(save(server, &keys).map_err(TestCaseError::fail)?);
+            }
             let reply = match server.call(cmd) {
                 Ok(reply) => reply,
                 Err(_) if std::env::var_os("INVAR_DIFF_SURVEY").is_some() => {
@@ -500,7 +520,18 @@ fn check_case(
                 }
                 Err(e) => return Err(TestCaseError::fail(e)),
             };
-            let name = cmd[0].to_ascii_uppercase();
+            // Invar ran the case first. Where it discarded a transaction, Valkey's keys are put
+            // back too, so that both carry on from the same state.
+            if name == b"EXEC" {
+                let ours = transcripts
+                    .first()
+                    .and_then(|t: &Vec<Value>| t.get(replies.len()));
+                let discarded =
+                    matches!(ours, Some(Value::Error(e)) if e.starts_with(b"EXECABORT"));
+                if let Some(saved) = saved.take().filter(|_| discarded) {
+                    restore(server, &saved).map_err(TestCaseError::fail)?;
+                }
+            }
             let reply = match (name.as_slice(), queued.take(), reply) {
                 (b"MULTI", _, reply) => {
                     queued = Some(Vec::new());
@@ -526,6 +557,9 @@ fn check_case(
         }
         transcripts.push(replies);
     }
+    let commands: Vec<&Cmd> = case.commands.iter().chain(dump).collect();
+    let (ours, theirs) = transcripts.split_at_mut(1);
+    reconcile(&commands, &ours[0], &mut theirs[0]);
     let (ours, theirs) = (&transcripts[0], &transcripts[1]);
     if ours == theirs {
         return Ok(());
@@ -567,6 +601,113 @@ fn check_case(
         }
     }
     Err(TestCaseError::fail(report))
+}
+
+/// Keys and their `DUMP`, `None` for a key that does not exist.
+type Saved = Vec<(Vec<u8>, Option<Vec<u8>>)>;
+
+/// The `DUMP` of each of `keys` on `server`.
+fn save(server: &mut Server, keys: &[&Vec<u8>]) -> Result<Saved, String> {
+    let mut saved = Vec::with_capacity(keys.len());
+    for &key in keys {
+        let dump = cmd!["DUMP", key];
+        let dumped = match server.call(&dump)? {
+            Value::Bulk(dumped) => dumped,
+            Value::Null => None,
+            other => return Err(format!("`{}` replied {other:?}", display(&dump))),
+        };
+        saved.push((key.clone(), dumped));
+    }
+    Ok(saved)
+}
+
+/// Puts back keys as [`save`] found them.
+fn restore(server: &mut Server, saved: &Saved) -> Result<(), String> {
+    for (key, dumped) in saved {
+        let restore = match dumped {
+            Some(dumped) => cmd!["RESTORE", key, "0", dumped, "REPLACE"],
+            None => cmd!["DEL", key],
+        };
+        if let Value::Error(e) = server.call(&restore)? {
+            return Err(format!(
+                "`{}` failed: {}",
+                display(&restore),
+                String::from_utf8_lossy(&e)
+            ));
+        }
+    }
+    Ok(())
+}
+
+const EXECABORT_QUEUED: &[u8] = b"EXECABORT Transaction discarded because of previous errors.";
+const EXECABORT_RUN: &[u8] = b"EXECABORT Transaction discarded because of: ";
+
+/// Allows for the one way Invar differs from Valkey on purpose (see the module docs): a
+/// transaction in which a command fails is discarded as a whole. For each `MULTI` whose `EXEC`
+/// reply from Valkey (`theirs`) holds an error, Invar's replies (`ours`) are accepted if:
+///
+/// - each command Invar rejected when it was queued was rejected with the error Valkey replied to
+///   it with in `EXEC` (#249), and `EXEC` then replied that the transaction was discarded because
+///   of previous errors; or
+/// - Invar queued every command, and `EXEC` replied that the transaction was discarded because of
+///   the first error in Valkey's reply (RFC 0003).
+///
+/// Accepted replies are copied over Valkey's, so that they compare equal. Any others are left as
+/// they are, to be reported.
+fn reconcile(commands: &[&Cmd], ours: &[Value], theirs: &mut [Value]) {
+    let name = |c: &Cmd| c[0].to_ascii_uppercase();
+    let mut multi = None;
+    for i in 0..commands.len() {
+        match name(commands[i]).as_slice() {
+            b"MULTI" => multi = Some(i),
+            b"EXEC" => {
+                if let Some(m) = multi.take() {
+                    if accepted(&ours[m + 1..=i], &theirs[m + 1..=i]) {
+                        theirs[m + 1..=i].clone_from_slice(&ours[m + 1..=i]);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Whether Invar's replies to the commands queued after one `MULTI`, then to its `EXEC` (`ours`),
+/// are the ones it should give where Valkey's are `theirs`. See [`reconcile`].
+fn accepted(ours: &[Value], theirs: &[Value]) -> bool {
+    let (Some((our_exec, our_queued)), Some((their_exec, _))) =
+        (ours.split_last(), theirs.split_last())
+    else {
+        return false;
+    };
+    let Value::Array(Some(items)) = their_exec else {
+        return false;
+    };
+    if items.len() != our_queued.len() {
+        return false;
+    }
+    let Some(first_error) = items.iter().find_map(|v| match v {
+        Value::Error(e) => Some(e),
+        _ => None,
+    }) else {
+        return false;
+    };
+    let mut rejected = false;
+    for (ours, theirs) in our_queued.iter().zip(items) {
+        match ours {
+            Value::Simple(s) if s == b"QUEUED" => {}
+            Value::Error(_) if ours == theirs => rejected = true,
+            _ => return false,
+        }
+    }
+    let Value::Error(exec) = our_exec else {
+        return false;
+    };
+    if rejected {
+        exec == EXECABORT_QUEUED
+    } else {
+        exec.strip_prefix(EXECABORT_RUN) == Some(first_error.as_slice())
+    }
 }
 
 /// A summary of the first command the transcripts disagree on: its name and both replies. For an
