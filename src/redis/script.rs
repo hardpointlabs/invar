@@ -17,13 +17,15 @@
 //! before writing anything leaves nothing behind, and the script carries on
 //! and commits as in Redis.
 //!
-//! piccolo's [`Lua`] is `!Send` while the op's future must be `Send`, so the
-//! interpreter is created, run to completion, and dropped entirely within the
-//! synchronous section of `EvalOp::run` — before the future ever reaches an
-//! `.await`.
+//! `redis.call()` doesn't block a thread on the store. It hands its command to
+//! the loop driving the interpreter ([`drive_script`]) and suspends the script
+//! as a pending piccolo [`Sequence`]. The loop leaves the interpreter, awaits
+//! the command against the script's transaction, and resumes the script with
+//! the reply. The interpreter is held across those awaits in a [`ScriptVm`],
+//! which is what lets the op's future be `Send`.
 
-use std::cell::UnsafeCell;
 use std::collections::{HashMap, HashSet};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 use std::time::{Duration, Instant};
@@ -33,8 +35,8 @@ use gc_arena::Collect;
 use piccolo::compiler::{compile_chunk, parse_chunk, CompiledPrototype, StringInterner};
 use piccolo::Error as PicError;
 use piccolo::{
-    Callback, CallbackReturn, Closure, CompilerError, Context, Executor, Fuel, FunctionPrototype,
-    Lua, Stack, Value,
+    BoxSequence, Callback, CallbackReturn, Closure, CompilerError, Context, Execution, Executor,
+    Fuel, FunctionPrototype, Lua, Sequence, SequencePoll, Stack, StashedExecutor, Value,
 };
 use sha1::{Digest, Sha1};
 
@@ -225,16 +227,11 @@ fn compiled_script(sha1: &str, source: &[u8]) -> Result<Arc<CompiledScript>, Com
 /// deadline checks.
 const FUEL_PER_TICK: i32 = 1 << 20;
 
-/// Root type for the piccolo GC arena, holding the context needed by `redis.call()`.
-///
-/// The raw pointer to the transaction is safe because:
-/// 1. The transaction outlives the Lua interpreter (created in `EvalOp::run`)
-/// 2. The callback completes synchronously before returning control to piccolo
+/// The context `redis.call()` needs, shared by the script's callbacks and the
+/// loop driving the script.
 struct ScriptContext {
-    /// Raw pointer to the current transaction. Safe because the transaction
-    /// outlives the Lua interpreter. Initialized to a null-like value and set
-    /// before running the script.
-    tx: UnsafeCell<Option<*const dyn Tx>>,
+    /// The command a `redis.call()` is waiting on, or its reply.
+    call: Mutex<CallSlot>,
     /// The key-value store for creating new transactions.
     store: Arc<dyn RedisStore>,
     /// The watch registry for blocking commands.
@@ -256,15 +253,21 @@ struct ScriptContext {
     failed_after_write: Mutex<Option<String>>,
 }
 
-// SAFETY: ScriptContext is used within a single-threaded Lua interpreter.
-// The UnsafeCell is only accessed from the callback, which runs synchronously.
-unsafe impl Send for ScriptContext {}
-unsafe impl Sync for ScriptContext {}
-
-// SAFETY: ScriptContext contains no GC pointers, only raw pointers and Arcs.
+// SAFETY: ScriptContext contains no GC pointers.
 // We implement Collect with NEEDS_TRACE = false to satisfy piccolo's requirements.
 unsafe impl<'gc> Collect<'gc> for ScriptContext {
     const NEEDS_TRACE: bool = false;
+}
+
+/// Where a `redis.call()` and the loop driving the script meet.
+#[derive(Default)]
+enum CallSlot {
+    #[default]
+    Idle,
+    /// A command the script is waiting on, for [`drive_script`] to run.
+    Requested(QueuedOp),
+    /// The reply to that command, for the waiting [`RedisCall`] to return.
+    Replied(RespValue),
 }
 
 /// Converts a piccolo `Value` to a `Bytes` for use as a Redis command argument.
@@ -398,16 +401,57 @@ impl Tx for WriteWatch {
     }
 }
 
-/// Executes a Redis command from within a Lua script, sharing the script's transaction.
-///
-/// This is the core of `redis.call()`: it parses the command, dispatches it,
-/// runs the database operation against the shared transaction, and returns
-/// the result to Lua.
-fn execute_redis_call<'gc>(
+/// Starts a `redis.call()` (or, `protected`, a `redis.pcall()`): parses and
+/// dispatches the command, then suspends the script on a [`RedisCall`] until
+/// [`drive_script`] has run it.
+fn start_redis_call<'gc>(
+    ctx: Context<'gc>,
+    mut exec: Execution<'gc, '_>,
+    mut stack: Stack<'gc, '_>,
+    script_ctx: &Arc<ScriptContext>,
+    protected: bool,
+) -> Result<CallbackReturn<'gc>, PicError<'gc>> {
+    match dispatch_redis_call(ctx, &mut stack, script_ctx) {
+        Ok(cmd) => {
+            *script_ctx.call.lock().unwrap() = CallSlot::Requested(cmd);
+            // Return to `drive_script` as soon as the sequence is in place.
+            exec.fuel().interrupt();
+            Ok(CallbackReturn::Sequence(BoxSequence::new(
+                &ctx,
+                RedisCall {
+                    script_ctx: script_ctx.clone(),
+                    protected,
+                },
+            )))
+        }
+        Err(err) if protected => {
+            stack.clear();
+            stack.push_back(Value::Boolean(false));
+            stack.push_back(error_value(ctx, err));
+            Ok(CallbackReturn::Return)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+/// The Lua value `redis.pcall()` returns for `err`.
+fn error_value<'gc>(ctx: Context<'gc>, err: PicError<'gc>) -> Value<'gc> {
+    match err {
+        PicError::Lua(val) => val.0,
+        PicError::Runtime(val) => {
+            let msg = val.0.to_string();
+            Value::String(ctx.intern(msg.as_bytes()))
+        }
+    }
+}
+
+/// Parses a `redis.call()`'s arguments and dispatches the command, for the
+/// script's DB.
+fn dispatch_redis_call<'gc>(
     ctx: Context<'gc>,
     stack: &mut Stack<'gc, '_>,
     script_ctx: &ScriptContext,
-) -> Result<Value<'gc>, PicError<'gc>> {
+) -> Result<QueuedOp, PicError<'gc>> {
     let argc = stack.len();
     if argc == 0 {
         return Err(PicError::from(Value::String(ctx.intern(
@@ -432,30 +476,77 @@ fn execute_redis_call<'gc>(
     // Note: dispatch_command needs a mutable session, but we create a fresh one
     let mut session = session;
     session.switch_db(script_ctx.current_db);
-    let cmd = dispatch_command(&mut session, &args);
+    Ok(dispatch_command(&mut session, &args))
+}
 
-    // Get the transaction reference. Its lifetime is unbounded, so it can be
-    // `'static` as `WriteWatch` needs: the transaction outlives the script
-    // (see `ScriptContext`), and the `WriteWatch` only lives for this call.
-    let tx: &'static dyn Tx = unsafe {
-        let tx_opt = &*script_ctx.tx.get();
-        match tx_opt {
-            Some(tx_ptr) => &**tx_ptr,
-            None => {
-                return Err(PicError::from(Value::String(ctx.intern(
-                    b"redis.call() called outside of a transaction".as_slice(),
-                ))));
+/// A script suspended in `redis.call()` or `redis.pcall()`, returning the
+/// command's reply once [`drive_script`] has run it.
+#[derive(Collect)]
+#[collect(require_static)]
+struct RedisCall {
+    script_ctx: Arc<ScriptContext>,
+    protected: bool,
+}
+
+impl<'gc> Sequence<'gc> for RedisCall {
+    fn poll(
+        self: Pin<&mut Self>,
+        ctx: Context<'gc>,
+        mut exec: Execution<'gc, '_>,
+        mut stack: Stack<'gc, '_>,
+    ) -> Result<SequencePoll<'gc>, PicError<'gc>> {
+        let mut slot = self.script_ctx.call.lock().unwrap();
+        let resp = match std::mem::take(&mut *slot) {
+            CallSlot::Replied(resp) => resp,
+            CallSlot::Requested(cmd) => {
+                // Not run yet: hand control back to `drive_script` again.
+                *slot = CallSlot::Requested(cmd);
+                exec.fuel().interrupt();
+                return Ok(SequencePoll::Pending);
+            }
+            CallSlot::Idle => {
+                return Err(PicError::from(Value::String(
+                    ctx.intern(b"redis.call() lost its command".as_slice()),
+                )));
+            }
+        };
+        drop(slot);
+
+        // An error reply is raised as a Lua error, or returned by `pcall`.
+        match resp {
+            RespValue::Error(msg) if self.protected => {
+                stack.push_back(Value::Boolean(false));
+                stack.push_back(Value::String(ctx.intern(msg.as_ref())));
+            }
+            RespValue::Error(msg) => {
+                return Err(PicError::from(Value::String(ctx.intern(msg.as_ref()))));
+            }
+            resp => {
+                if self.protected {
+                    stack.push_back(Value::Boolean(true));
+                }
+                stack.push_back(resp_to_piccolo(ctx, resp));
             }
         }
-    };
+        Ok(SequencePoll::Return)
+    }
+}
 
+/// Runs a command for a `redis.call()` against the script's transaction,
+/// returning its reply.
+///
+/// Records the command's deferred claims, the keys it writes, and whether it
+/// failed after writing, in `script_ctx`.
+async fn run_redis_call(script_ctx: &ScriptContext, cmd: QueuedOp, tx: &dyn Tx) -> RespValue {
+    // SAFETY: `WriteWatch` holds a `'static` transaction, as every `Tx` must
+    // be. `tx` outlives the `WriteWatch`, which is dropped before this
+    // function returns.
+    let tx: &'static dyn Tx = unsafe { &*(tx as *const dyn Tx) };
     let watched = WriteWatch {
         inner: tx,
         wrote: AtomicBool::new(false),
     };
-    let mut outcome = tokio::task::block_in_place(|| {
-        tokio::runtime::Handle::current().block_on(cmd.db_op.run(&watched))
-    });
+    let mut outcome = cmd.db_op.run(&watched).await;
     if let Err(err) = &outcome {
         if watched.wrote.load(Ordering::Relaxed) {
             script_ctx
@@ -483,13 +574,7 @@ fn execute_redis_call<'gc>(
         // A nested `EVAL` only knows its keys now that it has run.
         written.extend(cmd.db_op.written_keys());
     }
-    let resp = cmd.wire_op.reply(outcome);
-
-    // Check if the response is an error - if so, raise it as a Lua error
-    match resp {
-        RespValue::Error(msg) => Err(PicError::from(Value::String(ctx.intern(msg.as_ref())))),
-        _ => Ok(resp_to_piccolo(ctx, resp)),
-    }
+    cmd.wire_op.reply(outcome)
 }
 
 /// Wall-clock limit for a single script run, mirroring Redis's default
@@ -665,7 +750,7 @@ impl DbOp for EvalOp {
                 argv = argv.len(),
                 "eval script",
             );
-            let result = run_script(self, &sha1, tx);
+            let result = run_script(self, &sha1, tx).await;
             match &result {
                 Ok((r, _)) => tracing::debug!(%sha1, reply = %debug_fmt(r), "eval ok"),
                 Err(e) => tracing::warn!(%sha1, error = %e, "eval failed"),
@@ -720,10 +805,14 @@ impl WireOp for EvalWire {
 /// the caller (`[`EvalOp`]`/`[`EvalWire`]`) accepts the claims and wakes them
 /// from its post-commit reply.
 ///
-/// The `op`'s store, registry and DB, along with `tx`, are used to create the
-/// `redis.call()` / `redis.pcall()` functions available to the script. The keys
-/// those calls write are left in `op.written_keys`.
-fn run_script(op: &EvalOp, sha1: &str, tx: &dyn Tx) -> Result<(EvalResult, Vec<Claim>), DbError> {
+/// The `op`'s store, registry and DB are used to create the `redis.call()` /
+/// `redis.pcall()` functions available to the script, whose commands run
+/// against `tx`. The keys those calls write are left in `op.written_keys`.
+async fn run_script(
+    op: &EvalOp,
+    sha1: &str,
+    tx: &dyn Tx,
+) -> Result<(EvalResult, Vec<Claim>), DbError> {
     let EvalOp {
         script,
         keys,
@@ -737,6 +826,88 @@ fn run_script(op: &EvalOp, sha1: &str, tx: &dyn Tx) -> Result<(EvalResult, Vec<C
     // is a syntax error, distinct from a runtime error.
     let compiled = compiled_script(sha1, script)
         .map_err(|err| DbError::Redis(format!("Error compiling script (new script): {err}")))?;
+    // Create the script context for redis.call() support
+    let script_ctx = Arc::new(ScriptContext {
+        call: Mutex::default(),
+        store: store.clone(),
+        registry: registry.clone(),
+        current_db: *current_db,
+        deferred_claims: Mutex::new(Vec::new()),
+        written_keys: Mutex::default(),
+        failed_after_write: Mutex::default(),
+    });
+
+    let outcome = match load_script(&compiled, keys, argv, &script_ctx)? {
+        Ok(mut vm) => drive_script(&mut vm, &script_ctx, tx).await,
+        Err(err) => Err(err),
+    };
+
+    // Replaces whatever an earlier attempt at this transaction recorded. A
+    // failed script's writes count too: inside `EXEC` they still commit.
+    *written_keys.lock().unwrap() = std::mem::take(&mut *script_ctx.written_keys.lock().unwrap());
+
+    let failed_after_write = script_ctx.failed_after_write.lock().unwrap().take();
+    match outcome {
+        Ok(result) if failed_after_write.is_none() => {
+            // The script succeeded; hand its deferred claims to the caller so
+            // they can be woken once the containing transaction commits.
+            let claims = std::mem::take(&mut *script_ctx.deferred_claims.lock().unwrap());
+            Ok((result, claims))
+        }
+        Ok(_) => {
+            // A command failed after it had written, and the script caught the
+            // error. Its partial writes are in the transaction, so the script
+            // fails and the transaction is discarded; its claims go back as
+            // below.
+            let claims = std::mem::take(&mut *script_ctx.deferred_claims.lock().unwrap());
+            for claim in &claims {
+                registry.release_front(claim);
+            }
+            Err(DbError::Redis(format!(
+                "Error running script (new script): a command failed after it had written, \
+                 so the script was discarded: {}",
+                failed_after_write.unwrap_or_default()
+            )))
+        }
+        Err(err) => {
+            // The script failed; any XADD/ZADD claims made before the failure
+            // must go back to the front of their queues — the reader gets nil
+            // and re-issues, avoiding a lost wake.
+            let claims = std::mem::take(&mut *script_ctx.deferred_claims.lock().unwrap());
+            for claim in &claims {
+                registry.release_front(claim);
+            }
+            Err(DbError::Redis(format!(
+                "Error running script (new script): {err}"
+            )))
+        }
+    }
+}
+
+/// Renders the message of a [`piccolo::ExternError`] without piccolo's
+/// `lua error:` / `runtime error:` prefixes.
+fn static_error_message(err: &piccolo::ExternError) -> String {
+    match err {
+        piccolo::ExternError::Lua(e) => e.to_string(),
+        piccolo::ExternError::Runtime(e) => e.to_string(),
+    }
+}
+
+/// Loads the compiled script into a fresh interpreter, with `KEYS`, `ARGV`
+/// and the `redis`, `cmsgpack` and `cjson` libraries set up, ready for
+/// [`drive_script`] to run.
+///
+/// Fails with a [`DbError`] if the script can't be loaded (a compile error),
+/// or with the message of a runtime error if setting it up fails.
+///
+/// Kept apart from the async `run_script` so that no piccolo value but the
+/// returned [`ScriptVm`] is held across its awaits.
+fn load_script(
+    compiled: &CompiledScript,
+    keys: &[Bytes],
+    argv: &[Bytes],
+    script_ctx: &Arc<ScriptContext>,
+) -> Result<Result<ScriptVm, String>, DbError> {
     let mut lua = Lua::core();
 
     // Bind the compiled code into this run's fresh arena, with the globals
@@ -747,7 +918,7 @@ fn run_script(op: &EvalOp, sha1: &str, tx: &dyn Tx) -> Result<(EvalResult, Vec<C
             let proto = FunctionPrototype::from_compiled_map_strings(
                 &ctx,
                 ctx.intern(b"<anonymous>"),
-                &compiled,
+                compiled,
                 |s| ctx.intern(s),
             );
             Ok(ctx.stash(Closure::new(&ctx, proto, Some(ctx.globals()))?))
@@ -759,18 +930,7 @@ fn run_script(op: &EvalOp, sha1: &str, tx: &dyn Tx) -> Result<(EvalResult, Vec<C
             ))
         })?;
 
-    // Create the script context for redis.call() support
-    let script_ctx = Arc::new(ScriptContext {
-        tx: UnsafeCell::new(Some(tx as *const dyn Tx)),
-        store: store.clone(),
-        registry: registry.clone(),
-        current_db: *current_db,
-        deferred_claims: Mutex::new(Vec::new()),
-        written_keys: Mutex::default(),
-        failed_after_write: Mutex::default(),
-    });
-
-    let outcome = lua.try_enter(|ctx| {
+    let setup = lua.try_enter(|ctx| {
         let closure = ctx.fetch(&closure);
         let keys_table = table_from_slice(ctx, keys)?;
         let argv_table = table_from_slice(ctx, argv)?;
@@ -782,19 +942,10 @@ fn run_script(op: &EvalOp, sha1: &str, tx: &dyn Tx) -> Result<(EvalResult, Vec<C
 
         // Create the call function
         let call_script_ctx = script_ctx.clone();
-        let call_fn = Callback::from_fn_with(
-            &ctx,
-            call_script_ctx,
-            |script_ctx, ctx, _exec, mut stack| match execute_redis_call(
-                ctx, &mut stack, script_ctx,
-            ) {
-                Ok(value) => {
-                    stack.push_back(value);
-                    Ok(CallbackReturn::Return)
-                }
-                Err(err) => Err(err),
-            },
-        );
+        let call_fn =
+            Callback::from_fn_with(&ctx, call_script_ctx, |script_ctx, ctx, exec, stack| {
+                start_redis_call(ctx, exec, stack, script_ctx, false)
+            });
         let call_key = Value::from(ctx.intern(b"call"));
         redis_table
             .set_raw(&ctx, call_key, call_fn.into())
@@ -802,31 +953,10 @@ fn run_script(op: &EvalOp, sha1: &str, tx: &dyn Tx) -> Result<(EvalResult, Vec<C
 
         // Create the pcall function
         let pcall_script_ctx = script_ctx.clone();
-        let pcall_fn = Callback::from_fn_with(
-            &ctx,
-            pcall_script_ctx,
-            |script_ctx, ctx, _exec, mut stack| match execute_redis_call(
-                ctx, &mut stack, script_ctx,
-            ) {
-                Ok(value) => {
-                    stack.push_back(Value::Boolean(true));
-                    stack.push_back(value);
-                    Ok(CallbackReturn::Return)
-                }
-                Err(err) => {
-                    stack.push_back(Value::Boolean(false));
-                    let err_msg = match err {
-                        PicError::Lua(val) => val.0,
-                        PicError::Runtime(val) => {
-                            let msg = val.0.to_string();
-                            Value::String(ctx.intern(msg.as_bytes()))
-                        }
-                    };
-                    stack.push_back(err_msg);
-                    Ok(CallbackReturn::Return)
-                }
-            },
-        );
+        let pcall_fn =
+            Callback::from_fn_with(&ctx, pcall_script_ctx, |script_ctx, ctx, exec, stack| {
+                start_redis_call(ctx, exec, stack, script_ctx, true)
+            });
         let pcall_key = Value::from(ctx.intern(b"pcall"));
         redis_table
             .set_raw(&ctx, pcall_key, pcall_fn.into())
@@ -1029,90 +1159,97 @@ fn run_script(op: &EvalOp, sha1: &str, tx: &dyn Tx) -> Result<(EvalResult, Vec<C
             .map_err(|e| PicError::from(Value::String(ctx.intern(e.to_string().as_bytes()))))?;
         ctx.set_global("cjson", cjson_table);
 
-        run_executor(ctx, closure)
+        Ok(ctx.stash(Executor::start(ctx, closure.into(), ())))
     });
+    Ok(match setup {
+        Ok(executor) => Ok(ScriptVm { executor, lua }),
+        Err(err) => Err(static_error_message(&err)),
+    })
+}
 
-    // Replaces whatever an earlier attempt at this transaction recorded. A
-    // failed script's writes count too: inside `EXEC` they still commit.
-    *written_keys.lock().unwrap() = std::mem::take(&mut *script_ctx.written_keys.lock().unwrap());
+/// A script's interpreter, with the executor running the script.
+///
+/// Held by `EvalOp::run`'s future across the awaits of `redis.call()`.
+struct ScriptVm {
+    executor: StashedExecutor,
+    lua: Lua,
+}
 
-    let failed_after_write = script_ctx.failed_after_write.lock().unwrap().take();
-    match outcome {
-        Ok(result) if failed_after_write.is_none() => {
-            // The script succeeded; hand its deferred claims to the caller so
-            // they can be woken once the containing transaction commits.
-            let claims = std::mem::take(&mut *script_ctx.deferred_claims.lock().unwrap());
-            Ok((result, claims))
-        }
-        Ok(_) => {
-            // A command failed after it had written, and the script caught the
-            // error. Its partial writes are in the transaction, so the script
-            // fails and the transaction is discarded; its claims go back as
-            // below.
-            let claims = std::mem::take(&mut *script_ctx.deferred_claims.lock().unwrap());
-            for claim in &claims {
-                registry.release_front(claim);
-            }
-            Err(DbError::Redis(format!(
-                "Error running script (new script): a command failed after it had written, \
-                 so the script was discarded: {}",
-                failed_after_write.unwrap_or_default()
-            )))
-        }
-        Err(err) => {
-            // The script failed; any XADD/ZADD claims made before the failure
-            // must go back to the front of their queues — the reader gets nil
-            // and re-issues, avoiding a lost wake.
-            let claims = std::mem::take(&mut *script_ctx.deferred_claims.lock().unwrap());
-            for claim in &claims {
-                registry.release_front(claim);
-            }
-            Err(DbError::Redis(format!(
-                "Error running script (new script): {}",
-                static_error_message(&err)
-            )))
-        }
+// SAFETY: `Lua` and its stash handles are `!Send` because they share state
+// that isn't thread-safe: the GC arena's pointers, the stash handles' `Weak`
+// into the arena's roots, and the `Rc`s piccolo's stdlib captures (`math`'s
+// RNG, `string.gmatch`'s state). All of it is reachable only through this
+// struct. The script's own callbacks capture only `Arc<ScriptContext>`, which
+// is `Send + Sync`, and no other handle into this arena outlives the
+// `lua.try_enter` calls in `run_script` and `drive_script`. So moving a
+// `ScriptVm` moves every owner of that state at once, and using it takes
+// `&mut`, so it is never used from two threads at a time.
+unsafe impl Send for ScriptVm {}
+
+impl ScriptVm {
+    /// Runs the script until it finishes, uses up `fuel`, or waits on a
+    /// `redis.call()`. Returns whether it has finished.
+    fn step(&mut self, fuel: &mut Fuel) -> Result<bool, String> {
+        let executor = &self.executor;
+        self.lua
+            .try_enter(|ctx| {
+                ctx.fetch(executor).step(ctx, fuel).map_err(|e| {
+                    PicError::from(Value::String(ctx.intern(e.to_string().as_bytes())))
+                })
+            })
+            .map_err(|err| static_error_message(&err))
+    }
+
+    /// The finished script's reply.
+    fn result(&mut self) -> Result<EvalResult, String> {
+        let executor = &self.executor;
+        self.lua
+            .try_enter(|ctx| match ctx.fetch(executor).take_result::<Value>(ctx) {
+                Ok(Ok(value)) => value_to_result(ctx, value),
+                Ok(Err(err)) => Err(err),
+                Err(_) => Err(PicError::from(Value::String(
+                    ctx.intern(b"Script did not return a value".as_slice()),
+                ))),
+            })
+            .map_err(|err| static_error_message(&err))
     }
 }
 
-/// Renders the message of a [`piccolo::ExternError`] without piccolo's
-/// `lua error:` / `runtime error:` prefixes.
-fn static_error_message(err: &piccolo::ExternError) -> String {
-    match err {
-        piccolo::ExternError::Lua(e) => e.to_string(),
-        piccolo::ExternError::Runtime(e) => e.to_string(),
-    }
-}
-
-/// Runs the loaded closure to completion, enforcing a wall-clock deadline.
-fn run_executor<'gc>(
-    ctx: Context<'gc>,
-    closure: Closure<'gc>,
-) -> Result<EvalResult, PicError<'gc>> {
-    let executor = Executor::start(ctx, closure.into(), ());
+/// Runs the script in `vm` to completion, running each `redis.call()`'s
+/// command against `tx` as the script asks for it, and enforcing a wall-clock
+/// deadline. Fails with the message of the error that stopped the script.
+async fn drive_script(
+    vm: &mut ScriptVm,
+    script_ctx: &ScriptContext,
+    tx: &dyn Tx,
+) -> Result<EvalResult, String> {
     let deadline = Instant::now() + MAX_EXECUTION_TIME;
     let mut fuel = Fuel::with(FUEL_PER_TICK);
     loop {
-        let finished = executor
-            .step(ctx, &mut fuel)
-            .map_err(|e| PicError::from(Value::String(ctx.intern(e.to_string().as_bytes()))))?;
-        if finished {
+        if vm.step(&mut fuel)? {
             break;
         }
+        let requested = {
+            let mut slot = script_ctx.call.lock().unwrap();
+            match std::mem::take(&mut *slot) {
+                CallSlot::Requested(cmd) => Some(cmd),
+                other => {
+                    *slot = other;
+                    None
+                }
+            }
+        };
+        if let Some(cmd) = requested {
+            let reply = run_redis_call(script_ctx, cmd, tx).await;
+            *script_ctx.call.lock().unwrap() = CallSlot::Replied(reply);
+            fuel.clear_interrupt();
+        }
         if Instant::now() >= deadline {
-            return Err(PicError::from(Value::String(
-                ctx.intern(b"Script exceeded its execution time limit".as_slice()),
-            )));
+            return Err("Script exceeded its execution time limit".to_string());
         }
         fuel.refill(FUEL_PER_TICK, FUEL_PER_TICK);
     }
-    match executor.take_result::<Value>(ctx) {
-        Ok(Ok(value)) => value_to_result(ctx, value),
-        Ok(Err(err)) => Err(err),
-        Err(_) => Err(PicError::from(Value::String(
-            ctx.intern(b"Script did not return a value".as_slice()),
-        ))),
-    }
+    vm.result()
 }
 
 /// Builds a Lua array table (indices 1..n) from the given byte slices.
@@ -1589,7 +1726,7 @@ mod tests {
         expect_error_contains(&reply, "unsupported value type");
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test]
     async fn redis_call_set_and_get() {
         let reply = exec(eval_op(
             "redis.call('SET', 'testkey', 'testval'); return redis.call('GET', 'testkey')",
@@ -1600,7 +1737,7 @@ mod tests {
         assert_eq!(expect_bulk(&reply).as_deref(), Some(b"testval".as_slice()));
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test]
     async fn implicit_vararg_arg_table_from_lua_5_1() {
         // Redis embeds Lua 5.1, where a vararg function whose body never uses `...` gets an
         // implicit `arg` table. This is the exact helper from Inngest's lease scavenger script.
@@ -1624,7 +1761,7 @@ mod tests {
         assert_eq!(got, vec![3, 10, 20, 30]);
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test]
     async fn tonumber_of_non_numeric_types_is_nil() {
         let reply = exec(eval_op(
             "return {tostring(tonumber(false)), tostring(tonumber(true)), tostring(tonumber({})), tostring(tonumber('abc'))}",
@@ -1641,7 +1778,7 @@ mod tests {
 
     /// An absent HMGET field arrives in Lua as `false`; BullMQ's scheduler
     /// scripts rely on `tonumber` of it being nil to skip their `every` branch.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test]
     async fn tonumber_of_absent_hmget_field_is_falsy() {
         let reply = exec(eval_op(
             "local r = redis.call('HMGET', 'nokey', 'every'); if tonumber(r[1]) then return 1 end; return 0",
@@ -1652,7 +1789,7 @@ mod tests {
         assert_eq!(expect_integer(&reply), 0);
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test]
     async fn tonumber_keeps_fractional_part_of_numbers() {
         let reply = exec(eval_op(
             "return {tostring(tonumber(2.5)), tostring(tonumber(-2.5)), tostring(tonumber(0.75) * 100), tostring(tonumber('2.5')), tostring(tonumber(7))}",
@@ -1667,7 +1804,7 @@ mod tests {
         assert_eq!(got, ["2.5", "-2.5", "75", "2.5", "7"]);
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test]
     async fn redis_call_returns_integer() {
         let reply = exec(eval_op(
             "redis.call('SET', 'counter', '10'); return redis.call('INCR', 'counter')",
@@ -1678,13 +1815,13 @@ mod tests {
         assert_eq!(expect_integer(&reply), 11);
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test]
     async fn redis_call_returns_nil_for_missing_key() {
         let reply = exec(eval_op("return redis.call('GET', 'nonexistent')", &[], &[])).await;
         assert_eq!(expect_bulk(&reply), None);
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test]
     async fn redis_call_with_multiple_args() {
         let reply = exec(eval_op(
             "redis.call('SET', 'key1', 'val1'); redis.call('SET', 'key2', 'val2'); return {redis.call('GET', 'key1'), redis.call('GET', 'key2')}",
@@ -1698,13 +1835,13 @@ mod tests {
         assert_eq!(expect_bulk(&items[1]).as_deref(), Some(b"val2".as_slice()));
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test]
     async fn redis_call_error_propagates() {
         let reply = exec(eval_op("redis.call('ECHO')", &[], &[])).await;
         expect_error_contains(&reply, "ERR wrong number of arguments");
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test]
     async fn redis_pcall_catches_error() {
         let reply = exec(eval_op(
             "local ok, err = pcall(redis.call, 'ECHO'); return {ok, err}",
@@ -1718,7 +1855,7 @@ mod tests {
         // Error message should be present
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test]
     async fn redis_call_with_lua_arguments() {
         let reply = exec(eval_op(
             "redis.call('SET', KEYS[1], ARGV[1]); return redis.call('GET', KEYS[1])",
@@ -1843,7 +1980,7 @@ mod tests {
         assert_eq!(expect_integer(&items[2]), 3);
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test]
     async fn redis_type_call_ok_index() {
         let reply = exec(eval_op(
             "redis.call('SET', KEYS[1], 'x'); local t = redis.call('TYPE', KEYS[1])['ok']; return t",
@@ -1854,7 +1991,7 @@ mod tests {
         assert_eq!(expect_bulk(&reply).as_deref(), Some(b"string".as_slice()));
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test]
     async fn redis_node_type_ok_index() {
         let reply = exec(eval_op(
             "local t = redis.call('TYPE', KEYS[1])['ok']; return t",
@@ -1910,11 +2047,7 @@ mod tests {
         assert_eq!(expect_bulk(&reply).as_deref(), Some(b"nope".as_slice()));
     }
 
-    // We need to run these tests using a multi-threaded Tokio runtime,
-    // since the default single-main-threaded version will panic when is
-    // tries to run a `tokio::task::block_in_place(...)` statement
-    // Tracking this with https://github.com/hardpointlabs/invar/issues/76
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test]
     async fn redis_call_lrange_from_script() {
         let op = eval_op(
             "redis.call('RPUSH', KEYS[1], 'a', 'b', 'c'); return redis.call('LRANGE', KEYS[1], 0, 2)",
@@ -1929,7 +2062,7 @@ mod tests {
         assert_eq!(expect_bulk(&items[2]).as_deref(), Some(b"c".as_slice()));
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test]
     async fn redis_call_lrange_string_args_from_script() {
         let op = eval_op(
             "redis.call('RPUSH', KEYS[1], 'a', 'b', 'c'); local k = KEYS[1]; local start = ARGV[1]; local stop = ARGV[2]; return redis.call('LRANGE', k, start, stop)",
@@ -1946,7 +2079,7 @@ mod tests {
     // Scripts see RESP2 conversions of replies that are RESP3 types on the
     // wire (RFC 0002, section 5): maps as flat tables, doubles as strings,
     // sets as arrays.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test]
     async fn redis_call_sees_resp2_shapes_of_resp3_replies() {
         let op = eval_op(
             "redis.call('HSET', 'h', 'f', 'v'); \
@@ -2147,7 +2280,7 @@ mod tests {
         }
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test]
     async fn nested_eval_compiles_and_runs_while_outer_script_is_running() {
         // The inner EVAL looks up and inserts into the cache from inside the
         // outer script's run, on the same thread. The cache lock must not be
@@ -2159,6 +2292,106 @@ mod tests {
         ))
         .await;
         assert_eq!(expect_bulk(&reply).as_deref(), Some(b"nested!".as_slice()));
+    }
+
+    #[tokio::test]
+    async fn nested_eval_sees_the_outer_scripts_writes() {
+        let reply = exec(eval_op(
+            "redis.call('SET', KEYS[1], 'outer'); \
+             return redis.call('EVAL', \"return redis.call('GET', KEYS[1]) .. '!'\", 1, KEYS[1])",
+            &["k"],
+            &[],
+        ))
+        .await;
+        assert_eq!(expect_bulk(&reply).as_deref(), Some(b"outer!".as_slice()));
+    }
+
+    #[tokio::test]
+    async fn redis_call_inside_a_coroutine() {
+        let reply = exec(eval_op(
+            "local co = coroutine.create(function() \
+               redis.call('SET', KEYS[1], 'v'); \
+               coroutine.yield(redis.call('GET', KEYS[1])); \
+               return redis.call('INCR', KEYS[2]) \
+             end); \
+             local _, first = coroutine.resume(co); \
+             local _, second = coroutine.resume(co); \
+             return {first, second}",
+            &["k", "n"],
+            &[],
+        ))
+        .await;
+        let items = expect_array(&reply);
+        assert_eq!(expect_bulk(&items[0]).as_deref(), Some(b"v".as_slice()));
+        assert_eq!(expect_integer(&items[1]), 1);
+    }
+
+    #[tokio::test]
+    async fn lua_pcall_returns_redis_call_replies_and_errors() {
+        let reply = exec(eval_op(
+            "redis.call('SET', KEYS[1], 'x'); \
+             local ok, v = pcall(redis.call, 'GET', KEYS[1]); \
+             local ok2, err = pcall(redis.call, 'INCR', KEYS[1]); \
+             return {ok and 1 or 0, v, ok2 and 1 or 0, err}",
+            &["k"],
+            &[],
+        ))
+        .await;
+        let items = expect_array(&reply);
+        assert_eq!(expect_integer(&items[0]), 1);
+        assert_eq!(expect_bulk(&items[1]).as_deref(), Some(b"x".as_slice()));
+        assert_eq!(expect_integer(&items[2]), 0);
+        let err = expect_bulk(&items[3]).expect("error message");
+        assert!(
+            String::from_utf8_lossy(&err).contains("not an integer"),
+            "{err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_script_makes_many_calls() {
+        let reply = exec(eval_op(
+            "for i = 1, 500 do redis.call('INCR', KEYS[1]) end; \
+             return redis.call('GET', KEYS[1])",
+            &["n"],
+            &[],
+        ))
+        .await;
+        assert_eq!(expect_bulk(&reply).as_deref(), Some(b"500".as_slice()));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_scripts_calling_commands_each_see_their_own_writes() {
+        // Each script's interpreter is held across its `redis.call()` awaits,
+        // so it can resume on another worker thread.
+        let session = test_session();
+        let (store, registry, db) = (session.store(), session.registry(), session.current_db());
+        let clients: Vec<_> = (0..16)
+            .map(|client| {
+                let (store, registry) = (store.clone(), registry.clone());
+                tokio::spawn(async move {
+                    let op = eval(
+                        Bytes::from_static(
+                            b"for i = 1, 50 do redis.call('INCR', KEYS[1]) end; \
+                              return redis.call('GET', KEYS[1])",
+                        ),
+                        vec![Bytes::from(format!("counter{client}"))],
+                        vec![],
+                        store.clone(),
+                        registry,
+                        db,
+                    );
+                    let tx = store.begin(true, TxIsolation::Snapshot).await.expect("tx");
+                    let outcome = op.db_op.run(&*tx).await;
+                    tx.commit().await.expect("commit");
+                    let reply = op.wire_op.reply(outcome);
+                    assert_eq!(expect_bulk(&reply).as_deref(), Some(b"50".as_slice()));
+                })
+            })
+            .collect();
+        for client in clients {
+            client.await.expect("client task panicked");
+        }
     }
 
     /// Runs `args` through `session` as a client would send them.
@@ -2175,7 +2408,7 @@ mod tests {
     /// A command that fails after it has written fails the script, even when
     /// `redis.pcall` caught the error, so the script's transaction is
     /// discarded and none of its writes are kept.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test]
     async fn a_caught_command_that_failed_after_writing_fails_the_script() {
         let mut s = test_session();
         send(&mut s, &["rpush", "src", "a", "b"]).await;
@@ -2219,7 +2452,7 @@ mod tests {
     /// A command that fails before it writes anything leaves nothing to
     /// undo: `redis.pcall` returns its error and the script commits, as in
     /// Redis.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test]
     async fn a_caught_command_that_failed_without_writing_keeps_the_script() {
         let mut s = test_session();
         send(&mut s, &["set", "str", "x"]).await;
