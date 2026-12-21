@@ -2742,12 +2742,9 @@ pub fn dispatch_command(session: &mut Session, args: &[Bytes]) -> QueuedOp {
                 .iter()
                 .map(|a| stream::StreamEntryId::from_str_bytes(a))
                 .collect();
-            // Inside MULTI an invalid ID aborts the transaction, as other
-            // argument errors do (#249). Otherwise the op replies with it once
-            // it has checked the key, as Redis does.
-            if ids.is_none() && session.in_multi() {
-                return error_op(session, stream::INVALID_STREAM_ID);
-            }
+            // The op replies with an invalid ID once it has checked the key,
+            // as Redis does, inside MULTI too: a missing key replies 0. On a
+            // stream it fails, which discards a transaction at EXEC.
             stream::xdel(session, &args[1], ids.as_deref())
         }
         b"xtrim" => {
