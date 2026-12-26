@@ -204,6 +204,44 @@ pub fn dispatch_command(session: &mut Session, args: &[Bytes]) -> QueuedOp {
                 session.current_db(),
             )
         }
+        b"script" => {
+            // SCRIPT LOAD script | SCRIPT EXISTS sha1 [sha1 ...] | SCRIPT FLUSH [ASYNC|SYNC]
+            let Some(sub_cmd) = args.get(1) else {
+                return error_op(
+                    session,
+                    "ERR wrong number of arguments for 'script' command",
+                );
+            };
+            let sub_cmd: Vec<u8> = sub_cmd.iter().map(u8::to_ascii_lowercase).collect();
+            match (sub_cmd.as_slice(), &args[2..]) {
+                (b"load", [source]) => script::script_load(source.clone()),
+                (b"exists", sha1s) if !sha1s.is_empty() => script::script_exists(sha1s.to_vec()),
+                (b"flush", []) => script::script_flush(),
+                (b"flush", [mode])
+                    if mode.eq_ignore_ascii_case(b"async")
+                        || mode.eq_ignore_ascii_case(b"sync") =>
+                {
+                    script::script_flush()
+                }
+                (b"flush", [_]) => {
+                    error_op(session, "ERR SCRIPT FLUSH only support SYNC|ASYNC option")
+                }
+                (b"load" | b"exists" | b"flush", _) => error_op(
+                    session,
+                    format!(
+                        "ERR wrong number of arguments for 'script|{}' command",
+                        String::from_utf8_lossy(&sub_cmd)
+                    ),
+                ),
+                _ => error_op(
+                    session,
+                    format!(
+                        "ERR unknown subcommand '{}'. Try SCRIPT HELP.",
+                        String::from_utf8_lossy(&args[1])
+                    ),
+                ),
+            }
+        }
         b"select" => {
             match &args[1..] {
                 [db] => match parse_i64(db) {
