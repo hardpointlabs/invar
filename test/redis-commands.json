@@ -3769,6 +3769,65 @@
     "description": "redis.pcall returns true on success"
   },
   {
+    "name": "EVAL redis.pcall returns a nil reply as false",
+    "command": ["EVAL", "local r = redis.pcall('LPOS', KEYS[1], 'x'); return {type(r), tostring(r)}", "1", "eval_rpcall_nolist"],
+    "expected": ["boolean", "false"],
+    "type": "array",
+    "version": "7.0.0",
+    "description": "redis.pcall returns the reply itself, not (true, reply) (#211)"
+  },
+  {
+    "name": "EVAL redis.pcall returns only the reply",
+    "command": ["EVAL", "return {select('#', redis.pcall('GET', KEYS[1])), redis.pcall('GET', KEYS[1])}", "1", "eval_rpcall_str"],
+    "expected": [1, "v"],
+    "type": "array",
+    "version": "7.0.0",
+    "description": "redis.pcall returns a single value on success (#211)",
+    "setup": [["SET", "eval_rpcall_str", "v"]]
+  },
+  {
+    "name": "EVAL redis.pcall returns a status reply as a table",
+    "command": ["EVAL", "return redis.pcall('SET', KEYS[1], 'v').ok", "1", "eval_rpcall_set"],
+    "expected": "OK",
+    "type": "bulk_string",
+    "version": "7.0.0",
+    "description": "redis.pcall returns {ok = ...} for a status reply, as redis.call does (#211)"
+  },
+  {
+    "name": "EVAL redis.pcall returns an error as a table",
+    "command": ["EVAL", "local r = redis.pcall('INCR', KEYS[1]); return {type(r), r.err}", "1", "eval_rpcall_nonint"],
+    "expected": ["table", "ERR value is not an integer or out of range"],
+    "type": "array",
+    "version": "7.0.0",
+    "description": "redis.pcall returns {err = ...} for an error instead of raising it (#211)",
+    "setup": [["SET", "eval_rpcall_nonint", "v"]]
+  },
+  {
+    "name": "EVAL returning a redis.pcall error replies with it",
+    "command": ["EVAL", "return redis.pcall('INCR', KEYS[1])", "1", "eval_rpcall_nonint2"],
+    "expected": "value is not an integer or out of range",
+    "type": "error",
+    "version": "7.0.0",
+    "description": "An error table returned from redis.pcall becomes an error reply (#211)",
+    "setup": [["SET", "eval_rpcall_nonint2", "v"]]
+  },
+  {
+    "name": "EVAL redis.pcall returns invalid arguments as an error table",
+    "command": ["EVAL", "local r, extra = redis.pcall('GET', {}); return {type(r), type(r.err), type(extra)}", "0"],
+    "expected": ["table", "string", "nil"],
+    "type": "array",
+    "version": "7.0.0",
+    "description": "redis.pcall doesn't raise for arguments that can't be converted (#211)"
+  },
+  {
+    "name": "EVAL redis.pcall without arguments returns an error table",
+    "command": ["EVAL", "local r = redis.pcall(); return {type(r), type(r.err)}", "0"],
+    "expected": ["table", "string"],
+    "type": "array",
+    "version": "7.0.0",
+    "description": "redis.pcall doesn't raise when called without a command (#211)"
+  },
+  {
     "name": "EVAL redis.call with KEYS and ARGV",
     "command": ["EVAL", "redis.call('SET', KEYS[1], ARGV[1]); return redis.call('GET', KEYS[1])", "1", "eval_rc_script_key", "eval_rc_script_val"],
     "expected": "eval_rc_script_val",

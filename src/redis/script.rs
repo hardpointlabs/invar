@@ -9,6 +9,8 @@
 //! return values (see `value_to_result`).
 //!
 //! `redis.call()` errors propagate as Lua runtime exceptions automatically.
+//! `redis.pcall()` returns the same reply as `redis.call()`, but returns an
+//! error as an `{err = ...}` table instead of raising it.
 //!
 //! A command that fails after it has written leaves part of its work in the
 //! script's transaction, and nothing can undo just that part. So the script
@@ -277,7 +279,7 @@ fn value_to_bytes<'gc>(ctx: Context<'gc>, value: Value<'gc>) -> Result<Bytes, Pi
         Value::Number(f) => Ok(Bytes::from(f.to_string())),
         Value::String(s) => Ok(Bytes::copy_from_slice(s.as_bytes())),
         _ => Err(PicError::from(Value::String(ctx.intern(
-            b"redis.call() argument must be a string, number, boolean, or nil".as_slice(),
+            b"ERR redis.call() argument must be a string, number, boolean, or nil".as_slice(),
         )))),
     }
 }
@@ -411,7 +413,7 @@ fn execute_redis_call<'gc>(
     let argc = stack.len();
     if argc == 0 {
         return Err(PicError::from(Value::String(ctx.intern(
-            b"redis.call() requires at least one argument (the command name)".as_slice(),
+            b"ERR redis.call() requires at least one argument (the command name)".as_slice(),
         ))));
     }
 
@@ -800,7 +802,9 @@ fn run_script(op: &EvalOp, sha1: &str, tx: &dyn Tx) -> Result<(EvalResult, Vec<C
             .set_raw(&ctx, call_key, call_fn.into())
             .map_err(|e| PicError::from(Value::String(ctx.intern(e.to_string().as_bytes()))))?;
 
-        // Create the pcall function
+        // Create the pcall function. Unlike Lua's own `pcall`, it returns just
+        // the reply, as `call` does; an error is returned as `{err = msg}`
+        // instead of being raised.
         let pcall_script_ctx = script_ctx.clone();
         let pcall_fn = Callback::from_fn_with(
             &ctx,
@@ -809,20 +813,21 @@ fn run_script(op: &EvalOp, sha1: &str, tx: &dyn Tx) -> Result<(EvalResult, Vec<C
                 ctx, &mut stack, script_ctx,
             ) {
                 Ok(value) => {
-                    stack.push_back(Value::Boolean(true));
                     stack.push_back(value);
                     Ok(CallbackReturn::Return)
                 }
                 Err(err) => {
-                    stack.push_back(Value::Boolean(false));
-                    let err_msg = match err {
-                        PicError::Lua(val) => val.0,
-                        PicError::Runtime(val) => {
-                            let msg = val.0.to_string();
-                            Value::String(ctx.intern(msg.as_bytes()))
-                        }
+                    let msg = match err {
+                        PicError::Lua(val) => match val.0 {
+                            Value::String(s) => s.as_bytes().to_vec(),
+                            other => other.display().to_string().into_bytes(),
+                        },
+                        PicError::Runtime(val) => val.0.to_string().into_bytes(),
                     };
-                    stack.push_back(err_msg);
+                    // An argument that can't be converted leaves the call's
+                    // arguments on the stack, ahead of the return value.
+                    stack.clear();
+                    stack.push_back(reply_table(ctx, b"err", &msg));
                     Ok(CallbackReturn::Return)
                 }
             },
