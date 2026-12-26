@@ -6588,12 +6588,89 @@
     "name": "ANALYZE ZRANGE an:zset",
     "command": ["ANALYZE", "ZRANGE", "an:zset", "0", "0"],
     "setup": [["DEL", "an:zset"], ["ZADD", "an:zset", "1", "a", "2", "b", "3", "c"]],
-    "expected": [["a"], ["keys_read", 2, "iterators", 1, "keys_scanned", 3, "keys_written", 0, "keys_deleted", 0, "bytes_read", 180, "bytes_written", 0, "attempts", 1]],
-    "expected_resp3": [["a"], {"$map": [["keys_read", 2], ["iterators", 1], ["keys_scanned", 3], ["keys_written", 0], ["keys_deleted", 0], ["bytes_read", 180], ["bytes_written", 0], ["attempts", 1]]}],
+    "expected": [["a"], ["keys_read", 2, "iterators", 1, "keys_scanned", 1, "keys_written", 0, "keys_deleted", 0, "bytes_read", 108, "bytes_written", 0, "attempts", 1]],
+    "expected_resp3": [["a"], {"$map": [["keys_read", 2], ["iterators", 1], ["keys_scanned", 1], ["keys_written", 0], ["keys_deleted", 0], ["bytes_read", 108], ["bytes_written", 0], ["attempts", 1]]}],
     "type": "array",
     "type_resp3": "resp3",
     "version": "invar",
-    "description": "ZRANGE 0 0 loads every member today (#215)"
+    "description": "ZRANGE 0 0 reads only the first member (#215)"
+  },
+  {
+    "name": "ANALYZE ZRANGE an:zset (last)",
+    "command": ["ANALYZE", "ZRANGE", "an:zset", "-1", "-1"],
+    "setup": [["DEL", "an:zset"], ["ZADD", "an:zset", "1", "a", "2", "b", "3", "c"]],
+    "expected": [["c"], ["keys_read", 2, "iterators", 1, "keys_scanned", 1, "keys_written", 0, "keys_deleted", 0, "bytes_read", 108, "bytes_written", 0, "attempts", 1]],
+    "expected_resp3": [["c"], {"$map": [["keys_read", 2], ["iterators", 1], ["keys_scanned", 1], ["keys_written", 0], ["keys_deleted", 0], ["bytes_read", 108], ["bytes_written", 0], ["attempts", 1]]}],
+    "type": "array",
+    "type_resp3": "resp3",
+    "version": "invar",
+    "description": "ZRANGE -1 -1 reads only the last member, from the high end (#215)"
+  },
+  {
+    "name": "ANALYZE ZREVRANGE an:zset",
+    "command": ["ANALYZE", "ZREVRANGE", "an:zset", "0", "0"],
+    "setup": [["DEL", "an:zset"], ["ZADD", "an:zset", "1", "a", "2", "b", "3", "c"]],
+    "expected": [["c"], ["keys_read", 2, "iterators", 1, "keys_scanned", 1, "keys_written", 0, "keys_deleted", 0, "bytes_read", 108, "bytes_written", 0, "attempts", 1]],
+    "expected_resp3": [["c"], {"$map": [["keys_read", 2], ["iterators", 1], ["keys_scanned", 1], ["keys_written", 0], ["keys_deleted", 0], ["bytes_read", 108], ["bytes_written", 0], ["attempts", 1]]}],
+    "type": "array",
+    "type_resp3": "resp3",
+    "version": "invar",
+    "description": "ZREVRANGE 0 0 reads only the last member (#215)"
+  },
+  {
+    "name": "ANALYZE ZRANGEBYSCORE an:zset LIMIT",
+    "command": ["ANALYZE", "ZRANGEBYSCORE", "an:zset", "2", "+inf", "LIMIT", "0", "1"],
+    "setup": [["DEL", "an:zset"], ["ZADD", "an:zset", "1", "a", "2", "b", "3", "c"]],
+    "expected": [["b"], ["keys_read", 2, "iterators", 1, "keys_scanned", 1, "keys_written", 0, "keys_deleted", 0, "bytes_read", 108, "bytes_written", 0, "attempts", 1]],
+    "expected_resp3": [["b"], {"$map": [["keys_read", 2], ["iterators", 1], ["keys_scanned", 1], ["keys_written", 0], ["keys_deleted", 0], ["bytes_read", 108], ["bytes_written", 0], ["attempts", 1]]}],
+    "type": "array",
+    "type_resp3": "resp3",
+    "version": "invar",
+    "description": "ZRANGEBYSCORE seeks to the low bound and stops after LIMIT (#215)"
+  },
+  {
+    "name": "ANALYZE ZREVRANGEBYSCORE an:zset LIMIT",
+    "command": ["ANALYZE", "ZREVRANGEBYSCORE", "an:zset", "+inf", "-inf", "LIMIT", "0", "1"],
+    "setup": [["DEL", "an:zset"], ["ZADD", "an:zset", "1", "a", "2", "b", "3", "c"]],
+    "expected": [["c"], ["keys_read", 2, "iterators", 1, "keys_scanned", 1, "keys_written", 0, "keys_deleted", 0, "bytes_read", 108, "bytes_written", 0, "attempts", 1]],
+    "expected_resp3": [["c"], {"$map": [["keys_read", 2], ["iterators", 1], ["keys_scanned", 1], ["keys_written", 0], ["keys_deleted", 0], ["bytes_read", 108], ["bytes_written", 0], ["attempts", 1]]}],
+    "type": "array",
+    "type_resp3": "resp3",
+    "version": "invar",
+    "description": "ZREVRANGEBYSCORE reads from the high end and stops after LIMIT (#215)"
+  },
+  {
+    "name": "ANALYZE ZREMRANGEBYRANK an:zset (no-op)",
+    "command": ["ANALYZE", "ZREMRANGEBYRANK", "an:zset", "0", "-5"],
+    "setup": [["DEL", "an:zset"], ["ZADD", "an:zset", "1", "a", "2", "b", "3", "c"]],
+    "expected": [0, ["keys_read", 2, "iterators", 0, "keys_scanned", 0, "keys_written", 0, "keys_deleted", 0, "bytes_read", 72, "bytes_written", 0, "attempts", 1]],
+    "expected_resp3": [0, {"$map": [["keys_read", 2], ["iterators", 0], ["keys_scanned", 0], ["keys_written", 0], ["keys_deleted", 0], ["bytes_read", 72], ["bytes_written", 0], ["attempts", 1]]}],
+    "type": "array",
+    "type_resp3": "resp3",
+    "version": "invar",
+    "description": "A ZREMRANGEBYRANK that removes nothing reads only the sentinel (#215)"
+  },
+  {
+    "name": "ANALYZE ZREMRANGEBYRANK an:zset",
+    "command": ["ANALYZE", "ZREMRANGEBYRANK", "an:zset", "0", "-3"],
+    "setup": [["DEL", "an:zset"], ["ZADD", "an:zset", "1", "a", "2", "b", "3", "c"]],
+    "expected": [1, ["keys_read", 3, "iterators", 1, "keys_scanned", 1, "keys_written", 1, "keys_deleted", 2, "bytes_read", 144, "bytes_written", 100, "attempts", 1]],
+    "expected_resp3": [1, {"$map": [["keys_read", 3], ["iterators", 1], ["keys_scanned", 1], ["keys_written", 1], ["keys_deleted", 2], ["bytes_read", 144], ["bytes_written", 100], ["attempts", 1]]}],
+    "type": "array",
+    "type_resp3": "resp3",
+    "version": "invar",
+    "description": "ZREMRANGEBYRANK scans only the members it removes (#215)"
+  },
+  {
+    "name": "ANALYZE ZREMRANGEBYSCORE an:zset",
+    "command": ["ANALYZE", "ZREMRANGEBYSCORE", "an:zset", "-inf", "1"],
+    "setup": [["DEL", "an:zset"], ["ZADD", "an:zset", "1", "a", "2", "b", "3", "c"]],
+    "expected": [1, ["keys_read", 3, "iterators", 1, "keys_scanned", 1, "keys_written", 1, "keys_deleted", 2, "bytes_read", 144, "bytes_written", 100, "attempts", 1]],
+    "expected_resp3": [1, {"$map": [["keys_read", 3], ["iterators", 1], ["keys_scanned", 1], ["keys_written", 1], ["keys_deleted", 2], ["bytes_read", 144], ["bytes_written", 100], ["attempts", 1]]}],
+    "type": "array",
+    "type_resp3": "resp3",
+    "version": "invar",
+    "description": "ZREMRANGEBYSCORE scans only the members in range (#215)"
   },
   {
     "name": "ANALYZE LPUSH an:str (wrongtype)",
