@@ -14,7 +14,7 @@ futures = "0.3"
 gc-arena = "0.7"
 kv = { path = "../kv" }
 # hardpointlabs fork
-piccolo = { git = "https://github.com/hardpointlabs/piccolo.git", rev = "692b83488c1c82b5791566bab899868147f9c754" }
+piccolo = { git = "https://github.com/hardpointlabs/piccolo.git", rev = "b86a4c5744604720f95a15db2b9b5360f12df9c0" }
 rand = "0.10.2"
 rmpv = "1"
 serde_json = { version = "1", features = ["raw_value"] }
