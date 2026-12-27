@@ -92,6 +92,13 @@ impl BlockingSignal {
         self.0.send_replace(true);
     }
 
+    /// Call when a parked command wakes to do work that must not be cut
+    /// short, such as committing a pop of its own. It may block again later
+    /// with [`Self::entering_block`].
+    pub fn leaving_block(&self) {
+        self.0.send_replace(false);
+    }
+
     /// Clears the signal for the next command and returns a receiver that
     /// resolves (via `wait_for(|b| *b)`) once that command starts blocking.
     pub fn arm(&self) -> watch::Receiver<bool> {
