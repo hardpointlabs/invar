@@ -14,7 +14,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use kv::kv::Error as KvError;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, Notify};
+use tokio::time::Instant;
 
 /// Value delivered to a blocked waiter once a matching write lands.
 #[derive(Debug, Clone, PartialEq)]
@@ -70,6 +71,10 @@ struct Waiter {
     kind: WaitKind,
     /// The delivery channel; `None` once a claim has woken the waiter.
     tx: Mutex<Option<oneshot::Sender<BlockResult>>>,
+    /// Tells a registered pop waiter to read its keys again without leaving
+    /// its queues: a write it was not handed a member by has committed (see
+    /// [`WatchRegistry::pop_notification`]), or a claim on it was released.
+    retry: Notify,
 }
 
 /// A single decision recorded inside a [`crate::common::DbOp`]: "this waiter
@@ -84,9 +89,9 @@ struct Waiter {
 pub struct Claim {
     waiter: Arc<Waiter>,
     result: Option<BlockResult>,
-    /// Set for a stream notification (see [`WatchRegistry::stream_notification`]):
-    /// there is no claimed waiter, and waking serves every stream waiter that
-    /// is registered at that moment.
+    /// Set for a notification (see [`WatchRegistry::stream_notification`] and
+    /// [`WatchRegistry::pop_notification`]): there is no claimed waiter, and
+    /// waking signals every waiter of that kind registered at that moment.
     notify: Option<Arc<WatchRegistry>>,
 }
 
@@ -113,7 +118,10 @@ impl Claim {
     /// channel from the waiter afterwards.
     pub fn wake(&self) {
         if let Some(registry) = &self.notify {
-            registry.wake_stream_waiters(&self.waiter.keys[0]);
+            match self.waiter.kind {
+                WaitKind::Stream => registry.wake_stream_waiters(&self.waiter.keys[0]),
+                WaitKind::Pop { .. } => registry.nudge_pop_waiters(&self.waiter.keys[0]),
+            }
             return;
         }
         if let WaitKind::Stream = self.waiter.kind {
@@ -322,9 +330,51 @@ impl WatchRegistry {
                 keys: vec![public_key.to_vec()],
                 kind: WaitKind::Stream,
                 tx: Mutex::new(None),
+                retry: Notify::new(),
             }),
             result: None,
             notify: Some(self.clone()),
+        }
+    }
+
+    /// Returns a [`Claim`] that, when woken (after the writer's transaction
+    /// has committed), tells every `BZPOPMIN`/`BZPOPMAX` waiter still
+    /// registered on `public_key` to read its keys again.
+    ///
+    /// A writer hands a member to the front waiter it claims inside its DbOp
+    /// ([`Self::try_claim`]), but a waiter that registered after that point,
+    /// and read before the commit, saw neither the member nor a claim. Nor
+    /// does a single claim serve a waiter behind the front one when the write
+    /// added more than one member. The waiters stay registered, keeping their
+    /// place in the queues, and pop whatever they find themselves.
+    pub fn pop_notification(self: &Arc<Self>, public_key: &[u8]) -> Claim {
+        Claim {
+            waiter: Arc::new(Waiter {
+                id: 0,
+                keys: vec![public_key.to_vec()],
+                kind: WaitKind::Pop { want_min: true },
+                tx: Mutex::new(None),
+                retry: Notify::new(),
+            }),
+            result: None,
+            notify: Some(self.clone()),
+        }
+    }
+
+    fn nudge_pop_waiters(&self, public_key: &[u8]) {
+        let nudged: Vec<Arc<Waiter>> = {
+            let inner = self.inner.lock().unwrap();
+            let Some(queue) = inner.waiters.get(public_key) else {
+                return;
+            };
+            queue
+                .iter()
+                .filter(|w| matches!(w.kind, WaitKind::Pop { .. }))
+                .cloned()
+                .collect()
+        };
+        for waiter in nudged {
+            waiter.retry.notify_one();
         }
     }
 
@@ -364,17 +414,26 @@ impl WatchRegistry {
     /// so it remains the longest-waiting client. Call when a transaction (or a
     /// later op in the same batch) fails after [`WatchRegistry::try_claim`]
     /// already ran.
+    ///
+    /// A released pop waiter is also told to read its keys again: while it
+    /// was claimed it may have found a member of its own and put it back
+    /// (see [`Registration::wait_pop`]), so it must not sleep on it.
     pub fn release_front(&self, claim: &Claim) {
         if claim.notify.is_some() {
             return;
         }
-        let mut inner = self.inner.lock().unwrap();
-        for key in &claim.waiter.keys {
-            inner
-                .waiters
-                .entry(key.clone())
-                .or_default()
-                .push_front(claim.waiter.clone());
+        {
+            let mut inner = self.inner.lock().unwrap();
+            for key in &claim.waiter.keys {
+                inner
+                    .waiters
+                    .entry(key.clone())
+                    .or_default()
+                    .push_front(claim.waiter.clone());
+            }
+        }
+        if let WaitKind::Pop { .. } = claim.waiter.kind {
+            claim.waiter.retry.notify_one();
         }
     }
 
@@ -419,6 +478,17 @@ impl WatchRegistry {
         self.register(keys, WaitKind::Stream)
     }
 
+    /// Registers the caller as a `BZPOPMIN` (`want_min`) or `BZPOPMAX` waiter
+    /// on `keys` without blocking.
+    ///
+    /// As with [`Self::register_stream`], register *before* reading the keys.
+    /// A writer may then claim the waiter while it reads, so a waiter that
+    /// pops a member itself must [`Registration::withdraw`] before committing
+    /// that pop, and leave the member be if it was claimed meanwhile.
+    pub fn register_pop(&self, keys: &[Vec<u8>], want_min: bool) -> Registration<'_> {
+        self.register(keys, WaitKind::Pop { want_min })
+    }
+
     fn register(&self, keys: &[Vec<u8>], kind: WaitKind) -> Registration<'_> {
         let (tx, rx) = oneshot::channel();
         let waiter = {
@@ -430,6 +500,7 @@ impl WatchRegistry {
                 keys: keys.to_vec(),
                 kind,
                 tx: Mutex::new(Some(tx)),
+                retry: Notify::new(),
             });
             for key in keys {
                 inner
@@ -516,6 +587,71 @@ impl Registration<'_> {
                 }
             },
             None => (&mut self.rx).await.ok(),
+        }
+    }
+}
+
+/// What woke a pop waiter in [`Registration::wait_pop`].
+#[derive(Debug, PartialEq)]
+pub enum PopWait {
+    /// A writer claimed the waiter and popped this member for it.
+    Served(PopResult),
+    /// Read the keys again: the waiter is still registered.
+    Retry,
+    /// The deadline passed with the waiter still registered; it no longer is.
+    TimedOut,
+    /// The waiter was claimed but will never be served.
+    Closed,
+}
+
+impl Registration<'_> {
+    /// Removes the waiter from its queues. Returns `false` if a writer had
+    /// already claimed it: that writer has popped a member for it, which
+    /// [`Self::wait_pop`] delivers (or, if the writer fails, it puts the
+    /// waiter back and asks it to retry).
+    pub fn withdraw(&self) -> bool {
+        self.registry.remove_waiter(&self.waiter)
+    }
+
+    /// Waits until a writer serves this pop waiter, it is asked to read its
+    /// keys again, or `deadline` passes (`None` = wait indefinitely).
+    ///
+    /// At the deadline a claimed waiter is not abandoned: the member popped
+    /// for it has already left the sorted set, so it waits for that member
+    /// (or for the claim to be released) instead.
+    pub async fn wait_pop(&mut self, deadline: Option<Instant>) -> PopWait {
+        let waiter = self.waiter.clone();
+        let signal = async {
+            tokio::select! {
+                biased;
+                result = &mut self.rx => Self::pop_wait(result),
+                () = waiter.retry.notified() => PopWait::Retry,
+            }
+        };
+        let Some(deadline) = deadline else {
+            return signal.await;
+        };
+        if let Ok(woken) = tokio::time::timeout_at(deadline, signal).await {
+            return woken;
+        }
+        loop {
+            if self.registry.remove_waiter(&waiter) {
+                return PopWait::TimedOut;
+            }
+            // Claimed: the claimer either delivers or releases us, which
+            // puts us back in the queues so the next pass can remove us.
+            tokio::select! {
+                biased;
+                result = &mut self.rx => return Self::pop_wait(result),
+                () = waiter.retry.notified() => {}
+            }
+        }
+    }
+
+    fn pop_wait(result: Result<BlockResult, oneshot::error::RecvError>) -> PopWait {
+        match result {
+            Ok(BlockResult::Pop(p)) => PopWait::Served(p),
+            Ok(BlockResult::Stream(_)) | Err(_) => PopWait::Closed,
         }
     }
 }
@@ -690,6 +826,51 @@ mod tests {
         bclaim.wake();
         let b_result = hb.await.unwrap().expect("B delivered");
         assert_eq!(b_result.member, b"b");
+    }
+
+    #[tokio::test]
+    async fn a_pop_notification_asks_registered_waiters_to_read_again() {
+        let registry = Arc::new(WatchRegistry::new());
+        // The writer's DbOp ran (no waiters yet) ...
+        let notification = registry.pop_notification(&key());
+        // ... a reader registers and reads before the writer commits ...
+        let mut registration = registry.register_pop(&[key()], true);
+        // ... then the commit happens and the notification is delivered.
+        notification.wake();
+        let woken = tokio::time::timeout(Duration::from_secs(1), registration.wait_pop(None))
+            .await
+            .expect("notification must not be lost");
+        assert_eq!(woken, PopWait::Retry);
+        // The waiter keeps its place: a later writer can still claim it.
+        assert!(registry.try_claim(&key()).is_some());
+    }
+
+    #[tokio::test]
+    async fn a_claimed_pop_waiter_cannot_withdraw() {
+        let registry = WatchRegistry::new();
+        let registration = registry.register_pop(&[key()], true);
+        let claim = registry.try_claim(&key()).expect("registered waiter");
+        // The claimer is popping for it, so it must not commit its own pop.
+        assert!(!registration.withdraw());
+        // Released, the waiter is back and is asked to read again.
+        registry.release_front(&claim);
+        assert!(registration.withdraw());
+    }
+
+    #[tokio::test]
+    async fn a_pop_waiter_claimed_at_its_deadline_waits_for_its_member() {
+        let registry = WatchRegistry::new();
+        let mut registration = registry.register_pop(&[key()], true);
+        let mut claim = registry.try_claim(&key()).expect("registered waiter");
+        let deadline = Instant::now() + Duration::from_millis(20);
+        let wait = registration.wait_pop(Some(deadline));
+        let deliver = async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            claim.set_result(BlockResult::Pop(result(b"m")));
+            claim.wake();
+        };
+        let (woken, ()) = tokio::join!(wait, deliver);
+        assert_eq!(woken, PopWait::Served(result(b"m")));
     }
 
     #[tokio::test]

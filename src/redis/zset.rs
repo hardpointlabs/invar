@@ -24,14 +24,15 @@
 //! aimed at a key holding another value type replies `WRONGTYPE`.
 //!
 //! Blocking pops (`BZPOPMIN`/`BZPOPMAX`) are regular [`QueuedOp`]s.  When
-//! `should_block()` is `true` (outside `MULTI` and scripts) the op opens its
-//! own writable transaction for the non-blocking attempt and, if all keys are
-//! empty, registers a waiter on the [`WatchRegistry`] and blocks.  Inside
-//! `MULTI` or a Lua script, `should_block()` is `false` so the op degrades to
-//! a non-blocking pop using the dispatcher's batch transaction — matching
-//! Redis semantics.  Writers that add to a sorted set (`ZADD`) claim and serve
-//! the longest-waiting blocked
-//! client inside their DbOp, exactly like Go, via the [`WatchRegistry`].
+//! `should_block()` is `true` (outside `MULTI` and scripts) the op registers a
+//! waiter on the [`WatchRegistry`], then tries a pop in a writable transaction
+//! of its own and, if all keys are empty, blocks.  Inside `MULTI` or a Lua
+//! script, `should_block()` is `false` so the op degrades to a non-blocking
+//! pop using the dispatcher's batch transaction — matching Redis semantics.
+//! Writers that add to a sorted set (`ZADD`) claim and serve the
+//! longest-waiting blocked client inside their DbOp, exactly like Go, via the
+//! [`WatchRegistry`]. Once the write commits they also tell every waiter still
+//! registered on the key to try its pop again (see `BzpopOp::run_blocking`).
 //!
 //! # Where the entries live (RFC 0001)
 //!
@@ -58,7 +59,7 @@ use crate::common::namespace::{
 use crate::common::op::{err_resp, DbError, DbOp, DbResult, QueuedOp, WireOp};
 use crate::common::session::Session;
 use crate::common::{
-    BlockResult, BlockingSignal, Claim, PopResult, RedisStore, ValueType, WatchRegistry,
+    BlockResult, BlockingSignal, Claim, PopResult, PopWait, RedisStore, ValueType, WatchRegistry,
 };
 use crate::pattern::{GlobPattern, PatternMatcher};
 use crate::resp::{format_f64, RespValue};
@@ -1798,6 +1799,10 @@ impl ZAddOp {
 struct ZAddResult {
     count: i64,
     claim: Option<Claim>,
+    /// Set when the write added members: once it commits, every pop waiter
+    /// still registered on the key reads it again (see
+    /// [`WatchRegistry::pop_notification`]).
+    notification: Option<Claim>,
 }
 
 impl DbOp for ZAddOp {
@@ -1877,6 +1882,7 @@ impl DbOp for ZAddOp {
                         let result: DbResult = Box::new(ZAddResult {
                             count: 0,
                             claim: None,
+                            notification: None,
                         });
                         return Ok(result);
                     }
@@ -1992,10 +1998,12 @@ impl DbOp for ZAddOp {
                 }
             }
 
+            let notification = (added > 0).then(|| registry.pop_notification(&node.public_key));
             let n = changed + added;
             let result: DbResult = Box::new(ZAddResult {
                 count: if ch { n } else { added },
                 claim,
+                notification,
             });
             Ok(result)
         })
@@ -2009,11 +2017,11 @@ impl DbOp for ZAddOp {
     /// strip it out here and hand it to the script for deferred delivery.
     fn defer_claims(&self, result: &mut DbResult, into: &Mutex<Vec<Claim>>) {
         if let Some(zadd) = result.downcast_mut::<ZAddResult>() {
-            if let Some(claim) = zadd.claim.take() {
-                into.lock()
-                    .expect("deferred claims mutex poisoned")
-                    .push(claim);
-            }
+            let mut deferred = into.lock().expect("deferred claims mutex poisoned");
+            // The claim first, so the waiter it serves is out of the queues
+            // before the notification asks the rest to read again.
+            deferred.extend(zadd.claim.take());
+            deferred.extend(zadd.notification.take());
         }
     }
 }
@@ -2941,6 +2949,9 @@ impl WireOp for ZAddWire {
                     if let Some(claim) = &boxed.claim {
                         claim.wake();
                     }
+                    if let Some(notification) = &boxed.notification {
+                        notification.wake();
+                    }
                     RespValue::Integer(boxed.count)
                 }
                 Err(_) => internal_error(),
@@ -2999,58 +3010,78 @@ struct BzpopOp {
     blocking: BlockingSignal,
 }
 
+impl BzpopOp {
+    /// Blocks until one of the keys yields a member, or the timeout passes.
+    ///
+    /// The waiter registers *before* every read, so a write that commits
+    /// after the read is never missed: either its DbOp claims the waiter and
+    /// pops a member for it, or its post-commit notification asks the waiter
+    /// to read again. A waiter whose own read finds a member must withdraw
+    /// before committing that pop; if a writer claimed it in the meantime,
+    /// the pop is discarded and the claimer's member is the reply, so no
+    /// member is ever popped for a waiter twice.
+    async fn run_blocking(&self) -> Result<DbResult, DbError> {
+        let public_keys: Vec<Vec<u8>> = self
+            .nodes
+            .iter()
+            .map(|(n, _)| n.public_key.clone())
+            .collect();
+        let deadline = if self.timeout.is_finite() && self.timeout > 0.0 {
+            Some(tokio::time::Instant::now() + Duration::from_secs_f64(self.timeout))
+        } else {
+            None
+        };
+        let mut registration = self.registry.register_pop(&public_keys, self.want_min);
+        loop {
+            let own_tx = self.store.begin(true, TxIsolation::Snapshot).await?;
+            match try_pop(&*own_tx, &self.nodes, self.want_min).await {
+                Ok(Some(result)) if registration.withdraw() => {
+                    // This commit is outside the dispatcher's, so it
+                    // records its own write for `WATCH`.
+                    let popped = self
+                        .nodes
+                        .iter()
+                        .filter(|(_, raw_key)| *raw_key == result.key)
+                        .map(|(n, _)| String::from_utf8_lossy(&n.public_key).into_owned())
+                        .collect();
+                    let write = self
+                        .registry
+                        .begin_write([], popped)
+                        .expect("a write with no watched keys is never refused");
+                    let committed = own_tx.commit().await;
+                    write.finish(&committed);
+                    // A conflict goes to the dispatcher, which retries the
+                    // command or, under `WATCH`, replies nil.
+                    committed.map_err(DbError::Kv)?;
+                    return Ok(Box::new(Some(result)) as DbResult);
+                }
+                // Claimed while reading: a writer has popped a member for
+                // us, so leave this one in the set.
+                Ok(Some(_)) | Ok(None) => own_tx.discard(),
+                Err(e) => {
+                    own_tx.discard();
+                    return Err(e);
+                }
+            }
+            self.blocking.entering_block();
+            match registration.wait_pop(deadline).await {
+                PopWait::Served(result) => return Ok(Box::new(Some(result)) as DbResult),
+                // About to read and maybe commit a pop: the connection must
+                // not cancel us until we park again.
+                PopWait::Retry => self.blocking.leaving_block(),
+                PopWait::TimedOut | PopWait::Closed => {
+                    return Ok(Box::new(None::<PopResult>) as DbResult)
+                }
+            }
+        }
+    }
+}
+
 impl DbOp for BzpopOp {
     fn run<'a>(&'a self, tx: &'a dyn Tx) -> BoxFuture<'a, Result<DbResult, DbError>> {
         Box::pin(async move {
             if self.can_block {
-                // Normal mode: open own writable tx, try pop, block if empty.
-                let own_tx = self.store.begin(true, TxIsolation::Snapshot).await?;
-                match try_pop(&*own_tx, &self.nodes, self.want_min).await {
-                    Ok(Some(result)) => {
-                        // This commit is outside the dispatcher's, so it
-                        // records its own write for `WATCH`.
-                        let popped = self
-                            .nodes
-                            .iter()
-                            .filter(|(_, raw_key)| *raw_key == result.key)
-                            .map(|(n, _)| String::from_utf8_lossy(&n.public_key).into_owned())
-                            .collect();
-                        let write = self
-                            .registry
-                            .begin_write([], popped)
-                            .expect("a write with no watched keys is never refused");
-                        let committed = own_tx.commit().await;
-                        write.finish(&committed);
-                        committed.map_err(DbError::Kv)?;
-                        Ok(Box::new(Some(result)) as DbResult)
-                    }
-                    Ok(None) => {
-                        own_tx.discard();
-                        let public_keys: Vec<Vec<u8>> = self
-                            .nodes
-                            .iter()
-                            .map(|(n, _)| n.public_key.clone())
-                            .collect();
-                        let duration = if self.timeout.is_finite() && self.timeout > 0.0 {
-                            Some(Duration::from_secs_f64(self.timeout))
-                        } else {
-                            None
-                        };
-                        self.blocking.entering_block();
-                        match self
-                            .registry
-                            .block(&public_keys, self.want_min, duration)
-                            .await
-                        {
-                            Some(result) => Ok(Box::new(Some(result)) as DbResult),
-                            None => Ok(Box::new(None::<PopResult>) as DbResult),
-                        }
-                    }
-                    Err(e) => {
-                        own_tx.discard();
-                        Err(e)
-                    }
-                }
+                self.run_blocking().await
             } else {
                 // MULTI / script mode: use the dispatcher's batch tx,
                 // non-blocking only.
@@ -4130,6 +4161,126 @@ mod tests {
     #[tokio::test]
     async fn bzpopmax_served_by_zadd() {
         serve_blocked_with_zadd(false).await;
+    }
+
+    /// The member a `BZPOP*` reply carries, or `None` for a nil reply.
+    fn bzpop_member(reply: &RespValue) -> Option<Vec<u8>> {
+        match reply {
+            RespValue::Array(Some(v)) => Some(expect_bulk(&v[1]).to_vec()),
+            RespValue::BulkString(None) => None,
+            other => panic!("expected a BZPOP reply, got {other:?}"),
+        }
+    }
+
+    /// Waits for a blocked pop well within its own timeout, so a waiter that
+    /// slept through a write fails the test instead of returning nil late.
+    async fn served_promptly(handle: tokio::task::JoinHandle<RespValue>) -> RespValue {
+        tokio::time::timeout(Duration::from_millis(1500), handle)
+            .await
+            .expect("blocked pop slept through a committed write")
+            .expect("task completed")
+    }
+
+    /// Issue #290: a `ZADD` whose DbOp ran before the `BZPOPMIN` registered,
+    /// but whose commit landed after the `BZPOPMIN` read the empty key. The
+    /// `ZADD` claimed nobody, so only its post-commit notification can wake
+    /// the waiter.
+    #[tokio::test]
+    async fn bzpop_served_by_zadd_committing_after_it_blocked() {
+        let store = test_store();
+        let registry = Arc::new(WatchRegistry::new());
+        let waiter = Session::new(store.clone(), registry.clone());
+        let writer = Session::new(store.clone(), registry);
+
+        let add = zadd(
+            &writer,
+            b"bk",
+            &[Bytes::from_static(b"1"), Bytes::from_static(b"m")],
+        );
+        let tx = store.begin(true, TxIsolation::Snapshot).await.expect("tx");
+        let outcome = add.db_op.run(&*tx).await.expect("ZADD ok");
+
+        let keys: Vec<&[u8]> = vec![b"bk"];
+        let handle = tokio::spawn(exec_owned(bzpop(&waiter, &keys, 5.0, true), store.clone()));
+        // Let the waiter read the (still empty) key and park.
+        tokio::time::sleep(Duration::from_millis(30)).await;
+
+        tx.commit().await.expect("commit");
+        add.wire_op.reply(Ok(outcome));
+
+        let reply = served_promptly(handle).await;
+        assert_eq!(bzpop_member(&reply), Some(b"m".to_vec()));
+        assert_eq!(
+            exec(&waiter, zcard(&waiter, b"bk")).await,
+            RespValue::Integer(0)
+        );
+    }
+
+    /// A `ZADD` of two members serves two blocked clients: the first by its
+    /// claim, the second through the notification.
+    #[tokio::test]
+    async fn zadd_of_two_members_serves_two_blocked_pops() {
+        let store = test_store();
+        let registry = Arc::new(WatchRegistry::new());
+        let first = Session::new(store.clone(), registry.clone());
+        let second = Session::new(store.clone(), registry.clone());
+        let writer = Session::new(store.clone(), registry);
+
+        let keys: Vec<&[u8]> = vec![b"bk"];
+        let h1 = tokio::spawn(exec_owned(bzpop(&first, &keys, 5.0, true), store.clone()));
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let h2 = tokio::spawn(exec_owned(bzpop(&second, &keys, 5.0, true), store.clone()));
+        tokio::time::sleep(Duration::from_millis(30)).await;
+
+        zadd_pairs(&writer, b"bk", &[("a", 1.0), ("b", 2.0)]).await;
+
+        // The longest-waiting client gets the lowest score.
+        let r1 = served_promptly(h1).await;
+        let r2 = served_promptly(h2).await;
+        assert_eq!(bzpop_member(&r1), Some(b"a".to_vec()));
+        assert_eq!(bzpop_member(&r2), Some(b"b".to_vec()));
+        assert_eq!(
+            exec(&writer, zcard(&writer, b"bk")).await,
+            RespValue::Integer(0)
+        );
+    }
+
+    /// A `ZADD` claims the waiter and then fails to commit, while another
+    /// `ZADD` commits a member in between. Released, the waiter must pop that
+    /// member rather than sleep on it.
+    #[tokio::test]
+    async fn released_claim_makes_blocked_pop_read_again() {
+        let store = test_store();
+        let registry = Arc::new(WatchRegistry::new());
+        let waiter = Session::new(store.clone(), registry.clone());
+        let writer = Session::new(store.clone(), registry);
+
+        let keys: Vec<&[u8]> = vec![b"bk"];
+        let handle = tokio::spawn(exec_owned(bzpop(&waiter, &keys, 5.0, true), store.clone()));
+        tokio::time::sleep(Duration::from_millis(30)).await;
+
+        // The failing writer claims the waiter inside its DbOp ...
+        let failing = zadd(
+            &writer,
+            b"bk",
+            &[Bytes::from_static(b"1"), Bytes::from_static(b"lost")],
+        );
+        let failing_tx = store.begin(true, TxIsolation::Snapshot).await.expect("tx");
+        let failing_outcome = failing.db_op.run(&*failing_tx).await.expect("ZADD ok");
+
+        // ... another commits a member, finding no waiter to claim ...
+        zadd_pairs(&writer, b"bk", &[("kept", 2.0)]).await;
+
+        // ... and the first never commits.
+        failing_tx.discard();
+        failing.db_op.release_claims(&failing_outcome);
+
+        let reply = served_promptly(handle).await;
+        assert_eq!(bzpop_member(&reply), Some(b"kept".to_vec()));
+        assert_eq!(
+            exec(&waiter, zcard(&waiter, b"bk")).await,
+            RespValue::Integer(0)
+        );
     }
 
     #[tokio::test]

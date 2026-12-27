@@ -499,17 +499,30 @@ async fn handle_connection<S: ClientStream>(
                                 // cancelled, least of all mid-write. `CLIENT
                                 // KILL` releases a blocked command the same
                                 // way; any other is closed once it finishes.
+                                // A command that wakes to write (a blocked
+                                // pop committing what it found) leaves the
+                                // blocked state first, and is not cancelled
+                                // until it parks again.
                                 let mut blocked = session.blocking_signal().arm();
                                 let replies = tokio::select! {
                                     replies = enqueue_command(&mut session, &args) => replies,
                                     () = async {
-                                        if blocked.wait_for(|b| *b).await.is_ok() {
-                                            tokio::select! {
-                                                () = framed.get_ref().peer_closed() => {}
-                                                () = client.killed() => {}
+                                        loop {
+                                            if blocked.wait_for(|b| *b).await.is_err() {
+                                                std::future::pending::<()>().await;
                                             }
-                                        } else {
-                                            std::future::pending::<()>().await;
+                                            tokio::select! {
+                                                biased;
+                                                closed = async {
+                                                    blocked.wait_for(|b| !*b).await.is_err()
+                                                } => {
+                                                    if closed {
+                                                        std::future::pending::<()>().await;
+                                                    }
+                                                }
+                                                () = framed.get_ref().peer_closed() => return,
+                                                () = client.killed() => return,
+                                            }
                                         }
                                     } => return Ok(()),
                                 };
