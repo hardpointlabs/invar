@@ -3600,6 +3600,117 @@
     "setup": [["EVAL", "return 'cached:' .. ARGV[1]", "0", "first"]]
   },
   {
+    "name": "SCRIPT LOAD replies the SHA1",
+    "command": ["SCRIPT", "LOAD", "return 1"],
+    "expected": "e0e1f9fabfc9d4800c877a703b823ac0578ff8db",
+    "type": "bulk_string",
+    "version": "7.2.0",
+    "description": "SCRIPT LOAD replies the script's SHA1 hex digest"
+  },
+  {
+    "name": "EVALSHA runs a script loaded by SCRIPT LOAD",
+    "command": ["EVALSHA", "0049f04d559a6679fc4e224908e9c64e43946540", "0", "x"],
+    "expected": "loaded:x",
+    "type": "bulk_string",
+    "version": "7.2.0",
+    "description": "A script cached by SCRIPT LOAD can be run by its SHA1",
+    "setup": [["SCRIPT", "LOAD", "return 'loaded:' .. ARGV[1]"]]
+  },
+  {
+    "name": "SCRIPT LOAD does not run the script",
+    "command": ["EXISTS", "script_load_norun"],
+    "expected": 0,
+    "type": "integer",
+    "version": "7.2.0",
+    "description": "SCRIPT LOAD compiles and caches the script without running it",
+    "setup": [["DEL", "script_load_norun"], ["SCRIPT", "LOAD", "redis.call('SET', 'script_load_norun', '1')"]]
+  },
+  {
+    "name": "SCRIPT LOAD rejects a script that doesn't compile",
+    "command": ["SCRIPT", "LOAD", "return +"],
+    "expected": "ERR Error compiling script",
+    "type": "error",
+    "version": "7.2.0",
+    "description": "A compile error replies the same error as EVAL"
+  },
+  {
+    "name": "EVALSHA inside MULTI runs a script loaded before it",
+    "command": ["EXEC"],
+    "expected": ["in-multi"],
+    "type": "array",
+    "version": "7.2.0",
+    "description": "Clients such as BullMQ's node-redis adapter load scripts up front and send EVALSHA inside MULTI with no EVAL fallback",
+    "setup": [["SCRIPT", "LOAD", "return 'in-multi'"], ["MULTI"], ["EVALSHA", "38fa1e594fbef2ce7096e385ebe81ea24e73cecb", "0"]]
+  },
+  {
+    "name": "EVALSHA inside MULTI runs a script loaded in the same MULTI",
+    "command": ["EXEC"],
+    "expected": ["f79b37f3c517c93b99dabc4f136fe332ebe42901", "same-multi"],
+    "type": "array",
+    "version": "7.2.0",
+    "description": "SCRIPT LOAD queued in a transaction caches its script for an EVALSHA queued after it",
+    "setup": [["MULTI"], ["SCRIPT", "LOAD", "return 'same-multi'"], ["EVALSHA", "f79b37f3c517c93b99dabc4f136fe332ebe42901", "0"]]
+  },
+  {
+    "name": "SCRIPT EXISTS reports each SHA1",
+    "command": ["SCRIPT", "EXISTS", "0fdb70b8794c5d14a6f1280b8227b9380aea0a05", "0000000000000000000000000000000000000000"],
+    "expected": [1, 0],
+    "type": "array",
+    "version": "7.2.0",
+    "description": "SCRIPT EXISTS replies 1 for a cached script and 0 for an unknown one",
+    "setup": [["SCRIPT", "LOAD", "return 'exists'"]]
+  },
+  {
+    "name": "SCRIPT EXISTS needs a SHA1",
+    "command": ["SCRIPT", "EXISTS"],
+    "expected": {"error": true},
+    "type": "error",
+    "version": "7.2.0",
+    "description": "SCRIPT EXISTS with no SHA1 is a wrong-arity error"
+  },
+  {
+    "name": "SCRIPT with an unknown subcommand",
+    "command": ["SCRIPT", "NOSUCH"],
+    "expected": "ERR unknown subcommand",
+    "type": "error",
+    "version": "7.2.0",
+    "description": "An unknown SCRIPT subcommand is an error"
+  },
+  {
+    "name": "SCRIPT FLUSH rejects an unknown mode",
+    "command": ["SCRIPT", "FLUSH", "NOSUCH"],
+    "expected": {"error": true},
+    "type": "error",
+    "version": "7.2.0",
+    "description": "SCRIPT FLUSH only accepts ASYNC or SYNC"
+  },
+  {
+    "name": "SCRIPT FLUSH replies OK",
+    "command": ["SCRIPT", "FLUSH", "SYNC"],
+    "expected": "OK",
+    "type": "simple_string",
+    "version": "7.2.0",
+    "description": "SCRIPT FLUSH empties the script cache"
+  },
+  {
+    "name": "SCRIPT FLUSH forgets loaded scripts",
+    "command": ["SCRIPT", "EXISTS", "8179ef0e89016649bdcd529f0224ed6529e4101e"],
+    "expected": [0],
+    "type": "array",
+    "version": "7.2.0",
+    "description": "A script loaded before SCRIPT FLUSH is no longer cached after it",
+    "setup": [["SCRIPT", "LOAD", "return 'flushed'"], ["SCRIPT", "FLUSH"]]
+  },
+  {
+    "name": "EVALSHA after SCRIPT FLUSH",
+    "command": ["EVALSHA", "8179ef0e89016649bdcd529f0224ed6529e4101e", "0"],
+    "expected": "NOSCRIPT",
+    "type": "error",
+    "version": "7.2.0",
+    "description": "EVALSHA can't run a script flushed from the cache",
+    "setup": [["SCRIPT", "LOAD", "return 'flushed'"], ["SCRIPT", "FLUSH", "ASYNC"]]
+  },
+  {
     "name": "EVAL reruns a script with new keys and arguments",
     "command": ["EVAL", "return KEYS[1] .. '=' .. ARGV[1]", "1", "k2", "v2"],
     "expected": "k2=v2",

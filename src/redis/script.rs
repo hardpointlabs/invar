@@ -41,7 +41,7 @@ use piccolo::{
 use sha1::{Digest, Sha1};
 
 use crate::commands::dispatch_command;
-use crate::common::op::{err_resp, DbError, DbOp, DbResult, QueuedOp, WireOp};
+use crate::common::op::{err_resp, wire_only_op, DbError, DbOp, DbResult, QueuedOp, WireOp};
 use crate::common::registry::{Claim, WatchRegistry};
 use crate::common::session::Session;
 use crate::common::store::RedisStore;
@@ -190,6 +190,11 @@ impl CompiledCache {
         self.bytes += size;
         self.entries.insert(sha1.to_owned(), (script.clone(), size));
         script
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.bytes = 0;
     }
 }
 
@@ -605,6 +610,109 @@ pub fn evalsha(
                 keys: None,
             }
         }
+    }
+}
+
+/// `SCRIPT LOAD script`: compiles `source` without running it and caches it,
+/// so `EVALSHA` can run it by the SHA1 hex digest this replies.
+///
+/// The script is compiled and cached when the command is dispatched, as
+/// `EVAL` caches its script, so an `EVALSHA` queued after it in the same
+/// `MULTI` finds it. A compile error replies the error `EVAL` gives and
+/// caches nothing. Inside `MULTI` that error discards the transaction, as a
+/// compile error in `EVAL` does.
+pub fn script_load(source: Bytes) -> QueuedOp {
+    let sha1 = sha1_hex(&source);
+    match compiled_script(&sha1, &source) {
+        Ok(_) => {
+            cache_script(&source);
+            let reply = RespValue::BulkString(Some(Bytes::from(sha1)));
+            wire_only_op(Box::new(ReplyWire(reply)), true)
+        }
+        Err(err) => QueuedOp {
+            db_op: Box::new(FailOp(format!(
+                "Error compiling script (new script): {err}"
+            ))),
+            wire_op: Box::new(ErrWire),
+            is_mutating: false,
+            allowed_in_tx: true,
+            abort_in_tx: false,
+            keys: None,
+        },
+    }
+}
+
+/// `SCRIPT EXISTS sha1 [sha1 ...]`: replies `1` or `0` for each digest,
+/// according to whether its script is cached.
+pub fn script_exists(sha1s: Vec<Bytes>) -> QueuedOp {
+    wire_only_op(Box::new(ScriptExistsWire { sha1s }), true)
+}
+
+/// `SCRIPT FLUSH [ASYNC|SYNC]`: empties the script cache and the
+/// compiled-script cache. Both modes flush synchronously.
+pub fn script_flush() -> QueuedOp {
+    wire_only_op(Box::new(ScriptFlushWire), true)
+}
+
+/// Replies a reply fixed when the command was dispatched.
+struct ReplyWire(RespValue);
+
+impl WireOp for ReplyWire {
+    fn reply(&self, _result: Result<DbResult, DbError>) -> RespValue {
+        self.0.clone()
+    }
+}
+
+/// Fails with an error found when the command was dispatched.
+struct FailOp(String);
+
+impl DbOp for FailOp {
+    fn run<'a>(&'a self, _tx: &'a dyn Tx) -> BoxFuture<'a, Result<DbResult, DbError>> {
+        Box::pin(async { Err(DbError::Redis(self.0.clone())) })
+    }
+}
+
+struct ErrWire;
+
+impl WireOp for ErrWire {
+    fn reply(&self, result: Result<DbResult, DbError>) -> RespValue {
+        match result {
+            Err(err) => err_resp(&err),
+            Ok(_) => RespValue::Error(Bytes::from_static(b"ERR internal error")),
+        }
+    }
+}
+
+struct ScriptExistsWire {
+    sha1s: Vec<Bytes>,
+}
+
+impl WireOp for ScriptExistsWire {
+    fn reply(&self, _result: Result<DbResult, DbError>) -> RespValue {
+        let cache = script_cache().lock().unwrap();
+        RespValue::Array(Some(
+            self.sha1s
+                .iter()
+                .map(|sha1| {
+                    let found = std::str::from_utf8(sha1).is_ok_and(|s| cache.contains_key(s));
+                    RespValue::Integer(i64::from(found))
+                })
+                .collect(),
+        ))
+    }
+}
+
+/// Flushes at reply time, so inside `MULTI` the flush happens at `EXEC`.
+struct ScriptFlushWire;
+
+impl WireOp for ScriptFlushWire {
+    fn reply(&self, _result: Result<DbResult, DbError>) -> RespValue {
+        script_cache().lock().unwrap().clear();
+        compiled_cache()
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        RespValue::SimpleString(Bytes::from_static(b"OK"))
     }
 }
 
