@@ -3172,6 +3172,159 @@
     "setup": [["DEL", "h_del_multi"], ["HSET", "h_del_multi", "a", "1", "b", "2", "c", "3"], ["HDEL", "h_del_multi", "a"]]
   },
   {
+    "name": "HGET WRONGTYPE",
+    "command": ["HGET", "h_wt_str", "f"],
+    "expected": "WRONGTYPE",
+    "type": "error",
+    "version": "2.0.0",
+    "description": "HGET on a key holding a string replies WRONGTYPE",
+    "setup": [["DEL", "h_wt_str"], ["SET", "h_wt_str", "v"]]
+  },
+  {
+    "name": "HMGET WRONGTYPE",
+    "command": ["HMGET", "h_wt_str", "f", "g"],
+    "expected": "WRONGTYPE",
+    "type": "error",
+    "version": "2.0.0",
+    "description": "HMGET on a key holding a string replies WRONGTYPE",
+    "setup": [["DEL", "h_wt_str"], ["SET", "h_wt_str", "v"]]
+  },
+  {
+    "name": "HGETALL WRONGTYPE",
+    "command": ["HGETALL", "h_wt_str"],
+    "expected": "WRONGTYPE",
+    "type": "error",
+    "version": "2.0.0",
+    "description": "HGETALL on a key holding a string replies WRONGTYPE",
+    "setup": [["DEL", "h_wt_str"], ["SET", "h_wt_str", "v"]]
+  },
+  {
+    "name": "HKEYS WRONGTYPE",
+    "command": ["HKEYS", "h_wt_str"],
+    "expected": "WRONGTYPE",
+    "type": "error",
+    "version": "2.0.0",
+    "description": "HKEYS on a key holding a string replies WRONGTYPE",
+    "setup": [["DEL", "h_wt_str"], ["SET", "h_wt_str", "v"]]
+  },
+  {
+    "name": "HVALS WRONGTYPE",
+    "command": ["HVALS", "h_wt_str"],
+    "expected": "WRONGTYPE",
+    "type": "error",
+    "version": "2.0.0",
+    "description": "HVALS on a key holding a string replies WRONGTYPE",
+    "setup": [["DEL", "h_wt_str"], ["SET", "h_wt_str", "v"]]
+  },
+  {
+    "name": "HEXISTS WRONGTYPE",
+    "command": ["HEXISTS", "h_wt_str", "f"],
+    "expected": "WRONGTYPE",
+    "type": "error",
+    "version": "2.0.0",
+    "description": "HEXISTS on a key holding a string replies WRONGTYPE",
+    "setup": [["DEL", "h_wt_str"], ["SET", "h_wt_str", "v"]]
+  },
+  {
+    "name": "HSTRLEN WRONGTYPE",
+    "command": ["HSTRLEN", "h_wt_str", "f"],
+    "expected": "WRONGTYPE",
+    "type": "error",
+    "version": "3.2.0",
+    "description": "HSTRLEN on a key holding a string replies WRONGTYPE",
+    "setup": [["DEL", "h_wt_str"], ["SET", "h_wt_str", "v"]]
+  },
+  {
+    "name": "HRANDFIELD WRONGTYPE",
+    "command": ["HRANDFIELD", "h_wt_str"],
+    "expected": "WRONGTYPE",
+    "type": "error",
+    "version": "6.2.0",
+    "description": "HRANDFIELD on a key holding a string replies WRONGTYPE",
+    "setup": [["DEL", "h_wt_str"], ["SET", "h_wt_str", "v"]]
+  },
+  {
+    "name": "HRANDFIELD with count WRONGTYPE",
+    "command": ["HRANDFIELD", "h_wt_str", "2", "WITHVALUES"],
+    "expected": "WRONGTYPE",
+    "type": "error",
+    "version": "6.2.0",
+    "description": "HRANDFIELD on a key holding a string replies WRONGTYPE",
+    "setup": [["DEL", "h_wt_str"], ["SET", "h_wt_str", "v"]]
+  },
+  {
+    "name": "HSCAN WRONGTYPE",
+    "command": ["HSCAN", "h_wt_str", "0"],
+    "expected": "WRONGTYPE",
+    "type": "error",
+    "version": "2.8.0",
+    "description": "HSCAN on a key holding a string replies WRONGTYPE",
+    "setup": [["DEL", "h_wt_str"], ["SET", "h_wt_str", "v"]]
+  },
+  {
+    "name": "HGET WRONGTYPE on a list",
+    "command": ["HGET", "h_wt_list", "f"],
+    "expected": "WRONGTYPE",
+    "type": "error",
+    "version": "2.0.0",
+    "description": "HGET on a key holding a list replies WRONGTYPE",
+    "setup": [["DEL", "h_wt_list"], ["RPUSH", "h_wt_list", "f"]]
+  },
+  {
+    "name": "HGET WRONGTYPE leaves the string intact",
+    "command": ["GET", "h_wt_keep"],
+    "expected": "v",
+    "type": "bulk_string",
+    "version": "2.0.0",
+    "description": "A hash read that fails with WRONGTYPE does not touch the key",
+    "setup": [["DEL", "h_wt_keep"], ["SET", "h_wt_keep", "v"], ["HGET", "h_wt_keep", "f"], ["HGETALL", "h_wt_keep"]]
+  },
+  {
+    "name": "INCR on a hash WRONGTYPE",
+    "command": ["INCR", "incr_wt_hash"],
+    "expected": "WRONGTYPE",
+    "type": "error",
+    "version": "1.0.0",
+    "description": "INCR on a hash replies WRONGTYPE, not a not-an-integer error",
+    "setup": [["DEL", "incr_wt_hash"], ["HSET", "incr_wt_hash", "f", "v"]]
+  },
+  {
+    "name": "INCRBY on a list WRONGTYPE",
+    "command": ["INCRBY", "incr_wt_list", "5"],
+    "expected": "WRONGTYPE",
+    "type": "error",
+    "version": "1.0.0",
+    "description": "INCRBY on a list replies WRONGTYPE, not a not-an-integer error",
+    "setup": [["DEL", "incr_wt_list"], ["RPUSH", "incr_wt_list", "1"]]
+  },
+  {
+    "name": "DECR on a set WRONGTYPE",
+    "command": ["DECR", "incr_wt_set"],
+    "expected": "WRONGTYPE",
+    "type": "error",
+    "version": "1.0.0",
+    "description": "DECR on a set replies WRONGTYPE, not a not-an-integer error",
+    "setup": [["DEL", "incr_wt_set"], ["SADD", "incr_wt_set", "1"]]
+  },
+  {
+    "name": "DECRBY on a hash WRONGTYPE",
+    "command": ["DECRBY", "incr_wt_hash", "2"],
+    "expected": "WRONGTYPE",
+    "type": "error",
+    "version": "1.0.0",
+    "description": "DECRBY on a hash replies WRONGTYPE, not a not-an-integer error",
+    "setup": [["DEL", "incr_wt_hash"], ["HSET", "incr_wt_hash", "f", "v"]]
+  },
+  {
+    "name": "INCR WRONGTYPE leaves the hash intact",
+    "command": ["HGET", "incr_wt_keep", "f"],
+    "expected": "v",
+    "type": "bulk_string",
+    "version": "2.0.0",
+    "description": "A failed INCR on a hash does not modify it",
+    "setup": [["DEL", "incr_wt_keep"], ["HSET", "incr_wt_keep", "f", "v"], ["INCR", "incr_wt_keep"]]
+  },
+  {
     "name": "SETBIT sets a bit to 1",
     "command": ["SETBIT", "bm_set1", "0", "1"],
     "expected": 0,

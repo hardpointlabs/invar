@@ -101,6 +101,24 @@ async fn read_sentinel(tx: &dyn Tx, public_key: &[u8]) -> Result<u32, DbError> {
     ))
 }
 
+/// Reads the hash sentinel and returns the prefix its fields live under, or
+/// `None` if the key does not exist. A key holding another type is
+/// `Err(DbError::WrongType)`. Read commands use it in place of
+/// [`resolve_prefix`] so they reply `WRONGTYPE` rather than reading the key as
+/// an empty hash.
+async fn resolve_hash_prefix(
+    tx: &dyn Tx,
+    public_key: &[u8],
+    legacy: &[u8],
+) -> Result<Option<ElementPrefix>, DbError> {
+    match tx.get(public_key).await {
+        Ok(item) if base_type(item.metadata()) != TYPE_HASH => Err(DbError::WrongType),
+        Ok(item) => Ok(Some(namespace::prefix_of(&item, legacy)?)),
+        Err(KvError::KeyNotFound) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// Writes the hash sentinel entry with hash metadata. `prefix` is the prefix
 /// the hash's fields are stored under; the sentinel records it when it is a
 /// namespace and keeps the key's TTL.
@@ -544,7 +562,11 @@ impl DbOp for HGetOp {
         let node_prefix = self.node_prefix.clone();
         let field = self.field.clone();
         Box::pin(async move {
-            let node_prefix = resolve_prefix(tx, &public_key, &node_prefix).await?;
+            let Some(node_prefix) = resolve_hash_prefix(tx, &public_key, &node_prefix).await?
+            else {
+                let result: DbResult = Box::new(None::<Vec<u8>>);
+                return Ok(result);
+            };
             let fk = field_key(&node_prefix, &field);
             match tx.get(&fk).await {
                 Ok(item) => {
@@ -573,7 +595,11 @@ impl DbOp for HMGetOp {
         let node_prefix = self.node_prefix.clone();
         let fields = self.fields.clone();
         Box::pin(async move {
-            let node_prefix = resolve_prefix(tx, &public_key, &node_prefix).await?;
+            let Some(node_prefix) = resolve_hash_prefix(tx, &public_key, &node_prefix).await?
+            else {
+                let result: DbResult = Box::new(vec![None::<Vec<u8>>; fields.len()]);
+                return Ok(result);
+            };
             let mut results: Vec<Option<Vec<u8>>> = Vec::with_capacity(fields.len());
             for field in &fields {
                 let fk = field_key(&node_prefix, field);
@@ -649,7 +675,11 @@ impl DbOp for HExistsOp {
         let node_prefix = self.node_prefix.clone();
         let field = self.field.clone();
         Box::pin(async move {
-            let node_prefix = resolve_prefix(tx, &public_key, &node_prefix).await?;
+            let Some(node_prefix) = resolve_hash_prefix(tx, &public_key, &node_prefix).await?
+            else {
+                let result: DbResult = Box::new(0i64);
+                return Ok(result);
+            };
             let fk = field_key(&node_prefix, &field);
             let exists = tx.get(&fk).await.is_ok();
             let result: DbResult = Box::new(if exists { 1i64 } else { 0i64 });
@@ -687,12 +717,10 @@ impl DbOp for HKeysOp {
         let public_key = self.public_key.clone();
         let node_prefix = self.node_prefix.clone();
         Box::pin(async move {
-            let node_prefix = resolve_prefix(tx, &public_key, &node_prefix).await?;
-            match tx.get(&public_key).await {
-                Ok(_) => {}
-                Err(KvError::KeyNotFound) => return no_op_result(),
-                Err(e) => return Err(e.into()),
-            }
+            let Some(node_prefix) = resolve_hash_prefix(tx, &public_key, &node_prefix).await?
+            else {
+                return no_op_result();
+            };
 
             let mut it = tx.new_prefix_iterator(&fields_prefix(&node_prefix)).await?;
             let mut keys: Vec<Vec<u8>> = Vec::new();
@@ -724,12 +752,10 @@ impl DbOp for HValsOp {
         let public_key = self.public_key.clone();
         let node_prefix = self.node_prefix.clone();
         Box::pin(async move {
-            let node_prefix = resolve_prefix(tx, &public_key, &node_prefix).await?;
-            match tx.get(&public_key).await {
-                Ok(_) => {}
-                Err(KvError::KeyNotFound) => return no_op_result(),
-                Err(e) => return Err(e.into()),
-            }
+            let Some(node_prefix) = resolve_hash_prefix(tx, &public_key, &node_prefix).await?
+            else {
+                return no_op_result();
+            };
 
             let mut it = tx.new_prefix_iterator(&fields_prefix(&node_prefix)).await?;
             let mut vals: Vec<Vec<u8>> = Vec::new();
@@ -761,12 +787,10 @@ impl DbOp for HGetAllOp {
         let public_key = self.public_key.clone();
         let node_prefix = self.node_prefix.clone();
         Box::pin(async move {
-            let node_prefix = resolve_prefix(tx, &public_key, &node_prefix).await?;
-            match tx.get(&public_key).await {
-                Ok(_) => {}
-                Err(KvError::KeyNotFound) => return no_op_result(),
-                Err(e) => return Err(e.into()),
-            }
+            let Some(node_prefix) = resolve_hash_prefix(tx, &public_key, &node_prefix).await?
+            else {
+                return no_op_result();
+            };
 
             let mut it = tx.new_prefix_iterator(&fields_prefix(&node_prefix)).await?;
             let mut pairs: Vec<Vec<u8>> = Vec::new();
@@ -907,15 +931,11 @@ impl DbOp for HRandFieldOp {
         let count = self.count.unwrap_or(1);
         let with_values = self.with_values;
         Box::pin(async move {
-            let node_prefix = resolve_prefix(tx, &public_key, &node_prefix).await?;
-            match tx.get(&public_key).await {
-                Ok(_) => {}
-                Err(KvError::KeyNotFound) => {
-                    let result: DbResult = Box::new(None::<Vec<Vec<u8>>>);
-                    return Ok(result);
-                }
-                Err(e) => return Err(e.into()),
-            }
+            let Some(node_prefix) = resolve_hash_prefix(tx, &public_key, &node_prefix).await?
+            else {
+                let result: DbResult = Box::new(None::<Vec<Vec<u8>>>);
+                return Ok(result);
+            };
 
             let mut it = tx.new_prefix_iterator(&fields_prefix(&node_prefix)).await?;
             let mut field_list: Vec<Vec<u8>> = Vec::new();
@@ -1005,7 +1025,11 @@ impl DbOp for HStrLenOp {
         let node_prefix = self.node_prefix.clone();
         let field = self.field.clone();
         Box::pin(async move {
-            let node_prefix = resolve_prefix(tx, &public_key, &node_prefix).await?;
+            let Some(node_prefix) = resolve_hash_prefix(tx, &public_key, &node_prefix).await?
+            else {
+                let result: DbResult = Box::new(0i64);
+                return Ok(result);
+            };
             let fk = field_key(&node_prefix, &field);
             match tx.get(&fk).await {
                 Ok(item) => {
@@ -1043,18 +1067,14 @@ impl DbOp for HScanOp {
         let cursor = self.cursor.clone();
         let count = self.count.max(0) as usize;
         Box::pin(async move {
-            let node_prefix = resolve_prefix(tx, &public_key, &node_prefix).await?;
-            match tx.get(&public_key).await {
-                Ok(_) => {}
-                Err(KvError::KeyNotFound) => {
-                    let result: DbResult = Box::new(HScanResult {
-                        cursor: Vec::new(),
-                        pairs: Vec::new(),
-                    });
-                    return Ok(result);
-                }
-                Err(e) => return Err(e.into()),
-            }
+            let Some(node_prefix) = resolve_hash_prefix(tx, &public_key, &node_prefix).await?
+            else {
+                let result: DbResult = Box::new(HScanResult {
+                    cursor: Vec::new(),
+                    pairs: Vec::new(),
+                });
+                return Ok(result);
+            };
 
             let start_offset = std::str::from_utf8(&cursor)
                 .ok()

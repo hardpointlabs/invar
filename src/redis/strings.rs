@@ -956,6 +956,9 @@ impl DbOp for IncrementOp {
                 }
                 Err(e) => return Err(e.into()),
             };
+            if item.metadata() != TYPE_STRING {
+                return Err(DbError::WrongType);
+            }
             let current = std::str::from_utf8(item.value())
                 .ok()
                 .and_then(|s| s.parse::<i64>().ok())
@@ -1461,7 +1464,7 @@ mod tests {
 
         seed_wrong_type(&session, b"wt").await;
         let err = exec_db_err(&session, increment(&session, b"wt", 1)).await;
-        assert_eq!(err, "ERR value is not an integer or out of range");
+        assert!(err.starts_with(b"WRONGTYPE"));
     }
 
     #[tokio::test]
