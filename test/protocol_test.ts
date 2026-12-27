@@ -98,6 +98,18 @@ class RawClient {
     return await this.read();
   }
 
+  /** Whether the server closes the connection within `ms`, unprompted. */
+  async closedWithin(ms: number): Promise<boolean> {
+    const chunk = new Uint8Array(1024);
+    const n = await Promise.race([
+      this.conn.read(chunk).catch(() => null),
+      new Promise<"open">((r) => setTimeout(() => r("open"), ms)),
+    ]);
+    if (n === "open") return false;
+    if (n === null) return true;
+    throw new Error(`unexpected bytes: ${JSON.stringify(decoder.decode(chunk.subarray(0, n)))}`);
+  }
+
   close(): void {
     try {
       this.conn.close();
@@ -408,5 +420,197 @@ Deno.test("node-redis receives pub/sub messages on RESP2 and RESP3", async () =>
       await sub.destroy();
       await pub.destroy();
     }
+  }
+});
+
+// ---------------------------------------------------------------------------
+// CLIENT KILL
+// ---------------------------------------------------------------------------
+
+/** The value of `field` in a CLIENT LIST / CLIENT INFO line. */
+function field(line: string, name: string): string {
+  const m = line.match(new RegExp(`(?:^|\\s)${name}=(\\S*)`));
+  assert(m, `no ${name}= in ${JSON.stringify(line)}`);
+  return m[1];
+}
+
+async function clientId(c: RawClient): Promise<string> {
+  return (await c.call("CLIENT", "ID")).slice(1, -2);
+}
+
+Deno.test("CLIENT KILL ID closes another connection, and SKIPME guards the caller", async () => {
+  const victim = await RawClient.connect();
+  const killer = await RawClient.connect();
+  try {
+    const victimId = await clientId(victim);
+    const killerId = await clientId(killer);
+    // SKIPME defaults to yes, so the caller can't match itself...
+    assertEquals(await killer.call("CLIENT", "KILL", "ID", killerId), ":0\r\n");
+    assertEquals(await killer.call("PING"), "+PONG\r\n");
+    // ...but kills anything else that matches.
+    assertEquals(await killer.call("CLIENT", "KILL", "ID", victimId), ":1\r\n");
+    assert(await victim.closedWithin(2000), "killed connection stayed open");
+    const list = await killer.call("CLIENT", "LIST");
+    assert(!list.includes(`id=${victimId} `), `killed client still listed: ${list}`);
+    // Nothing left to kill.
+    assertEquals(await killer.call("CLIENT", "KILL", "ID", victimId), ":0\r\n");
+  } finally {
+    victim.close();
+    killer.close();
+  }
+});
+
+Deno.test("CLIENT KILL SKIPME no lets a connection kill itself after replying", async () => {
+  await withClient(async (c) => {
+    const id = await clientId(c);
+    assertEquals(await c.call("CLIENT", "KILL", "ID", id, "SKIPME", "no"), ":1\r\n");
+    assert(await c.closedWithin(2000), "connection stayed open");
+  });
+});
+
+Deno.test("CLIENT KILL ip:port, the old form, replies OK and closes the connection", async () => {
+  const victim = await RawClient.connect();
+  const killer = await RawClient.connect();
+  try {
+    const addr = field(await victim.call("CLIENT", "INFO"), "addr");
+    assertEquals(await killer.call("CLIENT", "KILL", addr), "+OK\r\n");
+    assert(await victim.closedWithin(2000), "killed connection stayed open");
+    assertStringIncludes(await killer.call("CLIENT", "KILL", addr), "-ERR No such client");
+  } finally {
+    victim.close();
+    killer.close();
+  }
+});
+
+Deno.test("CLIENT KILL ADDR and LADDR match the peer and the server's own address", async () => {
+  const victim = await RawClient.connect();
+  const killer = await RawClient.connect();
+  try {
+    const info = await victim.call("CLIENT", "INFO");
+    const id = field(info, "id");
+    const laddr = field(info, "laddr");
+    assertEquals(laddr.split(":").pop(), String(PORT), `laddr should be the server's: ${info}`);
+    assertEquals(await killer.call("CLIENT", "KILL", "ID", id, "ADDR", "127.0.0.1:1"), ":0\r\n");
+    assertEquals(await killer.call("CLIENT", "KILL", "ID", id, "LADDR", "127.0.0.1:1"), ":0\r\n");
+    assertEquals(await killer.call("CLIENT", "KILL", "ID", id, "USER", "default"), ":1\r\n");
+    assert(await victim.closedWithin(2000), "killed connection stayed open");
+  } finally {
+    victim.close();
+    killer.close();
+  }
+});
+
+Deno.test("CLIENT KILL LADDR closes a connection by the address it reached", async () => {
+  const victim = await RawClient.connect();
+  const killer = await RawClient.connect();
+  try {
+    const info = await victim.call("CLIENT", "INFO");
+    const id = field(info, "id");
+    const addr = field(info, "addr");
+    const laddr = field(info, "laddr");
+    assertEquals(
+      await killer.call("CLIENT", "KILL", "ID", id, "ADDR", addr, "LADDR", laddr, "TYPE", "normal"),
+      ":1\r\n",
+    );
+    assert(await victim.closedWithin(2000), "killed connection stayed open");
+  } finally {
+    victim.close();
+    killer.close();
+  }
+});
+
+Deno.test("CLIENT LIST shows a blocked XREAD, and CLIENT KILL releases it", async () => {
+  // BullMQ's relay test finds its inbox connection by cmd=xread, then kills it.
+  const blocked = await RawClient.connect();
+  const killer = await RawClient.connect();
+  try {
+    await killer.call("DEL", "client_kill_stream");
+    const id = await clientId(blocked);
+    await blocked.send("XREAD", "BLOCK", "0", "STREAMS", "client_kill_stream", "$");
+    let line = "";
+    for (let i = 0; i < 100; i++) {
+      line = await clientListLine(killer, id);
+      if (line.includes(" flags=b ")) break;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assertEquals(field(line, "cmd"), "xread");
+    assertEquals(field(line, "flags"), "b");
+    assertEquals(field(await killer.call("CLIENT", "INFO"), "cmd"), "client|info");
+
+    assertEquals(await killer.call("CLIENT", "KILL", "ID", id), ":1\r\n");
+    assert(await blocked.closedWithin(2000), "blocked connection stayed open");
+  } finally {
+    blocked.close();
+    killer.close();
+  }
+});
+
+Deno.test("CLIENT KILL TYPE pubsub closes a subscribed connection", async () => {
+  const sub = await RawClient.connect();
+  const killer = await RawClient.connect();
+  try {
+    const id = await clientId(sub);
+    // Not yet subscribed: TYPE pubsub doesn't match it.
+    assertEquals(await killer.call("CLIENT", "KILL", "ID", id, "TYPE", "pubsub"), ":0\r\n");
+    await sub.call("SUBSCRIBE", "client_kill_ch");
+    const line = await clientListLine(killer, id);
+    assertEquals(field(line, "flags"), "P");
+    assertEquals(field(line, "cmd"), "subscribe");
+    assertEquals(await killer.call("CLIENT", "KILL", "ID", id, "TYPE", "normal"), ":0\r\n");
+    assertEquals(await killer.call("CLIENT", "KILL", "ID", id, "TYPE", "pubsub"), ":1\r\n");
+    assert(await sub.closedWithin(2000), "subscribed connection stayed open");
+  } finally {
+    sub.close();
+    killer.close();
+  }
+});
+
+Deno.test("CLIENT KILL inside MULTI takes effect at EXEC", async () => {
+  const victim = await RawClient.connect();
+  const killer = await RawClient.connect();
+  try {
+    const id = await clientId(victim);
+    assertEquals(await killer.call("MULTI"), "+OK\r\n");
+    assertEquals(await killer.call("CLIENT", "KILL", "ID", id), "+QUEUED\r\n");
+    assertEquals(await victim.call("PING"), "+PONG\r\n");
+    assertEquals(await killer.call("EXEC"), "*1\r\n:1\r\n");
+    assert(await victim.closedWithin(2000), "killed connection stayed open");
+
+    // A discarded transaction kills nobody.
+    const spared = await RawClient.connect();
+    try {
+      const sparedId = await clientId(spared);
+      await killer.call("MULTI");
+      await killer.call("CLIENT", "KILL", "ID", sparedId);
+      assertEquals(await killer.call("DISCARD"), "+OK\r\n");
+      assertEquals(await spared.call("PING"), "+PONG\r\n");
+    } finally {
+      spared.close();
+    }
+  } finally {
+    victim.close();
+    killer.close();
+  }
+});
+
+Deno.test("a killed BZPOPMIN leaves the next member for the next waiter", async () => {
+  const blocked = await RawClient.connect();
+  const other = await RawClient.connect();
+  try {
+    await other.call("DEL", "client_kill_zset");
+    const id = await clientId(blocked);
+    await blocked.send("BZPOPMIN", "client_kill_zset", "0");
+    for (let i = 0; i < 100; i++) {
+      if ((await clientListLine(other, id)).includes(" flags=b ")) break;
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    assertEquals(await other.call("CLIENT", "KILL", "ID", id), ":1\r\n");
+    assert(await blocked.closedWithin(2000), "blocked connection stayed open");
+    // The killed waiter is gone, so the member stays in the set.
+    assertEquals(await other.call("ZADD", "client_kill_zset", "1", "m"), ":1\r\n");
+    assertEquals(await other.call("ZCARD", "client_kill_zset"), ":1\r\n");
+  } finally {
+    blocked.close();
+    other.close();
   }
 });

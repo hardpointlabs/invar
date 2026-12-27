@@ -12,9 +12,9 @@ use kv::kv::{Entry, Error as KvError, TxIsolation, WriteHandle};
 use kv::stats::{TxCounters, TxStats};
 use smallvec::{smallvec, SmallVec};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
 use crate::common::op::{DbError, DbResult, NoOp, QueuedOp, WireOp};
@@ -98,6 +98,156 @@ impl BlockingSignal {
         self.0.send_replace(false);
         self.0.subscribe()
     }
+
+    /// Clears the signal once the command has finished, so the connection no
+    /// longer reports itself as blocked while it is idle.
+    pub fn disarm(&self) {
+        self.0.send_replace(false);
+    }
+
+    /// Whether the current command is parked waiting on a writer.
+    pub fn is_blocked(&self) -> bool {
+        *self.0.borrow()
+    }
+}
+
+/// Commands whose second argument names a subcommand. `CLIENT LIST` reports
+/// the last command of such a connection as `parent|sub`, as Redis 7 does.
+const CONTAINER_COMMANDS: &[&[u8]] = &[
+    b"acl",
+    b"client",
+    b"cluster",
+    b"command",
+    b"config",
+    b"function",
+    b"latency",
+    b"memory",
+    b"module",
+    b"object",
+    b"pubsub",
+    b"script",
+    b"slowlog",
+    b"xgroup",
+    b"xinfo",
+];
+
+/// Per-connection state shared by a connection's [`Session`] and its entry in
+/// the process-wide `CLIENT LIST` registry.
+///
+/// Everything here is updated by the connection itself and read (or, for the
+/// kill signal, raised) by other connections, so it lives behind an `Arc`
+/// rather than in the registry: refreshing a registry entry (after `CLIENT
+/// SETNAME`, `HELLO`, ...) replaces it wholesale, and recording the last
+/// command must not take the registry's global lock on every command.
+pub struct ClientState {
+    /// Raised by `CLIENT KILL`. The connection loop closes the connection
+    /// once it sees it, but never while a command is part-way through.
+    killed: watch::Sender<bool>,
+    /// The last command received, as `CLIENT LIST` reports it in `cmd=`.
+    last_cmd: Mutex<String>,
+    /// When the connection was accepted, for `age=`.
+    connected_at: Instant,
+    /// Milliseconds after `connected_at` that the last command arrived, for
+    /// `idle=`.
+    last_cmd_at_ms: AtomicU64,
+    /// Whether the connection is in subscribe mode (`CLIENT KILL TYPE
+    /// pubsub`, `flags=P`).
+    subscribed: AtomicBool,
+    /// The session's blocking signal, for `flags=b`.
+    blocking: BlockingSignal,
+}
+
+impl ClientState {
+    fn new(blocking: BlockingSignal) -> Self {
+        Self {
+            killed: watch::channel(false).0,
+            last_cmd: Mutex::new("NULL".to_string()),
+            connected_at: Instant::now(),
+            last_cmd_at_ms: AtomicU64::new(0),
+            subscribed: AtomicBool::new(false),
+            blocking,
+        }
+    }
+
+    /// Asks the connection to close. Returns `false` if it already had been.
+    pub fn kill(&self) -> bool {
+        !self.killed.send_replace(true)
+    }
+
+    /// Whether `CLIENT KILL` has asked the connection to close.
+    pub fn is_killed(&self) -> bool {
+        *self.killed.borrow()
+    }
+
+    /// Resolves once `CLIENT KILL` has asked the connection to close.
+    pub async fn killed(&self) {
+        let mut rx = self.killed.subscribe();
+        if rx.wait_for(|k| *k).await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+
+    /// Records `args` as the connection's last command.
+    pub fn record_command(&self, args: &[Bytes]) {
+        let Some(name) = args.first() else {
+            return;
+        };
+        let elapsed = self.connected_at.elapsed().as_millis() as u64;
+        self.last_cmd_at_ms.store(elapsed, Ordering::Relaxed);
+        // Anything but a printable ASCII character is replaced, so a command
+        // name can't break up its `CLIENT LIST` line.
+        fn push_lower(out: &mut String, bytes: &[u8]) {
+            out.extend(bytes.iter().map(|b| {
+                if b.is_ascii_graphic() {
+                    b.to_ascii_lowercase() as char
+                } else {
+                    '?'
+                }
+            }));
+        }
+        let mut cmd = self.last_cmd.lock().unwrap();
+        cmd.clear();
+        push_lower(&mut cmd, name);
+        if let Some(sub) = args.get(1) {
+            if CONTAINER_COMMANDS.contains(&cmd.as_bytes()) {
+                cmd.push('|');
+                push_lower(&mut cmd, sub);
+            }
+        }
+    }
+
+    /// The last command received (`NULL` before the first one).
+    pub fn last_cmd(&self) -> String {
+        self.last_cmd.lock().unwrap().clone()
+    }
+
+    /// Whole seconds since the connection was accepted.
+    pub fn age_secs(&self) -> u64 {
+        self.connected_at.elapsed().as_secs()
+    }
+
+    /// Whole seconds since the last command arrived (or since the connection
+    /// was accepted, before the first one).
+    pub fn idle_secs(&self) -> u64 {
+        let now = self.connected_at.elapsed().as_millis() as u64;
+        now.saturating_sub(self.last_cmd_at_ms.load(Ordering::Relaxed)) / 1000
+    }
+
+    /// Records whether the connection is in subscribe mode.
+    pub fn set_subscribed(&self, subscribed: bool) {
+        self.subscribed.store(subscribed, Ordering::Relaxed);
+    }
+
+    /// Whether the connection is in subscribe mode.
+    pub fn is_subscribed(&self) -> bool {
+        self.subscribed.load(Ordering::Relaxed)
+    }
+
+    /// Whether the connection's current command is blocked waiting on a
+    /// writer.
+    pub fn is_blocked(&self) -> bool {
+        self.blocking.is_blocked()
+    }
 }
 
 /// Prefix marking internal (non-user-accessible) keys.
@@ -152,6 +302,10 @@ pub struct Session {
     /// The peer address of the socket, reported by `CLIENT INFO`/`CLIENT
     /// LIST`. `None` when the session was built without a socket (tests).
     peer_addr: Option<std::net::SocketAddr>,
+    /// The server-side address of the socket, reported as `laddr`.
+    local_addr: Option<std::net::SocketAddr>,
+    /// State shared with this connection's `CLIENT LIST` entry.
+    client: Arc<ClientState>,
     /// The wire protocol negotiated with `HELLO`. The listener copies it onto
     /// the codec before sending each command's replies.
     protocol: Protocol,
@@ -201,6 +355,7 @@ impl Session {
         registry: Arc<WatchRegistry>,
         pubsub: Arc<PubSubRegistry>,
     ) -> Self {
+        let blocking = BlockingSignal::new();
         Self {
             id: NEXT_CONNECTION_ID.fetch_add(1, Ordering::Relaxed),
             current_db: 0,
@@ -216,11 +371,13 @@ impl Session {
             lib_name: String::new(),
             lib_ver: String::new(),
             peer_addr: None,
+            local_addr: None,
+            client: Arc::new(ClientState::new(blocking.clone())),
             protocol: Protocol::Resp2,
             store,
             registry,
             pubsub,
-            blocking: BlockingSignal::new(),
+            blocking,
             conflict_retry_count: DEFAULT_CONFLICT_RETRY_COUNT,
             analyze: None,
         }
@@ -318,6 +475,21 @@ impl Session {
     /// Records the peer address of the connection socket.
     pub fn set_peer_addr(&mut self, addr: std::net::SocketAddr) {
         self.peer_addr = Some(addr);
+    }
+
+    /// The server-side address of the connection socket, if known.
+    pub fn local_addr(&self) -> Option<std::net::SocketAddr> {
+        self.local_addr
+    }
+
+    /// Records the server-side address of the connection socket.
+    pub fn set_local_addr(&mut self, addr: std::net::SocketAddr) {
+        self.local_addr = Some(addr);
+    }
+
+    /// State shared with this connection's `CLIENT LIST` entry.
+    pub fn client_state(&self) -> Arc<ClientState> {
+        self.client.clone()
     }
 
     /// The wire protocol negotiated for this connection (RESP2 until the
@@ -847,6 +1019,32 @@ mod tests {
         fn reply(&self, _result: Result<DbResult, DbError>) -> RespValue {
             RespValue::SimpleString(Bytes::from_static(b"OK"))
         }
+    }
+
+    #[test]
+    fn last_command_names_subcommands_of_container_commands() {
+        let state = ClientState::new(BlockingSignal::new());
+        assert_eq!(state.last_cmd(), "NULL");
+        let args =
+            |a: &[&'static [u8]]| a.iter().map(|b| Bytes::from_static(b)).collect::<Vec<_>>();
+        state.record_command(&args(&[b"XREAD", b"BLOCK", b"0"]));
+        assert_eq!(state.last_cmd(), "xread");
+        state.record_command(&args(&[b"Client", b"LIST"]));
+        assert_eq!(state.last_cmd(), "client|list");
+        state.record_command(&args(&[b"CLIENT"]));
+        assert_eq!(state.last_cmd(), "client");
+        // Nothing that would split a CLIENT LIST line gets through.
+        state.record_command(&args(&[b"a b\nc"]));
+        assert_eq!(state.last_cmd(), "a?b?c");
+    }
+
+    #[test]
+    fn kill_reports_only_the_first_request() {
+        let state = ClientState::new(BlockingSignal::new());
+        assert!(!state.is_killed());
+        assert!(state.kill());
+        assert!(!state.kill());
+        assert!(state.is_killed());
     }
 
     #[test]

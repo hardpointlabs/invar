@@ -3779,6 +3779,94 @@
     "description": "CLIENT GETINFO LIB-VER returns the stored library version"
   },
   {
+    "name": "CLIENT KILL with no filter",
+    "command": ["CLIENT", "KILL"],
+    "expected": "wrong number of arguments for 'client|kill'",
+    "type": "error",
+    "version": "2.8.12",
+    "description": "CLIENT KILL needs an address or at least one filter"
+  },
+  {
+    "name": "CLIENT KILL ID matching nobody",
+    "command": ["CLIENT", "KILL", "ID", "999999999"],
+    "expected": 0,
+    "type": "integer",
+    "version": "2.8.12",
+    "description": "CLIENT KILL with filters replies how many connections it closed"
+  },
+  {
+    "name": "CLIENT KILL ID 0",
+    "command": ["CLIENT", "KILL", "ID", "0"],
+    "expected": "client-id should be greater than 0",
+    "type": "error",
+    "version": "2.8.12",
+    "description": "CLIENT KILL ID refuses an id below 1"
+  },
+  {
+    "name": "CLIENT KILL ID not a number",
+    "command": ["CLIENT", "KILL", "ID", "abc"],
+    "expected": "client-id should be greater than 0",
+    "type": "error",
+    "version": "2.8.12",
+    "description": "CLIENT KILL ID refuses an id that isn't a number"
+  },
+  {
+    "name": "CLIENT KILL unknown TYPE",
+    "command": ["CLIENT", "KILL", "TYPE", "foo"],
+    "expected": "Unknown client type 'foo'",
+    "type": "error",
+    "version": "2.8.12",
+    "description": "CLIENT KILL TYPE takes normal, master, replica, slave or pubsub"
+  },
+  {
+    "name": "CLIENT KILL TYPE master",
+    "command": ["CLIENT", "KILL", "TYPE", "master"],
+    "expected": 0,
+    "type": "integer",
+    "version": "2.8.12",
+    "description": "Invar has no replication links, so TYPE master matches nobody"
+  },
+  {
+    "name": "CLIENT KILL unknown USER",
+    "command": ["CLIENT", "KILL", "USER", "nobody"],
+    "expected": "No such user 'nobody'",
+    "type": "error",
+    "version": "2.8.12",
+    "description": "CLIENT KILL USER refuses a user that doesn't exist; default is the only one"
+  },
+  {
+    "name": "CLIENT KILL SKIPME without a value",
+    "command": ["CLIENT", "KILL", "ID", "1", "SKIPME"],
+    "expected": "syntax error",
+    "type": "error",
+    "version": "2.8.12",
+    "description": "Each CLIENT KILL filter takes a value"
+  },
+  {
+    "name": "CLIENT KILL SKIPME not yes or no",
+    "command": ["CLIENT", "KILL", "ID", "1", "SKIPME", "maybe"],
+    "expected": "syntax error",
+    "type": "error",
+    "version": "2.8.12",
+    "description": "CLIENT KILL SKIPME takes yes or no"
+  },
+  {
+    "name": "CLIENT KILL unknown filter",
+    "command": ["CLIENT", "KILL", "foo", "bar"],
+    "expected": "syntax error",
+    "type": "error",
+    "version": "2.8.12",
+    "description": "CLIENT KILL refuses a filter it doesn't know"
+  },
+  {
+    "name": "CLIENT KILL old form with no such client",
+    "command": ["CLIENT", "KILL", "127.0.0.1:1"],
+    "expected": "No such client",
+    "type": "error",
+    "version": "2.8.12",
+    "description": "The old CLIENT KILL ip:port form replies an error when nothing matches"
+  },
+  {
     "name": "SCAN empty MATCH returns no keys",
     "command": ["SCAN", "0", "MATCH", "invar_scan_a_*", "COUNT", "1000000"],
     "expected": ["0", []],
