@@ -2230,6 +2230,79 @@
     "setup": [["DEL", "zint_zpopmax"], ["ZADD", "zint_zpopmax", "1", "a", "2", "b"]]
   },
   {
+    "name": "ZPOPMAX with count replies highest score first",
+    "command": ["ZPOPMAX", "zint_zpopmax_count", "2"],
+    "expected": ["c", "3", "b", "2"],
+    "type": "array",
+    "expected_resp3": [["c", 3], ["b", 2]],
+    "type_resp3": "resp3",
+    "version": "5.0.0",
+    "description": "ZPOPMAX with a count replies members in descending score order, the order they are popped in",
+    "setup": [["DEL", "zint_zpopmax_count"], ["ZADD", "zint_zpopmax_count", "1", "a", "2", "b", "3", "c"]]
+  },
+  {
+    "name": "ZRANGEBYSCORE rejects a nan bound",
+    "command": ["ZRANGEBYSCORE", "znan", "nan", "+inf"],
+    "expected": "ERR min or max is not a float",
+    "type": "error",
+    "version": "1.0.0",
+    "description": "A nan min is not a valid score bound",
+    "setup": [["DEL", "znan"], ["ZADD", "znan", "1", "a", "2", "b", "3", "c"]]
+  },
+  {
+    "name": "ZREVRANGEBYSCORE rejects a nan bound",
+    "command": ["ZREVRANGEBYSCORE", "znan", "+inf", "nan"],
+    "expected": "ERR min or max is not a float",
+    "type": "error",
+    "version": "1.0.0",
+    "description": "A nan min is not a valid score bound",
+    "setup": [["DEL", "znan"], ["ZADD", "znan", "1", "a", "2", "b", "3", "c"]]
+  },
+  {
+    "name": "ZCOUNT rejects nan bounds",
+    "command": ["ZCOUNT", "znan", "nan", "nan"],
+    "expected": "ERR min or max is not a float",
+    "type": "error",
+    "version": "1.0.0",
+    "description": "nan is not a valid score bound",
+    "setup": [["DEL", "znan"], ["ZADD", "znan", "1", "a", "2", "b", "3", "c"]]
+  },
+  {
+    "name": "ZCOUNT rejects an exclusive nan bound",
+    "command": ["ZCOUNT", "znan", "(nan", "+inf"],
+    "expected": "ERR min or max is not a float",
+    "type": "error",
+    "version": "1.0.0",
+    "description": "(nan is not a valid score bound either",
+    "setup": [["DEL", "znan"], ["ZADD", "znan", "1", "a", "2", "b", "3", "c"]]
+  },
+  {
+    "name": "ZRANGE BYSCORE rejects a nan bound",
+    "command": ["ZRANGE", "znan", "-inf", "nan", "BYSCORE"],
+    "expected": "ERR min or max is not a float",
+    "type": "error",
+    "version": "1.0.0",
+    "description": "A nan max is not a valid score bound",
+    "setup": [["DEL", "znan"], ["ZADD", "znan", "1", "a", "2", "b", "3", "c"]]
+  },
+  {
+    "name": "ZREMRANGEBYSCORE rejects nan bounds",
+    "command": ["ZREMRANGEBYSCORE", "znan", "nan", "nan"],
+    "expected": "ERR min or max is not a float",
+    "type": "error",
+    "version": "1.0.0",
+    "description": "ZREMRANGEBYSCORE with nan bounds is an error and removes nothing",
+    "setup": [["DEL", "znan"], ["ZADD", "znan", "1", "a", "2", "b", "3", "c"]]
+  },
+  {
+    "name": "ZCARD after ZREMRANGEBYSCORE with nan bounds",
+    "command": ["ZCARD", "znan"],
+    "expected": 3,
+    "type": "integer",
+    "version": "1.0.0",
+    "description": "The rejected ZREMRANGEBYSCORE left every member in place"
+  },
+  {
     "name": "ZRANGEBYSCORE filters by score",
     "command": ["ZRANGEBYSCORE", "zint_zrbs", "2", "3"],
     "expected": ["b", "c"],
