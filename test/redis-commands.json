@@ -221,6 +221,48 @@
     "setup": [["SET", "gskey1", "newvalue"]]
   },
   {
+    "name": "GETSET on a hash",
+    "command": ["GETSET", "gs_wt_hash", "new"],
+    "expected": "WRONGTYPE",
+    "type": "error",
+    "version": "1.0.0",
+    "description": "GETSET on a key that isn't a string is an error",
+    "setup": [["DEL", "gs_wt_hash"], ["HSET", "gs_wt_hash", "f", "v"]]
+  },
+  {
+    "name": "TYPE after GETSET on a hash",
+    "command": ["TYPE", "gs_wt_hash"],
+    "expected": "hash",
+    "type": "simple_string",
+    "version": "1.0.0",
+    "description": "The failed GETSET left the hash in place"
+  },
+  {
+    "name": "HGET after GETSET on a hash",
+    "command": ["HGET", "gs_wt_hash", "f"],
+    "expected": "v",
+    "type": "bulk_string",
+    "version": "2.0.0",
+    "description": "The hash's fields are intact"
+  },
+  {
+    "name": "GETSET on a list",
+    "command": ["GETSET", "gs_wt_list", "new"],
+    "expected": "WRONGTYPE",
+    "type": "error",
+    "version": "1.0.0",
+    "description": "GETSET on a list is an error",
+    "setup": [["DEL", "gs_wt_list"], ["RPUSH", "gs_wt_list", "a", "b"]]
+  },
+  {
+    "name": "LRANGE after GETSET on a list",
+    "command": ["LRANGE", "gs_wt_list", "0", "-1"],
+    "expected": ["a", "b"],
+    "type": "array",
+    "version": "1.0.0",
+    "description": "The list is intact"
+  },
+  {
     "name": "STRLEN",
     "command": ["STRLEN", "testkey1"],
     "expected": 10,
@@ -254,6 +296,23 @@
     "version": "1.0.0",
     "description": "Get multiple keys",
     "setup": [["SET", "key1", "value1"], ["SET", "key2", "value2"]]
+  },
+  {
+    "name": "MGET on keys that aren't strings",
+    "command": ["MGET", "mg_wt_h", "mg_wt_l", "mg_wt_s", "mg_wt_z", "mg_wt_x", "mg_wt_str"],
+    "expected": [null, null, null, null, null, "v"],
+    "type": "array",
+    "version": "1.0.0",
+    "description": "MGET replies nil for a hash, list, set, sorted set or stream",
+    "setup": [
+      ["DEL", "mg_wt_h", "mg_wt_l", "mg_wt_s", "mg_wt_z", "mg_wt_x", "mg_wt_str"],
+      ["HSET", "mg_wt_h", "f", "v"],
+      ["RPUSH", "mg_wt_l", "a", "b"],
+      ["SADD", "mg_wt_s", "m"],
+      ["ZADD", "mg_wt_z", "1", "m"],
+      ["XADD", "mg_wt_x", "*", "f", "v"],
+      ["SET", "mg_wt_str", "v"]
+    ]
   },
   {
     "name": "GETDEL",

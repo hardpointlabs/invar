@@ -4,8 +4,10 @@
 //!
 //! Port of the Go `redis/keys` package. Most commands operate on the public
 //! key of whatever value type happens to be stored there and deliberately do
-//! **not** inspect the metadata byte (so `MGET` on a list key returns its raw
-//! stored bytes), mirroring Go. `DEL`/`UNLINK` are the exception: real Redis
+//! **not** inspect the metadata byte, mirroring Go. `MGET` is an exception:
+//! as in Redis, it replies nil for a key that doesn't hold a string, rather
+//! than leaking a compound value's internal sentinel bytes. `DEL`/`UNLINK` are
+//! another: real Redis
 //! frees the internal node keys of compound values when a key is removed, so
 //! `DEL` also clears the field/member/score index entries owned by a set,
 //! hash, or sorted set (see [`clear_compound_entries`]). `SCAN` iterates the
@@ -452,8 +454,11 @@ impl DbOp for MGetOp {
             let mut values = Vec::with_capacity(keys.len());
             for key in &keys {
                 match tx.get(key).await {
-                    Ok(item) => values.push(Some(item.value().to_vec())),
-                    Err(KvError::KeyNotFound) => values.push(None),
+                    // Redis replies nil for a key holding another type.
+                    Ok(item) if item.metadata() == ValueType::String as u8 => {
+                        values.push(Some(item.value().to_vec()))
+                    }
+                    Ok(_) | Err(KvError::KeyNotFound) => values.push(None),
                     Err(e) => return Err(e.into()),
                 }
             }

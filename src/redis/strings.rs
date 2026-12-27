@@ -542,6 +542,11 @@ impl DbOp for GetSetOp {
                 }
                 Err(e) => return Err(e.into()),
             };
+            // Check before writing: overwriting a compound value's sentinel
+            // would orphan its element entries.
+            if item.metadata() != TYPE_STRING {
+                return Err(DbError::WrongType);
+            }
             let old = item.value().to_vec();
             tx.set(Entry::new(key, value).metadata(TYPE_STRING))?;
             let result: DbResult = Box::new(Some(old));
@@ -1221,6 +1226,11 @@ mod tests {
 
         let reply = exec(&session, get_set(&session, b"missing", b"v")).await;
         assert_eq!(expect_bulk(&reply), None);
+
+        seed_wrong_type(&session, b"wt").await;
+        let err = exec_db_err(&session, get_set(&session, b"wt", b"new")).await;
+        assert!(err.starts_with(b"WRONGTYPE"));
+        assert_eq!(stored(&session, b"wt").await, Some(b"v".to_vec()));
     }
 
     #[tokio::test]
