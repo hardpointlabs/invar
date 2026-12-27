@@ -19,24 +19,27 @@
 //! before writing anything leaves nothing behind, and the script carries on
 //! and commits as in Redis.
 //!
-//! piccolo's [`Lua`] is `!Send` while the op's future must be `Send`, so the
-//! interpreter is created, run to completion, and dropped entirely within the
-//! synchronous section of `EvalOp::run` — before the future ever reaches an
-//! `.await`.
+//! piccolo's [`Lua`] is `!Send` while the op's future must be `Send`, so a
+//! script runs to completion within the synchronous section of `EvalOp::run`,
+//! before the future ever reaches an `.await`. Each thread keeps one idle
+//! interpreter for the next script, reset to its initial state after every
+//! run (see [`Interpreter`]).
 
-use std::cell::UnsafeCell;
+use std::cell::{RefCell, UnsafeCell};
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use gc_arena::Collect;
+use gc_arena::{Collect, Rootable};
 use piccolo::compiler::{compile_chunk, parse_chunk, CompiledPrototype, StringInterner};
+use piccolo::meta_ops::StringLib;
 use piccolo::Error as PicError;
 use piccolo::{
     Callback, CallbackReturn, Closure, CompilerError, Context, Executor, Fuel, FunctionPrototype,
-    Lua, Stack, Value,
+    Lua, Stack, StashedTable, Table, Value,
 };
 use sha1::{Digest, Sha1};
 
@@ -59,7 +62,13 @@ fn sha1_hex(data: &[u8]) -> String {
     let mut hasher = Sha1::new();
     hasher.update(data);
     let hash = hasher.finalize();
-    hash.iter().map(|b| format!("{:02x}", b)).collect()
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut hex = String::with_capacity(hash.len() * 2);
+    for b in hash {
+        hex.push(HEX[usize::from(b >> 4)] as char);
+        hex.push(HEX[usize::from(b & 0xf)] as char);
+    }
+    hex
 }
 
 /// Stores a script in the global cache, keyed by its SHA1 hex digest.
@@ -82,8 +91,7 @@ fn lookup_script(sha1: &str) -> Option<Bytes> {
 /// Unlike a [`piccolo::FunctionPrototype`], it holds no GC pointers: its
 /// strings are `Arc<[u8]>`, so it is `Send + Sync` and one compiled copy can be
 /// shared by every connection, whichever thread runs it. Each run converts it
-/// into a prototype inside that run's own fresh [`Lua`] arena, so scripts stay
-/// isolated from one another exactly as when every run compiled from source.
+/// into a new prototype inside the arena of the interpreter it runs on.
 type CompiledScript = CompiledPrototype<Arc<[u8]>>;
 
 /// Interns a script's strings as `Arc<[u8]>` while compiling it outside any
@@ -267,6 +275,187 @@ unsafe impl Sync for ScriptContext {}
 // We implement Collect with NEEDS_TRACE = false to satisfy piccolo's requirements.
 unsafe impl<'gc> Collect<'gc> for ScriptContext {
     const NEEDS_TRACE: bool = false;
+}
+
+/// The [`ScriptContext`] of the script an interpreter is running, which its
+/// `redis.call()` and `redis.pcall()` read. It is set only for the duration
+/// of a run, so a reused interpreter never sees an earlier run's transaction.
+#[derive(Default)]
+struct CurrentScript(RefCell<Option<Arc<ScriptContext>>>);
+
+impl CurrentScript {
+    fn set(&self, script: Option<Arc<ScriptContext>>) {
+        *self.0.borrow_mut() = script;
+    }
+
+    fn get<'gc>(&self, ctx: Context<'gc>) -> Result<Arc<ScriptContext>, PicError<'gc>> {
+        self.0.borrow().clone().ok_or_else(|| {
+            PicError::from(Value::String(
+                ctx.intern(b"redis.call() called outside of a script".as_slice()),
+            ))
+        })
+    }
+}
+
+// SAFETY: CurrentScript holds no GC pointers.
+unsafe impl<'gc> Collect<'gc> for CurrentScript {
+    const NEEDS_TRACE: bool = false;
+}
+
+/// A Lua interpreter with the stdlib and the Redis scripting API loaded,
+/// reused by the scripts that run on one thread.
+///
+/// Building an interpreter costs far more than most scripts take to run
+/// (piccolo compiles part of its `table` library from Lua source each time),
+/// so each thread keeps one between runs. Scripts must still not see one
+/// another: after every run, [`Interpreter::reset`] puts back every table the
+/// interpreter started with (the globals, each library table, and their
+/// metatables) exactly as they were, entry for entry, and drops everything a
+/// script added. Nothing else a script can reach survives a run: `KEYS`,
+/// `ARGV` and the script's closure are created per run, and the scripting
+/// API reaches the run's transaction only through `current`, which is
+/// cleared when the run ends.
+struct Interpreter {
+    lua: Lua,
+    current: Rc<CurrentScript>,
+    pristine: Vec<PristineTable>,
+}
+
+/// A table reachable from a fresh interpreter's globals, with private copies
+/// of its entries and metatable as they were before any script ran.
+struct PristineTable {
+    live: StashedTable,
+    /// The entries, keyed as in `live`, to look up keys a script may have
+    /// added.
+    entries: StashedTable,
+    /// The same entries as a flat sequence `k1, v1, k2, v2, ...`, which
+    /// reads faster than iterating `entries`.
+    flat: StashedTable,
+    /// How many entries `live` holds.
+    len: usize,
+    metatable: Option<StashedTable>,
+}
+
+thread_local! {
+    /// This thread's idle interpreter. A script takes it for the length of
+    /// its run, so a nested `EVAL` (through `redis.call()`) on the same
+    /// thread finds none and builds its own.
+    static IDLE_INTERPRETER: RefCell<Option<Interpreter>> = const { RefCell::new(None) };
+}
+
+impl Interpreter {
+    /// Restores every table to its state before the first run and collects
+    /// the run's garbage. Returns `false` if a table can't be restored, in
+    /// which case the interpreter must not run another script.
+    fn reset(&mut self) -> bool {
+        let pristine = &self.pristine;
+        let restored = self
+            .lua
+            .enter(|ctx| pristine.iter().all(|table| restore_table(ctx, table)));
+        // Free what the run allocated now, as dropping a per-run interpreter
+        // used to, instead of holding it until later runs allocate enough.
+        self.lua.gc_collect();
+        restored
+    }
+}
+
+/// Copies every table reachable from the globals (and the string library
+/// that string methods resolve through), following table keys, values and
+/// metatables.
+fn snapshot_tables<'gc>(ctx: Context<'gc>) -> Result<Vec<PristineTable>, PicError<'gc>> {
+    let mut seen: Vec<Table<'gc>> = Vec::new();
+    let mut pending = vec![ctx.globals(), ctx.singleton::<Rootable![StringLib<'_>]>().0];
+    while let Some(table) = pending.pop() {
+        if seen.contains(&table) {
+            continue;
+        }
+        seen.push(table);
+        pending.extend(table.metatable());
+        for (key, value) in table.iter() {
+            for v in [key, value] {
+                if let Value::Table(t) = v {
+                    pending.push(t);
+                }
+            }
+        }
+    }
+    seen.into_iter()
+        .map(|live| {
+            let entries = Table::new(&ctx);
+            let flat = Table::new(&ctx);
+            let mut len = 0;
+            for (key, value) in live.iter() {
+                let at = 2 * len as i64;
+                for (table, k, v) in [
+                    (entries, key, value),
+                    (flat, Value::Integer(at + 1), key),
+                    (flat, Value::Integer(at + 2), value),
+                ] {
+                    table.set_raw(&ctx, k, v).map_err(|e| {
+                        PicError::from(Value::String(ctx.intern(e.to_string().as_bytes())))
+                    })?;
+                }
+                len += 1;
+            }
+            Ok(PristineTable {
+                live: ctx.stash(live),
+                entries: ctx.stash(entries),
+                flat: ctx.stash(flat),
+                len,
+                metatable: live.metatable().map(|mt| ctx.stash(mt)),
+            })
+        })
+        .collect()
+}
+
+/// Puts `table`'s live table back as it was snapshotted, writing only the
+/// entries that differ.
+fn restore_table<'gc>(ctx: Context<'gc>, table: &PristineTable) -> bool {
+    let live = ctx.fetch(&table.live);
+    let flat = ctx.fetch(&table.flat);
+    let metatable = table.metatable.as_ref().map(|mt| ctx.fetch(mt));
+    if live.metatable() != metatable {
+        live.set_metatable(&ctx, metatable);
+    }
+    // Put back every original entry that was changed or removed.
+    for i in 0..table.len as i64 {
+        let key = flat.get_raw(Value::Integer(2 * i + 1));
+        let value = flat.get_raw(Value::Integer(2 * i + 2));
+        if !same_value(live.get_raw(key), value) && live.set_raw(&ctx, key, value).is_err() {
+            return false;
+        }
+    }
+    // `live` now holds every original entry, so it holds no others if it
+    // holds as many as it started with.
+    if live.iter().count() == table.len {
+        return true;
+    }
+    let entries = ctx.fetch(&table.entries);
+    let added: Vec<Value<'gc>> = live
+        .iter()
+        .filter(|(key, _)| entries.get_raw(*key).is_nil())
+        .map(|(key, _)| key)
+        .collect();
+    added
+        .into_iter()
+        .all(|key| live.set_raw(&ctx, key, Value::Nil).is_ok())
+}
+
+/// Raw equality (`rawequal`), except that a NaN equals itself, so an
+/// unchanged NaN entry isn't rewritten on every reset.
+fn same_value<'gc>(a: Value<'gc>, b: Value<'gc>) -> bool {
+    match (a, b) {
+        (Value::Nil, Value::Nil) => true,
+        (Value::Boolean(a), Value::Boolean(b)) => a == b,
+        (Value::Integer(a), Value::Integer(b)) => a == b,
+        (Value::Number(a), Value::Number(b)) => a.to_bits() == b.to_bits(),
+        (Value::String(a), Value::String(b)) => a == b,
+        (Value::Table(a), Value::Table(b)) => a == b,
+        (Value::Function(a), Value::Function(b)) => a == b,
+        (Value::Thread(a), Value::Thread(b)) => a == b,
+        (Value::UserData(a), Value::UserData(b)) => a == b,
+        _ => false,
+    }
 }
 
 /// Converts a piccolo `Value` to a `Bytes` for use as a Redis command argument.
@@ -544,11 +733,12 @@ pub fn eval(
     current_db: i32,
 ) -> QueuedOp {
     // Cache the script by its SHA1 digest so EVALSHA can find it later.
-    cache_script(&script);
+    let sha1 = cache_script(&script);
 
     QueuedOp {
         db_op: Box::new(EvalOp {
             script,
+            sha1,
             keys,
             argv,
             store,
@@ -580,6 +770,7 @@ pub fn evalsha(
             QueuedOp {
                 db_op: Box::new(EvalOp {
                     script,
+                    sha1: sha1_str,
                     keys,
                     argv,
                     store,
@@ -642,6 +833,9 @@ struct EvalOutcome {
 
 struct EvalOp {
     script: Bytes,
+    /// The SHA1 hex digest of `script`, worked out once when the command is
+    /// parsed rather than on every run.
+    sha1: String,
     keys: Vec<Bytes>,
     argv: Vec<Bytes>,
     store: Arc<dyn RedisStore>,
@@ -655,7 +849,7 @@ impl DbOp for EvalOp {
     fn run<'a>(&'a self, tx: &'a dyn Tx) -> BoxFuture<'a, Result<DbResult, DbError>> {
         let keys = self.keys.clone();
         let argv = self.argv.clone();
-        let sha1 = sha1_hex(&self.script);
+        let sha1 = self.sha1.clone();
         let hint = String::from_utf8_lossy(&self.script[..self.script.len().min(48)])
             .replace('\n', " ")
             .to_string();
@@ -714,89 +908,29 @@ impl WireOp for EvalWire {
     }
 }
 
-/// Runs `script` once and converts its return value to [`EvalResult`], mapping
-/// compile and runtime failures to the messages Redis emits.
-///
-/// Returns the script's reply plus any `XADD`/`ZADD` claims it made. A claim
-/// must only be woken after the transaction that ran this script commits, so
-/// the caller (`[`EvalOp`]`/`[`EvalWire`]`) accepts the claims and wakes them
-/// from its post-commit reply.
-///
-/// The `op`'s store, registry and DB, along with `tx`, are used to create the
-/// `redis.call()` / `redis.pcall()` functions available to the script. The keys
-/// those calls write are left in `op.written_keys`.
-fn run_script(op: &EvalOp, sha1: &str, tx: &dyn Tx) -> Result<(EvalResult, Vec<Claim>), DbError> {
-    let EvalOp {
-        script,
-        keys,
-        argv,
-        store,
-        registry,
-        current_db,
-        written_keys,
-    } = op;
-    // Compile the script, or reuse its cached compiled form. A failure here
-    // is a syntax error, distinct from a runtime error.
-    let compiled = compiled_script(sha1, script)
-        .map_err(|err| DbError::Redis(format!("Error compiling script (new script): {err}")))?;
+/// Builds an interpreter with the core stdlib and the Redis scripting
+/// API: the `redis` table (`call`, `pcall`, `error_reply`,
+/// `status_reply`), the Lua 5.1 `tonumber` and `unpack` globals, and the
+/// `cmsgpack` and `cjson` tables. `redis.call()` and `redis.pcall()` run
+/// against the [`ScriptContext`] that `current` holds during a run.
+fn new_interpreter() -> Result<Interpreter, piccolo::ExternError> {
     let mut lua = Lua::core();
-
-    // Bind the compiled code into this run's fresh arena, with the globals
-    // table as `_ENV` as `Closure::load` does, stashing the closure so it
-    // survives the arena exit.
-    let closure = lua
-        .try_enter(|ctx| {
-            let proto = FunctionPrototype::from_compiled_map_strings(
-                &ctx,
-                ctx.intern(b"<anonymous>"),
-                &compiled,
-                |s| ctx.intern(s),
-            );
-            Ok(ctx.stash(Closure::new(&ctx, proto, Some(ctx.globals()))?))
-        })
-        .map_err(|err| {
-            DbError::Redis(format!(
-                "Error compiling script (new script): {}",
-                static_error_message(&err)
-            ))
-        })?;
-
-    // Create the script context for redis.call() support
-    let script_ctx = Arc::new(ScriptContext {
-        tx: UnsafeCell::new(Some(tx as *const dyn Tx)),
-        store: store.clone(),
-        registry: registry.clone(),
-        current_db: *current_db,
-        deferred_claims: Mutex::new(Vec::new()),
-        written_keys: Mutex::default(),
-        failed_after_write: Mutex::default(),
-    });
-
-    let outcome = lua.try_enter(|ctx| {
-        let closure = ctx.fetch(&closure);
-        let keys_table = table_from_slice(ctx, keys)?;
-        let argv_table = table_from_slice(ctx, argv)?;
-        ctx.set_global("KEYS", keys_table);
-        ctx.set_global("ARGV", argv_table);
-
+    let current = Rc::new(CurrentScript::default());
+    let pristine = lua.try_enter(|ctx| {
         // Create the redis table with call() and pcall()
         let redis_table = piccolo::Table::new(&ctx);
 
         // Create the call function
-        let call_script_ctx = script_ctx.clone();
-        let call_fn = Callback::from_fn_with(
-            &ctx,
-            call_script_ctx,
-            |script_ctx, ctx, _exec, mut stack| match execute_redis_call(
-                ctx, &mut stack, script_ctx,
-            ) {
-                Ok(value) => {
-                    stack.push_back(value);
-                    Ok(CallbackReturn::Return)
+        let call_fn =
+            Callback::from_fn_with(&ctx, current.clone(), |current, ctx, _exec, mut stack| {
+                match execute_redis_call(ctx, &mut stack, &*current.get(ctx)?) {
+                    Ok(value) => {
+                        stack.push_back(value);
+                        Ok(CallbackReturn::Return)
+                    }
+                    Err(err) => Err(err),
                 }
-                Err(err) => Err(err),
-            },
-        );
+            });
         let call_key = Value::from(ctx.intern(b"call"));
         redis_table
             .set_raw(&ctx, call_key, call_fn.into())
@@ -805,33 +939,29 @@ fn run_script(op: &EvalOp, sha1: &str, tx: &dyn Tx) -> Result<(EvalResult, Vec<C
         // Create the pcall function. Unlike Lua's own `pcall`, it returns just
         // the reply, as `call` does; an error is returned as `{err = msg}`
         // instead of being raised.
-        let pcall_script_ctx = script_ctx.clone();
-        let pcall_fn = Callback::from_fn_with(
-            &ctx,
-            pcall_script_ctx,
-            |script_ctx, ctx, _exec, mut stack| match execute_redis_call(
-                ctx, &mut stack, script_ctx,
-            ) {
-                Ok(value) => {
-                    stack.push_back(value);
-                    Ok(CallbackReturn::Return)
+        let pcall_fn =
+            Callback::from_fn_with(&ctx, current.clone(), |current, ctx, _exec, mut stack| {
+                match execute_redis_call(ctx, &mut stack, &*current.get(ctx)?) {
+                    Ok(value) => {
+                        stack.push_back(value);
+                        Ok(CallbackReturn::Return)
+                    }
+                    Err(err) => {
+                        let msg = match err {
+                            PicError::Lua(val) => match val.0 {
+                                Value::String(s) => s.as_bytes().to_vec(),
+                                other => other.display().to_string().into_bytes(),
+                            },
+                            PicError::Runtime(val) => val.0.to_string().into_bytes(),
+                        };
+                        // An argument that can't be converted leaves the call's
+                        // arguments on the stack, ahead of the return value.
+                        stack.clear();
+                        stack.push_back(reply_table(ctx, b"err", &msg));
+                        Ok(CallbackReturn::Return)
+                    }
                 }
-                Err(err) => {
-                    let msg = match err {
-                        PicError::Lua(val) => match val.0 {
-                            Value::String(s) => s.as_bytes().to_vec(),
-                            other => other.display().to_string().into_bytes(),
-                        },
-                        PicError::Runtime(val) => val.0.to_string().into_bytes(),
-                    };
-                    // An argument that can't be converted leaves the call's
-                    // arguments on the stack, ahead of the return value.
-                    stack.clear();
-                    stack.push_back(reply_table(ctx, b"err", &msg));
-                    Ok(CallbackReturn::Return)
-                }
-            },
-        );
+            });
         let pcall_key = Value::from(ctx.intern(b"pcall"));
         redis_table
             .set_raw(&ctx, pcall_key, pcall_fn.into())
@@ -1034,8 +1164,102 @@ fn run_script(op: &EvalOp, sha1: &str, tx: &dyn Tx) -> Result<(EvalResult, Vec<C
             .map_err(|e| PicError::from(Value::String(ctx.intern(e.to_string().as_bytes()))))?;
         ctx.set_global("cjson", cjson_table);
 
+        snapshot_tables(ctx)
+    })?;
+    Ok(Interpreter {
+        lua,
+        current,
+        pristine,
+    })
+}
+
+/// Runs `script` once and converts its return value to [`EvalResult`], mapping
+/// compile and runtime failures to the messages Redis emits.
+///
+/// Returns the script's reply plus any `XADD`/`ZADD` claims it made. A claim
+/// must only be woken after the transaction that ran this script commits, so
+/// the caller (`[`EvalOp`]`/`[`EvalWire`]`) accepts the claims and wakes them
+/// from its post-commit reply.
+///
+/// The `op`'s store, registry and DB, along with `tx`, are used to create the
+/// `redis.call()` / `redis.pcall()` functions available to the script. The keys
+/// those calls write are left in `op.written_keys`.
+fn run_script(op: &EvalOp, sha1: &str, tx: &dyn Tx) -> Result<(EvalResult, Vec<Claim>), DbError> {
+    let EvalOp {
+        script,
+        sha1: _,
+        keys,
+        argv,
+        store,
+        registry,
+        current_db,
+        written_keys,
+    } = op;
+    // Compile the script, or reuse its cached compiled form. A failure here
+    // is a syntax error, distinct from a runtime error.
+    let compiled = compiled_script(sha1, script)
+        .map_err(|err| DbError::Redis(format!("Error compiling script (new script): {err}")))?;
+    let mut interpreter = match IDLE_INTERPRETER.with(|idle| idle.borrow_mut().take()) {
+        Some(interpreter) => interpreter,
+        None => new_interpreter().map_err(|err| {
+            DbError::Redis(format!(
+                "Error running script (new script): {}",
+                static_error_message(&err)
+            ))
+        })?,
+    };
+
+    // Bind the compiled code into the interpreter's arena, with the globals
+    // table as `_ENV` as `Closure::load` does, stashing the closure so it
+    // survives the arena exit.
+    let closure = interpreter
+        .lua
+        .try_enter(|ctx| {
+            let proto = FunctionPrototype::from_compiled_map_strings(
+                &ctx,
+                ctx.intern(b"<anonymous>"),
+                &compiled,
+                |s| ctx.intern(s),
+            );
+            Ok(ctx.stash(Closure::new(&ctx, proto, Some(ctx.globals()))?))
+        })
+        .map_err(|err| {
+            DbError::Redis(format!(
+                "Error compiling script (new script): {}",
+                static_error_message(&err)
+            ))
+        })?;
+
+    // Create the script context for redis.call() support
+    let script_ctx = Arc::new(ScriptContext {
+        tx: UnsafeCell::new(Some(tx as *const dyn Tx)),
+        store: store.clone(),
+        registry: registry.clone(),
+        current_db: *current_db,
+        deferred_claims: Mutex::new(Vec::new()),
+        written_keys: Mutex::default(),
+        failed_after_write: Mutex::default(),
+    });
+
+    interpreter.current.set(Some(script_ctx.clone()));
+    let outcome = interpreter.lua.try_enter(|ctx| {
+        let closure = ctx.fetch(&closure);
+        let keys_table = table_from_slice(ctx, keys)?;
+        let argv_table = table_from_slice(ctx, argv)?;
+        ctx.set_global("KEYS", keys_table);
+        ctx.set_global("ARGV", argv_table);
         run_executor(ctx, closure)
     });
+    interpreter.current.set(None);
+    drop(closure);
+    // Undo whatever the script changed before the next script runs. An
+    // interpreter that can't be restored is dropped rather than reused; one
+    // a nested `EVAL` put back first is kept instead of this one.
+    if interpreter.reset() {
+        IDLE_INTERPRETER.with(|idle| {
+            idle.borrow_mut().get_or_insert(interpreter);
+        });
+    }
 
     // Replaces whatever an earlier attempt at this transaction recorded. A
     // failed script's writes count too: inside `EXEC` they still commit.
@@ -2164,6 +2388,128 @@ mod tests {
         ))
         .await;
         assert_eq!(expect_bulk(&reply).as_deref(), Some(b"nested!".as_slice()));
+    }
+
+    /// Runs each script in turn on this test's thread, which reuses one
+    /// interpreter, and returns their replies.
+    async fn exec_all(scripts: &[(&str, &[&str])]) -> Vec<RespValue> {
+        let mut replies = Vec::new();
+        for (script, keys) in scripts {
+            replies.push(exec(eval_op(script, keys, &[])).await);
+        }
+        replies
+    }
+
+    #[tokio::test]
+    async fn a_global_set_by_a_script_is_gone_in_the_next_run() {
+        let replies = exec_all(&[("leaked = 'yes' return 1", &[]), ("return leaked", &[])]).await;
+        assert_eq!(expect_bulk(&replies[1]), None);
+    }
+
+    #[tokio::test]
+    async fn keys_of_an_earlier_run_are_gone() {
+        let replies = exec_all(&[("return #KEYS", &["a", "b"]), ("return #KEYS", &[])]).await;
+        assert_eq!(expect_integer(&replies[0]), 2);
+        assert_eq!(expect_integer(&replies[1]), 0);
+    }
+
+    #[tokio::test]
+    async fn library_changes_are_undone_between_runs() {
+        let replies = exec_all(&[
+            (
+                "string.upper = function() return 'hacked' end \
+                 string.extra = 1 table.insert = nil math.pi = 3 \
+                 rawset(redis, 'call', nil) cjson.encode = nil \
+                 return 1",
+                &[],
+            ),
+            (
+                "return {string.upper('a'), ('b'):upper(), tostring(string.extra), \
+                 type(table.insert), tostring(math.pi > 3.14), type(redis.call), \
+                 type(cjson.encode)}",
+                &[],
+            ),
+        ])
+        .await;
+        assert_eq!(expect_integer(&replies[0]), 1);
+        let items = expect_array(&replies[1]);
+        let bulks: Vec<_> = items.iter().map(|r| expect_bulk(r).unwrap()).collect();
+        assert_eq!(
+            bulks,
+            ["A", "B", "nil", "function", "true", "function", "function"]
+                .map(|s| Bytes::from_static(s.as_bytes()))
+        );
+    }
+
+    #[tokio::test]
+    async fn replaced_and_cleared_globals_come_back() {
+        let replies = exec_all(&[
+            (
+                "string = nil redis = nil tonumber = nil math = {} return 1",
+                &[],
+            ),
+            (
+                "return {type(string), type(redis), tonumber('7'), type(math.floor)}",
+                &[],
+            ),
+        ])
+        .await;
+        assert_eq!(expect_integer(&replies[0]), 1);
+        let items = expect_array(&replies[1]);
+        assert_eq!(expect_bulk(&items[0]).as_deref(), Some(b"table".as_slice()));
+        assert_eq!(expect_bulk(&items[1]).as_deref(), Some(b"table".as_slice()));
+        assert_eq!(expect_integer(&items[2]), 7);
+        assert_eq!(
+            expect_bulk(&items[3]).as_deref(),
+            Some(b"function".as_slice())
+        );
+    }
+
+    #[tokio::test]
+    async fn metatables_set_by_a_script_are_removed() {
+        let replies = exec_all(&[
+            (
+                "setmetatable(_ENV, {__index = function() return 'ghost' end}) \
+                 setmetatable(string, {__index = function() return 'ghost' end}) \
+                 return 1",
+                &[],
+            ),
+            (
+                "return {tostring(undefined_name), tostring(string.nope)}",
+                &[],
+            ),
+        ])
+        .await;
+        assert_eq!(expect_integer(&replies[0]), 1);
+        let items = expect_array(&replies[1]);
+        assert_eq!(expect_bulk(&items[0]).as_deref(), Some(b"nil".as_slice()));
+        assert_eq!(expect_bulk(&items[1]).as_deref(), Some(b"nil".as_slice()));
+    }
+
+    #[tokio::test]
+    async fn a_failed_run_leaves_nothing_behind() {
+        let replies = exec_all(&[
+            ("leaked = 1 string.upper = nil error('boom')", &[]),
+            ("return {tostring(leaked), string.upper('a')}", &[]),
+        ])
+        .await;
+        expect_error_contains(&replies[0], "boom");
+        let items = expect_array(&replies[1]);
+        assert_eq!(expect_bulk(&items[0]).as_deref(), Some(b"nil".as_slice()));
+        assert_eq!(expect_bulk(&items[1]).as_deref(), Some(b"A".as_slice()));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_nested_eval_does_not_share_the_outer_scripts_globals() {
+        let reply = exec(eval_op(
+            "outer_only = 1 \
+             return redis.call('EVAL', 'inner_only = 1 return tostring(outer_only)', 0) \
+                 .. ' ' .. tostring(inner_only)",
+            &[],
+            &[],
+        ))
+        .await;
+        assert_eq!(expect_bulk(&reply).as_deref(), Some(b"nil nil".as_slice()));
     }
 
     /// Runs `args` through `session` as a client would send them.
