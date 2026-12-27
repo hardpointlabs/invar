@@ -433,8 +433,9 @@ async fn read_score_bounds(
     if limit == Some(0) {
         return Ok(Vec::new());
     }
-    // A NaN bound compares false with every score, so it cannot bound the
-    // read: read everything and let `score_in_range` decide, as before.
+    // `parse_float_bound` rejects a NaN bound, but one would compare false
+    // with every score and so could not bound the read: read everything and
+    // let `score_in_range` decide.
     let seekable = !min.0.is_nan() && !max.0.is_nan();
     let scores = seekable.then_some((min.0, max.0));
     let mut skip = offset;
@@ -593,7 +594,9 @@ fn range_indexes(n: usize, start: i64, stop: i64) -> Option<(usize, usize)> {
 }
 
 /// Parses a score bound: `+inf`/`-inf` or `(val` for exclusive. Mirrors Go's
-/// `parseFloatBound`.
+/// `parseFloatBound`. A NaN bound is rejected, as in Redis: it would compare
+/// false with every score, and matching every member on `nan nan` would let
+/// `ZREMRANGEBYSCORE` empty the set.
 fn parse_float_bound(s: &str) -> Result<(f64, bool), DbError> {
     if s == "+inf" || s == "inf" {
         return Ok((f64::INFINITY, false));
@@ -601,15 +604,13 @@ fn parse_float_bound(s: &str) -> Result<(f64, bool), DbError> {
     if s == "-inf" {
         return Ok((f64::NEG_INFINITY, false));
     }
-    if let Some(rest) = s.strip_prefix('(') {
-        return match rest.parse::<f64>() {
-            Ok(val) => Ok((val, true)),
-            Err(_) => Err(DbError::Redis("min or max is not a float".into())),
-        };
-    }
-    match s.parse::<f64>() {
-        Ok(val) => Ok((val, false)),
-        Err(_) => Err(DbError::Redis("min or max is not a float".into())),
+    let (num, exclusive) = match s.strip_prefix('(') {
+        Some(rest) => (rest, true),
+        None => (s, false),
+    };
+    match num.parse::<f64>() {
+        Ok(val) if !val.is_nan() => Ok((val, exclusive)),
+        _ => Err(DbError::Redis("min or max is not a float".into())),
     }
 }
 
@@ -2340,7 +2341,7 @@ impl DbOp for ZPopOp {
             let node = node.resolved(tx).await?;
             let card = zset_count(tx, &node.public_key).await?.unwrap_or(0);
             let mut want = count.min(card as usize);
-            let mut popped = if want == 0 {
+            let popped = if want == 0 {
                 Vec::new()
             } else {
                 read_score_range(tx, &node, None, want_min, |_| {
@@ -2353,10 +2354,8 @@ impl DbOp for ZPopOp {
                 })
                 .await?
             };
-            if !want_min {
-                // Replied in ascending order, as before.
-                popped.reverse();
-            }
+            // Replied in pop order: ascending for ZPOPMIN, descending for
+            // ZPOPMAX, as in Redis.
             // Rewrites (or, when empty, deletes) the sentinel even when
             // nothing was popped, as the full-read version did.
             remove_entries(tx, &node, card, &popped).await?;
@@ -4297,7 +4296,7 @@ mod tests {
         ];
         const BOUNDS: &[&str] = &[
             "-inf", "+inf", "-2.5", "(-2.5", "-1", "(-1", "-0", "(-0", "0", "(0", "1", "(1", "1.5",
-            "2", "(2", "3.5", "(3.5", "nan",
+            "2", "(2", "3.5", "(3.5",
         ];
         const INDEXES: &[i64] = &[0, 1, 2, 3, 5, 8, 20, -1, -2, -3, -5, -20];
         const LIMITS: &[i64] = &[-1, 0, 1, 2, 3, 7, 30];
@@ -4409,10 +4408,10 @@ mod tests {
                         let (gone, left) = if min {
                             (model[..n].to_vec(), model[n..].to_vec())
                         } else {
-                            (
-                                model[model.len() - n..].to_vec(),
-                                model[..model.len() - n].to_vec(),
-                            )
+                            // Highest score first, the order ZPOPMAX pops in.
+                            let mut gone = model[model.len() - n..].to_vec();
+                            gone.reverse();
+                            (gone, model[..model.len() - n].to_vec())
                         };
                         let op = if min {
                             zpopmin(&session, key, Some(count))
