@@ -11,7 +11,7 @@ pub mod store;
 
 pub use op::{DbError, DbOp, DbResult, QueuedOp, WireOp};
 pub use registry::{BlockResult, Claim, PopResult, StreamResult, WaitKind, WatchRegistry};
-pub use session::{BlockingSignal, Session, SessionError};
+pub use session::{BlockingSignal, ClientState, Session, SessionError};
 pub use store::RedisStore;
 
 /// Writes `entry`, carrying over the remaining TTL of whatever is currently
