@@ -304,7 +304,7 @@ async fn handle_connection<S: ClientStream>(
     }
     let client = session.client_state();
     let _registry_guard = crate::server::register_session(&session);
-    let mut framed = Framed::new(socket, RespDecoder::new());
+    let mut framed = Framed::new(socket, RespDecoder::for_requests());
     let mut subs = ConnectionSubs::new(pubsub.clone());
 
     loop {
