@@ -69,6 +69,11 @@ class RawClient {
     await this.conn.write(encoder.encode(wire));
   }
 
+  /** Writes `text` to the socket as is, e.g. an inline command. */
+  async sendRaw(text: string): Promise<void> {
+    await this.conn.write(encoder.encode(text));
+  }
+
   /** The next reply frame, verbatim. */
   async read(): Promise<string> {
     const chunk = new Uint8Array(65536);
@@ -139,6 +144,30 @@ Deno.test("a new connection speaks RESP2", async () => {
     const hello = await c.call("HELLO");
     assertMatch(hello, /^\*14\r\n\$6\r\nserver\r\n\$5\r\nredis\r\n\$7\r\nversion\r\n/);
     assertStringIncludes(hello, "$5\r\nproto\r\n:2\r\n");
+  });
+});
+
+Deno.test("inline commands are served, pipelined with RESP ones", async () => {
+  await withClient(async (c) => {
+    // What redis-benchmark's PING_INLINE and redis-cli --pipe send, with a
+    // blank line (skipped, no reply), quoting, and a bare \n terminator.
+    await c.sendRaw(
+      'PING\r\n\r\nSET proto_inline "a b\\x41"\r\n*2\r\n$3\r\nGET\r\n$12\r\nproto_inline\r\n' +
+        "ECHO 'it\\'s'\nDEL proto_inline\r\n",
+    );
+    assertEquals(await c.read(), "+PONG\r\n");
+    assertEquals(await c.read(), "+OK\r\n");
+    assertEquals(await c.read(), "$4\r\na bA\r\n");
+    assertEquals(await c.read(), "$4\r\nit's\r\n");
+    assertEquals(await c.read(), ":1\r\n");
+  });
+});
+
+Deno.test("an inline command with unbalanced quotes closes the connection", async () => {
+  await withClient(async (c) => {
+    await c.sendRaw('SET proto_inline "a\r\n');
+    assertMatch(await c.read(), /^-ERR /);
+    assert(await c.closedWithin(2000));
   });
 });
 

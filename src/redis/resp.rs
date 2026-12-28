@@ -23,6 +23,10 @@
 //! $3\r\nfoo\r\n$3\r\nbar\r\n` decodes to
 //! `RespValue::Array(Some([BulkString(SET), BulkString(foo),
 //! BulkString(bar)]))`.
+//!
+//! A decoder built with [`RespDecoder::for_requests`] also accepts Redis's
+//! **inline** commands, the plain-text form `PING\r\n` that `redis-cli
+//! --pipe` and `redis-benchmark` send (see [`split_inline_args`]).
 
 use bytes::{Buf, Bytes, BytesMut};
 use thiserror::Error;
@@ -36,6 +40,9 @@ pub const DEFAULT_MAX_BULK_LEN: usize = 128 * 1024 * 1024;
 pub const DEFAULT_MAX_ARRAY_LEN: usize = 1024 * 1024;
 /// Default maximum nesting depth for arrays.
 pub const DEFAULT_MAX_DEPTH: usize = 64;
+/// Longest inline command line accepted, matching Valkey's
+/// `PROTO_INLINE_MAX_SIZE` (64 KiB).
+pub const MAX_INLINE_LEN: usize = 64 * 1024;
 
 /// Error produced while decoding RESP data. Used as the [`Decoder::Error`]
 /// type; a protocol violation aborts the connection, matching how a real
@@ -153,6 +160,9 @@ pub struct RespDecoder {
     pending_bulk_len: Option<usize>,
     /// Protocol used when encoding replies.
     protocol: Protocol,
+    /// Whether a top-level frame that doesn't start with `*` is read as an
+    /// inline command. Only a server reading requests wants this.
+    inline_requests: bool,
 }
 
 impl RespDecoder {
@@ -170,6 +180,18 @@ impl RespDecoder {
             stack: Vec::new(),
             pending_bulk_len: None,
             protocol: Protocol::Resp2,
+            inline_requests: false,
+        }
+    }
+
+    /// A decoder for a server reading client requests. As in Valkey, a
+    /// request that doesn't start with `*` is an inline command: one line,
+    /// split into arguments by [`split_inline_args`], and decoded as the
+    /// array of bulk strings the same command would have been sent as.
+    pub fn for_requests() -> Self {
+        Self {
+            inline_requests: true,
+            ..Self::default()
         }
     }
 
@@ -296,6 +318,32 @@ impl Decoder for RespDecoder {
 
             if src.is_empty() {
                 return Ok(None);
+            }
+
+            if self.inline_requests && self.stack.is_empty() && src[0] != b'*' {
+                let Some(nl) = src.iter().position(|&b| b == b'\n') else {
+                    if src.len() > MAX_INLINE_LEN {
+                        return Err(RespError::protocol("too big inline request"));
+                    }
+                    return Ok(None);
+                };
+                if nl > MAX_INLINE_LEN {
+                    return Err(RespError::protocol("too big inline request"));
+                }
+                let line = src.split_to(nl + 1);
+                let line = &line[..nl];
+                let line = line.strip_suffix(b"\r").unwrap_or(line);
+                let args = split_inline_args(line)
+                    .ok_or_else(|| RespError::protocol("unbalanced quotes in request"))?;
+                // Valkey skips a blank line without replying.
+                if args.is_empty() {
+                    continue;
+                }
+                let args = args
+                    .into_iter()
+                    .map(|a| RespValue::BulkString(Some(Bytes::from(a))))
+                    .collect();
+                return Ok(Some(RespValue::Array(Some(args))));
             }
 
             match src[0] {
@@ -601,6 +649,108 @@ fn encode_aggregate(prefix: u8, items: &[RespValue], protocol: Protocol, dst: &m
     for item in items {
         encode_value(item, protocol, dst);
     }
+}
+
+/// Splits an inline command line into arguments the way Valkey's
+/// `sdssplitargs` does, or returns `None` for unbalanced quotes.
+///
+/// Arguments are separated by whitespace. Inside double quotes `\n`, `\r`,
+/// `\t`, `\b`, `\a` and `\xHH` are escapes and a backslash takes the next
+/// byte literally; inside single quotes only `\'` is an escape. A closing
+/// quote must be followed by whitespace or the end of the line. A quote in
+/// the middle of an unquoted argument opens a quoted part of the same
+/// argument. A NUL byte ends the line, as it ends Valkey's C string.
+pub fn split_inline_args(line: &[u8]) -> Option<Vec<Vec<u8>>> {
+    let line = match line.iter().position(|&b| b == 0) {
+        Some(nul) => &line[..nul],
+        None => line,
+    };
+    let at = |i: usize| line.get(i).copied();
+    let mut args = Vec::new();
+    let mut i = 0;
+    loop {
+        while at(i).is_some_and(is_c_space) {
+            i += 1;
+        }
+        if i >= line.len() {
+            return Some(args);
+        }
+        let mut current = Vec::new();
+        let (mut in_double, mut in_single) = (false, false);
+        loop {
+            let Some(c) = at(i) else {
+                if in_double || in_single {
+                    return None;
+                }
+                break;
+            };
+            if in_double {
+                if c == b'\\' && at(i + 1) == Some(b'x') {
+                    if let (Some(h), Some(l)) = (
+                        at(i + 2).and_then(hex_value),
+                        at(i + 3).and_then(hex_value),
+                    ) {
+                        current.push(h * 16 + l);
+                        i += 4;
+                        continue;
+                    }
+                }
+                if c == b'\\' && i + 1 < line.len() {
+                    i += 1;
+                    current.push(match line[i] {
+                        b'n' => b'\n',
+                        b'r' => b'\r',
+                        b't' => b'\t',
+                        b'b' => 0x08,
+                        b'a' => 0x07,
+                        other => other,
+                    });
+                } else if c == b'"' {
+                    if at(i + 1).is_some_and(|n| !is_c_space(n)) {
+                        return None;
+                    }
+                    i += 1;
+                    break;
+                } else {
+                    current.push(c);
+                }
+            } else if in_single {
+                if c == b'\\' && at(i + 1) == Some(b'\'') {
+                    i += 1;
+                    current.push(b'\'');
+                } else if c == b'\'' {
+                    if at(i + 1).is_some_and(|n| !is_c_space(n)) {
+                        return None;
+                    }
+                    i += 1;
+                    break;
+                } else {
+                    current.push(c);
+                }
+            } else if matches!(c, b' ' | b'\n' | b'\r' | b'\t') {
+                // Unlike the gaps between arguments, `\v` and `\f` don't end
+                // an unquoted argument in `sdssplitargs`.
+                break;
+            } else if c == b'"' {
+                in_double = true;
+            } else if c == b'\'' {
+                in_single = true;
+            } else {
+                current.push(c);
+            }
+            i += 1;
+        }
+        args.push(current);
+    }
+}
+
+/// C's `isspace` in the "C" locale.
+fn is_c_space(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r')
+}
+
+fn hex_value(b: u8) -> Option<u8> {
+    (b as char).to_digit(16).map(|d| d as u8)
 }
 
 /// Locates the `\r\n` terminator, returning the index of the `\r`.
@@ -1346,5 +1496,88 @@ mod tests {
             framed.next().await.is_none(),
             "stream must end after the bytes"
         );
+    }
+
+    fn decode_requests(input: &[u8]) -> (Vec<RespValue>, BytesMut) {
+        let mut buf = BytesMut::from(input);
+        let mut codec = RespDecoder::for_requests();
+        let mut frames = Vec::new();
+        while let Some(v) = codec.decode(&mut buf).unwrap() {
+            frames.push(v);
+        }
+        (frames, buf)
+    }
+
+    fn args(line: &[u8]) -> Option<Vec<Vec<u8>>> {
+        split_inline_args(line)
+    }
+
+    #[test]
+    fn inline_commands_decode_as_arrays_of_bulk_strings() {
+        // `redis-benchmark`'s PING_INLINE, pipelined, mixed with RESP, with a
+        // bare `\n` terminator, a blank line, and a partial line left over.
+        let (frames, rest) =
+            decode_requests(b"PING\r\nPING\r\n*1\r\n$4\r\nPING\r\nSET  k  v\n\r\n\nGET k");
+        assert_eq!(
+            frames,
+            vec![
+                array(vec![bulk(b"PING")]),
+                array(vec![bulk(b"PING")]),
+                array(vec![bulk(b"PING")]),
+                array(vec![bulk(b"SET"), bulk(b"k"), bulk(b"v")]),
+            ]
+        );
+        assert_eq!(&rest[..], b"GET k", "an unterminated line waits for more");
+    }
+
+    #[test]
+    fn inline_commands_are_only_read_by_a_request_decoder() {
+        assert!(decode(b"PING\r\n").is_err(), "a reply decoder still refuses them");
+        // A request that isn't `*` is inline even if it looks like RESP, as
+        // in Valkey: this is the command `+OK`.
+        let (frames, _) = decode_requests(b"+OK\r\n");
+        assert_eq!(frames, vec![array(vec![bulk(b"+OK")])]);
+    }
+
+    #[test]
+    fn inline_request_size_is_bounded() {
+        let long = vec![b'a'; MAX_INLINE_LEN + 1];
+        let mut buf = BytesMut::from(&long[..]);
+        assert!(RespDecoder::for_requests().decode(&mut buf).is_err());
+        let mut line = long.clone();
+        line.extend_from_slice(b"\r\n");
+        let mut buf = BytesMut::from(&line[..]);
+        assert!(RespDecoder::for_requests().decode(&mut buf).is_err());
+    }
+
+    #[test]
+    fn inline_unbalanced_quotes_are_a_protocol_error() {
+        let mut buf = BytesMut::from(&b"SET k \"v\r\n"[..]);
+        let err = RespDecoder::for_requests().decode(&mut buf).unwrap_err();
+        assert!(err.to_string().contains("unbalanced quotes"), "{err}");
+    }
+
+    #[test]
+    fn inline_args_split_like_sdssplitargs() {
+        let v = |xs: &[&[u8]]| Some(xs.iter().map(|x| x.to_vec()).collect::<Vec<_>>());
+        assert_eq!(args(b""), v(&[]));
+        assert_eq!(args(b" \t "), v(&[]));
+        assert_eq!(args(b"set  k\tv "), v(&[b"set", b"k", b"v"]));
+        assert_eq!(args(br#"set k "a b""#), v(&[b"set", b"k", b"a b"]));
+        assert_eq!(args(br#"set k """#), v(&[b"set", b"k", b""]));
+        assert_eq!(
+            args(br#""\n\r\t\b\a\\\"\q\x41\x4""#),
+            v(&[b"\n\r\t\x08\x07\\\"qAx4"])
+        );
+        assert_eq!(args(br"'a\'b\n'"), v(&[br"a'b\n"]));
+        assert_eq!(args(br#"ab"c d"e"#), None, "closing quote needs a space after it");
+        assert_eq!(args(br#"ab"c d" e"#), v(&[b"abc d", b"e"]));
+        assert_eq!(args(br#"'a'b"#), None);
+        assert_eq!(args(br#""abc"#), None);
+        assert_eq!(args(b"'abc"), None);
+        assert_eq!(args(b"a\x0bb"), v(&[b"a\x0bb"]), "\\v inside a word is kept");
+        assert_eq!(args(b"a\x0b"), v(&[b"a\x0b"]));
+        assert_eq!(args(b"\x0ba"), v(&[b"a"]), "but skipped between words");
+        assert_eq!(args(b"a\0b c"), v(&[b"a"]), "NUL ends the line");
     }
 }
