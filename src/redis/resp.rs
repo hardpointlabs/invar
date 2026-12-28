@@ -686,10 +686,9 @@ pub fn split_inline_args(line: &[u8]) -> Option<Vec<Vec<u8>>> {
             };
             if in_double {
                 if c == b'\\' && at(i + 1) == Some(b'x') {
-                    if let (Some(h), Some(l)) = (
-                        at(i + 2).and_then(hex_value),
-                        at(i + 3).and_then(hex_value),
-                    ) {
+                    if let (Some(h), Some(l)) =
+                        (at(i + 2).and_then(hex_value), at(i + 3).and_then(hex_value))
+                    {
                         current.push(h * 16 + l);
                         i += 4;
                         continue;
@@ -1532,7 +1531,10 @@ mod tests {
 
     #[test]
     fn inline_commands_are_only_read_by_a_request_decoder() {
-        assert!(decode(b"PING\r\n").is_err(), "a reply decoder still refuses them");
+        assert!(
+            decode(b"PING\r\n").is_err(),
+            "a reply decoder still refuses them"
+        );
         // A request that isn't `*` is inline even if it looks like RESP, as
         // in Valkey: this is the command `+OK`.
         let (frames, _) = decode_requests(b"+OK\r\n");
@@ -1570,12 +1572,20 @@ mod tests {
             v(&[b"\n\r\t\x08\x07\\\"qAx4"])
         );
         assert_eq!(args(br"'a\'b\n'"), v(&[br"a'b\n"]));
-        assert_eq!(args(br#"ab"c d"e"#), None, "closing quote needs a space after it");
+        assert_eq!(
+            args(br#"ab"c d"e"#),
+            None,
+            "closing quote needs a space after it"
+        );
         assert_eq!(args(br#"ab"c d" e"#), v(&[b"abc d", b"e"]));
         assert_eq!(args(br#"'a'b"#), None);
         assert_eq!(args(br#""abc"#), None);
         assert_eq!(args(b"'abc"), None);
-        assert_eq!(args(b"a\x0bb"), v(&[b"a\x0bb"]), "\\v inside a word is kept");
+        assert_eq!(
+            args(b"a\x0bb"),
+            v(&[b"a\x0bb"]),
+            "\\v inside a word is kept"
+        );
         assert_eq!(args(b"a\x0b"), v(&[b"a\x0b"]));
         assert_eq!(args(b"\x0ba"), v(&[b"a"]), "but skipped between words");
         assert_eq!(args(b"a\0b c"), v(&[b"a"]), "NUL ends the line");
