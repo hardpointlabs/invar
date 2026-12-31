@@ -37,7 +37,6 @@ use std::collections::{HashMap, VecDeque};
 
 use bson::{Bson, Document};
 use document::DocumentId;
-use kv::kv::TxIsolation;
 
 use crate::command::{Command, Context};
 use crate::crud::{
@@ -53,6 +52,7 @@ use crate::namespace::Namespace;
 use crate::plan::Hint;
 use crate::projection::Projection;
 use crate::sort::{SortKey, SortSpec};
+use crate::transaction::{CommandTx, Transaction};
 
 /// Options that would change the result and aren't implemented.
 const UNSUPPORTED_OPTIONS: &[&str] = &["collation", "let", "bypassDocumentValidation", "explain"];
@@ -71,6 +71,7 @@ pub async fn aggregate(ctx: &Context, cmd: Command<'_>) -> Result<Document, Comm
     if let (Some(projection), false) = (projection, agg.batch_size == Some(0)) {
         return run_find(
             ctx,
+            cmd.transaction,
             FindCommand {
                 ns: agg.ns,
                 filter: prefix.filter,
@@ -87,7 +88,7 @@ pub async fn aggregate(ctx: &Context, cmd: Command<'_>) -> Result<Document, Comm
     }
 
     let collection = ctx.collection(&agg.ns);
-    let tx = ctx.store.begin(false, TxIsolation::Snapshot).await?;
+    let tx = CommandTx::begin(ctx, cmd.transaction, false).await?;
     let read = async {
         let mut pipeline = Pipeline::new(tail, prefix.sort.is_some());
         let Some(plan) = plan_read(
@@ -165,6 +166,7 @@ pub async fn aggregate(ctx: &Context, cmd: Command<'_>) -> Result<Document, Comm
             source: CursorSource::Sorted(buffer),
             remaining: None,
             projection: None,
+            transaction: cmd.transaction.map(Transaction::id),
         })
     };
     Ok(cursor_reply(id, &agg.ns, "firstBatch", docs))
@@ -956,6 +958,7 @@ mod tests {
             db: "d",
             body: &body,
             sequences: &[],
+            transaction: None,
         };
         command::run(ctx, &mut conn, cmd).await
     }

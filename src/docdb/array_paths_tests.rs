@@ -73,6 +73,7 @@ async fn run(ctx: &Context, body: Document) -> Document {
         db: "db",
         body: &body,
         sequences: &[],
+        transaction: None,
     };
     command::run(ctx, &mut conn, cmd).await
 }

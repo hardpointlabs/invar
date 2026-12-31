@@ -404,6 +404,7 @@ mod tests {
             db: "db",
             body: &body,
             sequences: &[],
+            transaction: None,
         };
         command::run(ctx, &mut conn, cmd).await
     }
