@@ -6,13 +6,14 @@
 //! ```text
 //! { <field>: <value>, ... }                          replacement
 //! { $set: { <path>: <value>, ... },                  update operators
-//!   $unset: { <path>: <ignored>, ... } }
+//!   $unset: { <path>: <ignored>, ... },
+//!   $inc: { <path>: <number>, ... } }
 //! ```
 //!
 //! An update is a replacement if its first field doesn't start with `$`, and
 //! update operators if it does; the two can't be mixed. Update pipelines
-//! (arrays) and operators other than `$set` and `$unset` are rejected rather
-//! than ignored.
+//! (arrays) and operators other than `$set`, `$unset` and `$inc` are rejected
+//! rather than ignored.
 //!
 //! # Semantics
 //!
@@ -24,6 +25,13 @@
 //!   than a document (including an array) is an error.
 //! * `$unset` removes the field at a path. A missing field, or a path through
 //!   a non-document, is left alone.
+//! * `$inc` adds a number (negative to subtract) to the field at a path. A
+//!   missing field is set to that number, created as `$set` would. A field
+//!   that holds anything other than a number, `null` included, is an error.
+//!   Int32 and int64 add to the wider of the two types, and an int32 sum that
+//!   doesn't fit becomes an int64. An int64 sum that doesn't fit is an error,
+//!   never rounded or wrapped. With a double, the sum is a double. Decimal128
+//!   isn't supported.
 //! * Paths are field names, or dotted names into embedded documents. Two
 //!   paths in one update can't be the same, or one a prefix of the other.
 //! * The `_id` can't be unset, or set to a different value.
@@ -55,12 +63,14 @@ pub enum Update {
 pub enum Operation {
     Set(FieldPath, Bson),
     Unset(FieldPath),
+    /// The amount is an int32, int64 or double.
+    Inc(FieldPath, Bson),
 }
 
 impl Operation {
     fn path(&self) -> &FieldPath {
         match self {
-            Operation::Set(path, _) | Operation::Unset(path) => path,
+            Operation::Set(path, _) | Operation::Unset(path) | Operation::Inc(path, _) => path,
         }
     }
 }
@@ -97,6 +107,10 @@ impl Update {
                 ops.push(match name.as_str() {
                     "$set" => Operation::Set(path, value.clone()),
                     "$unset" => Operation::Unset(path),
+                    "$inc" => {
+                        check_number(&path, value)?;
+                        Operation::Inc(path, value.clone())
+                    }
                     other => {
                         return Err(bad_value(format!(
                             "update operator '{other}' is not supported"
@@ -146,6 +160,7 @@ impl Update {
                     match op {
                         Operation::Set(path, value) => set(&mut new, path, value.clone())?,
                         Operation::Unset(path) => unset(&mut new, path),
+                        Operation::Inc(path, amount) => inc(&mut new, path, amount)?,
                     }
                 }
                 check_same_id(old.get("_id"), new.get("_id"))?;
@@ -233,6 +248,59 @@ fn unset(doc: &mut Document, path: &FieldPath) {
     cur.remove(last);
 }
 
+fn inc(doc: &mut Document, path: &FieldPath, amount: &Bson) -> Result<(), CommandError> {
+    let sum = match path.resolve(doc) {
+        Some(current) => {
+            check_number(path, current)?;
+            add(current, amount).ok_or_else(|| {
+                bad_value(format!(
+                    "can't increment '{path}': {current} + {amount} doesn't fit in an int64"
+                ))
+            })?
+        }
+        // Missing, or behind a non-document, which `set` refuses.
+        None => amount.clone(),
+    };
+    set(doc, path, sum)
+}
+
+/// Fails unless `value`, which `$inc` finds at `path` or adds to it, is a
+/// number it can add.
+fn check_number(path: &FieldPath, value: &Bson) -> Result<(), CommandError> {
+    match value {
+        Bson::Int32(_) | Bson::Int64(_) | Bson::Double(_) => Ok(()),
+        Bson::Decimal128(_) => Err(bad_value(format!(
+            "can't increment '{path}': decimal128 values are not supported"
+        ))),
+        other => Err(bad_value(format!(
+            "can't increment '{path}': a value of type {:?} is not a number",
+            other.element_type()
+        ))),
+    }
+}
+
+/// `a + b`, or `None` if it overflows an int64. Both are numbers that
+/// [`check_number`] accepts.
+fn add(a: &Bson, b: &Bson) -> Option<Bson> {
+    let int = |v: &Bson| match v {
+        Bson::Int32(i) => Some(i64::from(*i)),
+        Bson::Int64(i) => Some(*i),
+        _ => None,
+    };
+    let double = |v: &Bson| match v {
+        Bson::Double(f) => *f,
+        v => int(v).map_or(f64::NAN, |i| i as f64),
+    };
+    let (Some(x), Some(y)) = (int(a), int(b)) else {
+        return Some(Bson::Double(double(a) + double(b)));
+    };
+    let sum = x.checked_add(y)?;
+    Some(match (a, b, i32::try_from(sum)) {
+        (Bson::Int32(_), Bson::Int32(_), Ok(sum)) => Bson::Int32(sum),
+        _ => Bson::Int64(sum),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -301,7 +369,73 @@ mod tests {
     }
 
     #[test]
+    fn inc_adds_in_place_and_creates() {
+        assert_eq!(
+            apply(
+                doc! { "$inc": { "a": 2, "b.c": -1, "x.y": 5_i64 }, "$set": { "z": 1 } },
+                doc! { "_id": 1, "a": 1, "b": { "c": 1, "k": 2 }, "m": 0 }
+            )
+            .unwrap(),
+            doc! {
+                "_id": 1, "a": 3, "b": { "c": 0, "k": 2 }, "m": 0,
+                "x": { "y": 5_i64 }, "z": 1,
+            }
+        );
+    }
+
+    #[test]
+    fn inc_result_types() {
+        let max = i64::from(i32::MAX);
+        for (current, amount, sum) in [
+            (Bson::Int32(1), Bson::Int32(2), Bson::Int32(3)),
+            (Bson::Int32(1), Bson::Int64(2), Bson::Int64(3)),
+            (Bson::Int64(1), Bson::Int32(2), Bson::Int64(3)),
+            (Bson::Int32(1), Bson::Double(0.5), Bson::Double(1.5)),
+            (Bson::Double(0.5), Bson::Int64(1), Bson::Double(1.5)),
+            // An int32 sum widens rather than wraps.
+            (Bson::Int32(i32::MAX), Bson::Int32(1), Bson::Int64(max + 1)),
+            (
+                Bson::Int32(i32::MIN),
+                Bson::Int32(-1),
+                Bson::Int64(-max - 2),
+            ),
+            (
+                Bson::Int64(i64::MAX - 1),
+                Bson::Int32(1),
+                Bson::Int64(i64::MAX),
+            ),
+        ] {
+            let new = apply(
+                doc! { "$inc": { "a": amount.clone() } },
+                doc! { "a": current.clone() },
+            );
+            assert_eq!(new.unwrap(), doc! { "a": sum }, "{current} + {amount}");
+        }
+        // An int64 sum has nothing wider to go to.
+        for (current, amount) in [(i64::MAX, 1), (i64::MIN, -1)] {
+            assert!(apply(doc! { "$inc": { "a": amount } }, doc! { "a": current }).is_err());
+        }
+    }
+
+    #[test]
+    fn inc_rejects_what_is_not_a_number() {
+        let decimal = Bson::Decimal128(bson::Decimal128::from_bytes([0; 16]));
+        for value in [Bson::Null, "1".into(), true.into(), doc! {}.into(), decimal] {
+            let update = bson::bson!({ "$inc": { "a": value.clone() } });
+            assert!(Update::parse(&update).is_err(), "{update}");
+            assert!(
+                apply(doc! { "$inc": { "a": 1 } }, doc! { "a": value.clone() }).is_err(),
+                "{value}"
+            );
+        }
+        // Nor does it reach through one.
+        assert!(apply(doc! { "$inc": { "a.b": 1 } }, doc! { "a": 5 }).is_err());
+        assert!(apply(doc! { "$inc": { "a.0": 1 } }, doc! { "a": [5] }).is_err());
+    }
+
+    #[test]
     fn id_is_immutable() {
+        assert!(apply(doc! { "$inc": { "_id": 1 } }, doc! { "_id": 1 }).is_err());
         assert!(apply(doc! { "$unset": { "_id": 1 } }, doc! { "_id": 1 }).is_err());
         assert!(apply(doc! { "$set": { "_id": 2 } }, doc! { "_id": 1 }).is_err());
         assert!(apply(doc! { "$set": { "_id": 1 } }, doc! { "_id": 1 }).is_ok());
@@ -310,7 +444,8 @@ mod tests {
     #[test]
     fn rejects_what_is_not_supported() {
         for update in [
-            bson::bson!({ "$inc": { "a": 1 } }),
+            bson::bson!({ "$mul": { "a": 1 } }),
+            bson::bson!({ "$inc": { "a": 1 }, "$set": { "a": 1 } }),
             bson::bson!({ "$set": { "a": 1 }, "b": 2 }),
             bson::bson!({ "b": 2, "$set": { "a": 1 } }),
             bson::bson!([{ "$set": { "a": 1 } }]),
