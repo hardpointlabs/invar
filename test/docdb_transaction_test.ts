@@ -165,3 +165,15 @@ test("an error aborts the transaction", async (db, client) => {
     assertEquals(await balances(db), [0]);
   });
 });
+
+test("accepts a write concern on writes and commits", async (db, client) => {
+  const log = db.collection<Doc>("log");
+  await log.insertOne({ _id: 1 }, { writeConcern: { j: true } });
+  await log.updateOne({ _id: 1 }, { $set: { v: 1 } }, { writeConcern: { w: "majority", wtimeoutMS: 5000 } });
+  await client.withSession(async (session) => {
+    session.startTransaction({ writeConcern: { w: "majority" } });
+    await log.insertOne({ _id: 2 }, { session });
+    await session.commitTransaction();
+  });
+  assertEquals(await log.countDocuments(), 2);
+});

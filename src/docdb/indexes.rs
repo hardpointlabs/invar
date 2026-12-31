@@ -49,8 +49,7 @@ enum Requested {
 
 /// `createIndexes`: creates each index in `indexes` that doesn't exist yet.
 /// One that exists already, with the same name, key and options, is left
-/// as it is. `commitQuorum` and `writeConcern` are ignored: there is one
-/// node.
+/// as it is. `commitQuorum` is ignored: there is one node.
 pub async fn create_indexes(ctx: &Context, cmd: Command<'_>) -> Result<Document, CommandError> {
     let body = cmd.body;
     let ns = Namespace::new(cmd.db, string_field(body, "createIndexes")?)?;
@@ -265,7 +264,6 @@ enum DropTarget {
 /// no such collection; the `_id_` index, or an index that doesn't exist, is
 /// `BadValue`. The indexes are removed in one transaction, holding the
 /// collection's write gate, so writes to the collection wait for it.
-/// `writeConcern` is ignored: there is one node.
 pub async fn drop_indexes(ctx: &Context, cmd: Command<'_>) -> Result<Document, CommandError> {
     let body = cmd.body;
     let ns = Namespace::new(cmd.db, string_field(body, "dropIndexes")?)?;

@@ -134,11 +134,25 @@ became of its commit, flushes the store, then reads the key:
 A commit gets that last label too when the store fails in any way but a conflict, including the timeout at
 `AckLevel::Durable`.
 
-At `AckLevel::Buffered` a crash can lose a commit that was acknowledged, as for any docdb write. The key is
+At `AckLevel::Buffered` a crash can lose a commit that was acknowledged, as for any docdb write, unless its write
+concern asked for more (see *Write concern*). The key is
 lost with the data, so a client still asking about it is told the truth.
 
 Each session has one key, rewritten by every commit, and drivers reuse sessions. A transaction that wrote
 nothing writes no key.
+
+## Write concern
+
+`writeConcern` on a command that writes chooses when it is acknowledged, and on `commitTransaction` it covers the
+whole transaction:
+
+* `{j: true}`, `{w: "majority"}` or any other `w` above 1: once the write would survive a crash. There is one node, so
+  this is the most any of them can be given.
+* nothing, `{w: 1}` or `{j: false}`: once it is applied, as before.
+
+If that can't be confirmed, or not within `wtimeout`, the reply is `ok: 1` with a `writeConcernError`, as the write
+has been applied. On a commit it carries `UnknownTransactionCommitResult`, and a repeated commit waits again.
+See `src/docdb/write_concern.rs`.
 
 ## Collection gates
 
@@ -234,9 +248,5 @@ transaction that has read a whole collection conflicts with any concurrent inser
 
 
 # Unresolved Questions
-
-> **Open Question:** should `writeConcern: {j: true}` or `{w: "majority"}` on a commit wait until it is
-> durable? Write concerns are ignored today, so by default an acknowledged commit can be lost if the process
-> dies before the next flush.
 
 > **Open Question:** should the 60 second limit, or a limit on a transaction's size, be configurable?

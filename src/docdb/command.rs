@@ -27,6 +27,7 @@ use crate::explain;
 use crate::indexes;
 use crate::transaction::{self, Transaction, TransactionFields, Transactions};
 use crate::wire::{DocumentSequence, MAX_BSON_OBJECT_SIZE, MAX_MESSAGE_SIZE, ZSTD};
+use crate::write_concern::{GroupSync, WriteConcern};
 
 /// The oldest wire version we advertise. Drivers refuse servers whose
 /// `maxWireVersion` is below their own minimum (8 for current drivers), and
@@ -51,6 +52,8 @@ pub struct Context {
     /// inserts number from (see [`document::insertion`]). One per store.
     pub insertion: Arc<dyn InsertionNumbers>,
     pub transactions: Transactions,
+    /// Makes writes durable for the clients that ask for it.
+    pub syncs: GroupSync,
 }
 
 impl Context {
@@ -66,6 +69,7 @@ impl Context {
             gates: CatalogGates::new(),
             insertion,
             transactions: Transactions::default(),
+            syncs: GroupSync::default(),
         }
     }
 
@@ -128,10 +132,15 @@ async fn execute(
     }
     let fields = TransactionFields::parse(cmd.body)?;
     transaction::check_read_concern(cmd.body, fields.is_some())?;
-    match fields {
+    let concern = WriteConcern::parse(name, cmd.body, fields.is_some())?;
+    let mut reply = match fields {
         Some(fields) => transaction::run(ctx, fields, name, cmd).await,
         None => dispatch(ctx, name, cmd).await,
-    }
+    }?;
+    concern
+        .fulfil(&*ctx.store, &ctx.syncs, name, &mut reply)
+        .await;
+    Ok(reply)
 }
 
 /// Runs a command that isn't about the connection.
