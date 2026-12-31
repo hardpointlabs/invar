@@ -109,6 +109,11 @@ trait ClientStream: AsyncRead + AsyncWrite + Unpin + Send + Sync + 'static {
         None
     }
 
+    /// The server-side address of the connection, reported as `laddr`.
+    fn local(&self) -> Option<SocketAddr> {
+        None
+    }
+
     /// Resolves when the client has closed (or reset) its end, without
     /// consuming any bytes the connection still has to parse.
     ///
@@ -122,6 +127,10 @@ trait ClientStream: AsyncRead + AsyncWrite + Unpin + Send + Sync + 'static {
 impl ClientStream for TcpStream {
     fn peer(&self) -> Option<SocketAddr> {
         self.peer_addr().ok()
+    }
+
+    fn local(&self) -> Option<SocketAddr> {
+        self.local_addr().ok()
     }
 
     async fn peer_closed(&self) {
@@ -290,11 +299,16 @@ async fn handle_connection<S: ClientStream>(
     if let Some(peer) = socket.peer() {
         session.set_peer_addr(peer);
     }
+    if let Some(local) = socket.local() {
+        session.set_local_addr(local);
+    }
+    let client = session.client_state();
     let _registry_guard = crate::server::register_session(&session);
-    let mut framed = Framed::new(socket, RespDecoder::new());
+    let mut framed = Framed::new(socket, RespDecoder::for_requests());
     let mut subs = ConnectionSubs::new(pubsub.clone());
 
     loop {
+        client.set_subscribed(subs.is_subscribed());
         if subs.is_subscribed() {
             // ----------------------------------------------------------------
             // Subscribe mode: biased select! gives push-messages priority.
@@ -303,6 +317,13 @@ async fn handle_connection<S: ClientStream>(
             // ----------------------------------------------------------------
             tokio::select! {
                 biased;
+
+                // `CLIENT KILL` from another connection.
+                () = client.killed() => {
+                    subs.unsubscribe_all_channels();
+                    subs.unsubscribe_all_patterns();
+                    return Ok(());
+                }
 
                 // Branch 1: pushed message from an exact-channel subscription.
                 Some((key, result)) = TokioStreamExt::next(&mut subs.channel_streams) => {
@@ -353,6 +374,7 @@ async fn handle_connection<S: ClientStream>(
                                     continue;
                                 }
                             };
+                            client.record_command(&args);
                             let should_close = handle_subscribe_mode_command(
                                 &mut framed, &mut session, &mut subs, &args,
                             ).await?;
@@ -374,7 +396,15 @@ async fn handle_connection<S: ClientStream>(
             // ----------------------------------------------------------------
             // Normal (non-subscribed) mode: just process commands.
             // ----------------------------------------------------------------
-            match TokioStreamExt::next(&mut framed).await {
+            // Reading a frame is cancel-safe: a partly received one stays
+            // buffered in the codec. `biased` so that a connection killed by
+            // its own `CLIENT KILL` doesn't go on to serve a pipelined command.
+            let frame = tokio::select! {
+                biased;
+                () = client.killed() => return Ok(()),
+                frame = TokioStreamExt::next(&mut framed) => frame,
+            };
+            match frame {
                 None => return Ok(()),
                 Some(Err(e)) => {
                     let _ = framed
@@ -394,6 +424,7 @@ async fn handle_connection<S: ClientStream>(
                             continue;
                         }
                     };
+                    client.record_command(&args);
 
                     // Handle subscribe-family commands that initiate subscribe mode.
                     // If we are inside a MULTI block, all subscribe-family commands
@@ -465,18 +496,37 @@ async fn handle_connection<S: ClientStream>(
                                 // deregisters its waiter, so a later write
                                 // can't be handed to a dead connection. A
                                 // command that never blocks is never
-                                // cancelled, least of all mid-write.
+                                // cancelled, least of all mid-write. `CLIENT
+                                // KILL` releases a blocked command the same
+                                // way; any other is closed once it finishes.
+                                // A command that wakes to write (a blocked
+                                // pop committing what it found) leaves the
+                                // blocked state first, and is not cancelled
+                                // until it parks again.
                                 let mut blocked = session.blocking_signal().arm();
                                 let replies = tokio::select! {
                                     replies = enqueue_command(&mut session, &args) => replies,
                                     () = async {
-                                        if blocked.wait_for(|b| *b).await.is_ok() {
-                                            framed.get_ref().peer_closed().await;
-                                        } else {
-                                            std::future::pending::<()>().await;
+                                        loop {
+                                            if blocked.wait_for(|b| *b).await.is_err() {
+                                                std::future::pending::<()>().await;
+                                            }
+                                            tokio::select! {
+                                                biased;
+                                                closed = async {
+                                                    blocked.wait_for(|b| !*b).await.is_err()
+                                                } => {
+                                                    if closed {
+                                                        std::future::pending::<()>().await;
+                                                    }
+                                                }
+                                                () = framed.get_ref().peer_closed() => return,
+                                                () = client.killed() => return,
+                                            }
                                         }
                                     } => return Ok(()),
                                 };
+                                session.blocking_signal().disarm();
                                 // HELLO/RESET may have changed the protocol;
                                 // apply it before sending so that this very
                                 // batch (e.g. the reply to HELLO 3) uses it.
@@ -576,6 +626,7 @@ async fn handle_subscribe_mode_command<S: ClientStream>(
             subs.unsubscribe_all_channels();
             subs.unsubscribe_all_patterns();
             session.reset();
+            crate::server::sync_client_entry(session);
             sync_protocol(framed, session);
             framed
                 .send(RespValue::SimpleString(Bytes::from_static(b"RESET")))

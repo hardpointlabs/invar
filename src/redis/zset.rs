@@ -24,14 +24,15 @@
 //! aimed at a key holding another value type replies `WRONGTYPE`.
 //!
 //! Blocking pops (`BZPOPMIN`/`BZPOPMAX`) are regular [`QueuedOp`]s.  When
-//! `should_block()` is `true` (outside `MULTI` and scripts) the op opens its
-//! own writable transaction for the non-blocking attempt and, if all keys are
-//! empty, registers a waiter on the [`WatchRegistry`] and blocks.  Inside
-//! `MULTI` or a Lua script, `should_block()` is `false` so the op degrades to
-//! a non-blocking pop using the dispatcher's batch transaction — matching
-//! Redis semantics.  Writers that add to a sorted set (`ZADD`) claim and serve
-//! the longest-waiting blocked
-//! client inside their DbOp, exactly like Go, via the [`WatchRegistry`].
+//! `should_block()` is `true` (outside `MULTI` and scripts) the op registers a
+//! waiter on the [`WatchRegistry`], then tries a pop in a writable transaction
+//! of its own and, if all keys are empty, blocks.  Inside `MULTI` or a Lua
+//! script, `should_block()` is `false` so the op degrades to a non-blocking
+//! pop using the dispatcher's batch transaction — matching Redis semantics.
+//! Writers that add to a sorted set (`ZADD`) claim and serve the
+//! longest-waiting blocked client inside their DbOp, exactly like Go, via the
+//! [`WatchRegistry`]. Once the write commits they also tell every waiter still
+//! registered on the key to try its pop again (see `BzpopOp::run_blocking`).
 //!
 //! # Where the entries live (RFC 0001)
 //!
@@ -44,6 +45,7 @@
 //! The suffixes appended to the prefix are the same either way.
 
 use std::collections::HashMap;
+use std::ops::Bound;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -57,7 +59,7 @@ use crate::common::namespace::{
 use crate::common::op::{err_resp, DbError, DbOp, DbResult, QueuedOp, WireOp};
 use crate::common::session::Session;
 use crate::common::{
-    BlockResult, BlockingSignal, Claim, PopResult, RedisStore, ValueType, WatchRegistry,
+    BlockResult, BlockingSignal, Claim, PopResult, PopWait, RedisStore, ValueType, WatchRegistry,
 };
 use crate::pattern::{GlobPattern, PatternMatcher};
 use crate::resp::{format_f64, RespValue};
@@ -274,6 +276,227 @@ async fn load_all_members(tx: &dyn Tx, node: &NodeRef) -> Result<Vec<MemberScore
     Ok(result)
 }
 
+/// What [`read_score_range`] does with the entry it was just shown.
+enum Visit {
+    /// Leave it out and keep reading.
+    Skip,
+    /// Keep it and keep reading.
+    Take,
+    /// Keep it and stop reading.
+    TakeLast,
+    /// Leave it out and stop reading.
+    Stop,
+}
+
+/// Reads the score index in ascending (`forward`) or descending score order,
+/// showing each entry to `visit`, and returns the entries it took, in the
+/// order they were read. Unlike [`load_all_members`] it neither resolves the
+/// node nor reads the sentinel: callers do both first.
+///
+/// `scores`, when given, bounds the read to the entries whose score lies in
+/// `[low, high]` (inclusive, compared as floats), so the iterator is opened
+/// at the encoded bound and not at the start of the set. Both bounds must be
+/// numbers (not NaN). `visit` still sees every entry the iterator yields,
+/// and decides itself which are in range.
+async fn read_score_range(
+    tx: &dyn Tx,
+    node: &NodeRef,
+    scores: Option<(f64, f64)>,
+    forward: bool,
+    mut visit: impl FnMut(&MemberScore) -> Visit,
+) -> Result<Vec<MemberScore>, DbError> {
+    let prefix = node.score_prefix();
+    // `-0.0` and `0.0` compare equal but encode apart (`-0.0` first), so the
+    // low seek starts at `-0.0` and the high one ends after `0.0`.
+    let (low, high) = match scores {
+        Some((low, high)) => {
+            debug_assert!(!low.is_nan() && !high.is_nan());
+            let low = if low == 0.0 { -0.0 } else { low };
+            let high = if high == 0.0 { 0.0 } else { high };
+            let mut low_key = prefix.clone();
+            low_key.extend_from_slice(&encode_score(low));
+            // Every key whose encoded score is at most `high` sorts before
+            // the next 8-byte encoding.
+            let high_enc =
+                u64::from_be_bytes(encode_score(high).try_into().expect("8-byte encoded score"));
+            let high_key = high_enc.checked_add(1).map(|next| {
+                let mut key = prefix.clone();
+                key.extend_from_slice(&next.to_be_bytes());
+                key
+            });
+            (Some(low_key), high_key)
+        }
+        None => (None, None),
+    };
+    let start = low.unwrap_or_else(|| prefix.clone());
+    // The score prefix ends in ':'; every key under it sorts before ';'.
+    let end = high.unwrap_or_else(|| {
+        let mut end = prefix.clone();
+        *end.last_mut().expect("non-empty prefix") += 1;
+        end
+    });
+    // Bounds with `low > high` select nothing, and some backends refuse an
+    // empty key range outright.
+    if start >= end {
+        return Ok(Vec::new());
+    }
+    let mut it = if forward {
+        tx.new_range_iterator(Bound::Included(&start), Bound::Excluded(&end))
+            .await?
+    } else {
+        tx.new_range_iterator_rev(Bound::Included(&start), Bound::Excluded(&end))
+            .await?
+    };
+    let mut result = Vec::new();
+    while it.next().await {
+        let Some(item) = it.item() else { continue };
+        let key = item.key();
+        let entry = MemberScore {
+            member: key[prefix.len() + 8 + 1..].to_vec(),
+            score: decode_score(&key[prefix.len()..prefix.len() + 8]),
+        };
+        match visit(&entry) {
+            Visit::Skip => {}
+            Visit::Take => result.push(entry),
+            Visit::TakeLast => {
+                result.push(entry);
+                break;
+            }
+            Visit::Stop => break,
+        }
+    }
+    let err = it.err().cloned();
+    it.close().await?;
+    if let Some(e) = err {
+        return Err(DbError::Kv(e));
+    }
+    Ok(result)
+}
+
+/// The entries at ascending ranks `lo..=hi` of a sorted set holding `card`
+/// members, in ascending order. Reads from whichever end of the score index
+/// is nearer the range, and only as far as its far edge.
+async fn read_rank_range(
+    tx: &dyn Tx,
+    node: &NodeRef,
+    card: usize,
+    lo: usize,
+    hi: usize,
+) -> Result<Vec<MemberScore>, DbError> {
+    debug_assert!(lo <= hi && hi < card);
+    let from_end = card - 1 - hi;
+    let forward = lo <= from_end;
+    let mut skip = if forward { lo } else { from_end };
+    let mut want = hi - lo + 1;
+    let mut entries = read_score_range(tx, node, None, forward, |_| {
+        if skip > 0 {
+            skip -= 1;
+            return Visit::Skip;
+        }
+        want -= 1;
+        if want == 0 {
+            Visit::TakeLast
+        } else {
+            Visit::Take
+        }
+    })
+    .await?;
+    if !forward {
+        entries.reverse();
+    }
+    Ok(entries)
+}
+
+/// Whether `score` lies within the parsed `ZRANGEBYSCORE`-style bounds.
+fn score_in_range(score: f64, min: (f64, bool), max: (f64, bool)) -> bool {
+    let (min_val, min_excl) = min;
+    let (max_val, max_excl) = max;
+    !((min_excl && score <= min_val)
+        || (!min_excl && score < min_val)
+        || (max_excl && score >= max_val)
+        || (!max_excl && score > max_val))
+}
+
+/// Reads the entries whose score lies within the parsed bounds, ascending or
+/// (`forward == false`) descending. Of those, the first `offset` are skipped
+/// and at most `limit` returned (`None`: all of them). The iterator is
+/// opened at the near bound and stops at the far one, or once `limit`
+/// entries are taken.
+async fn read_score_bounds(
+    tx: &dyn Tx,
+    node: &NodeRef,
+    min: (f64, bool),
+    max: (f64, bool),
+    forward: bool,
+    offset: usize,
+    limit: Option<usize>,
+) -> Result<Vec<MemberScore>, DbError> {
+    if limit == Some(0) {
+        return Ok(Vec::new());
+    }
+    // `parse_float_bound` rejects a NaN bound, but one would compare false
+    // with every score and so could not bound the read: read everything and
+    // let `score_in_range` decide.
+    let seekable = !min.0.is_nan() && !max.0.is_nan();
+    let scores = seekable.then_some((min.0, max.0));
+    let mut skip = offset;
+    let mut want = limit;
+    read_score_range(tx, node, scores, forward, |e| {
+        if !score_in_range(e.score, min, max) {
+            // Scores only grow (shrink, descending) along the read, so once
+            // past the far bound nothing further can be in range.
+            let past_far_bound = if forward {
+                e.score > max.0 || (max.1 && e.score >= max.0)
+            } else {
+                e.score < min.0 || (min.1 && e.score <= min.0)
+            };
+            return if seekable && past_far_bound {
+                Visit::Stop
+            } else {
+                Visit::Skip
+            };
+        }
+        if skip > 0 {
+            skip -= 1;
+            return Visit::Skip;
+        }
+        match &mut want {
+            None => Visit::Take,
+            Some(n) => {
+                *n -= 1;
+                if *n == 0 {
+                    Visit::TakeLast
+                } else {
+                    Visit::Take
+                }
+            }
+        }
+    })
+    .await
+}
+
+/// Deletes the index entries of `entries` from the sorted set, then updates
+/// the sentinel from `card` (the cardinality before) or deletes it when no
+/// member is left. Returns how many were removed.
+async fn remove_entries(
+    tx: &dyn Tx,
+    node: &NodeRef,
+    card: u32,
+    entries: &[MemberScore],
+) -> Result<i64, DbError> {
+    for e in entries {
+        tx.delete(&node.member_key(&e.member))?;
+        tx.delete(&node.score_key(e.score, &e.member))?;
+    }
+    let new_count = card.saturating_sub(entries.len() as u32);
+    if new_count == 0 {
+        tx.delete(&node.public_key)?;
+    } else {
+        write_sentinel(tx, &node.public_key, new_count, &node.node_prefix).await?;
+    }
+    Ok(entries.len() as i64)
+}
+
 /// Deletes every score and member index key plus the sentinel (mirroring Go's
 /// `clearInternalKeys`).
 async fn clear_internal_keys(tx: &dyn Tx, node: &NodeRef) -> Result<(), DbError> {
@@ -322,47 +545,28 @@ async fn clear_internal_keys(tx: &dyn Tx, node: &NodeRef) -> Result<(), DbError>
 /// empty. The shared primitive used by `ZPOPMIN`, the `BZPOPMIN` claim side
 /// and the `ZADD` wake-up path. Mirrors Go's `popOneMin`.
 async fn pop_one_min(tx: &dyn Tx, node: &NodeRef) -> Result<Option<MemberScore>, DbError> {
+    pop_one(tx, node, true).await
+}
+
+/// Removes and returns the single element at the low (`min`) or high end of
+/// the score index, reading only that entry.
+async fn pop_one(tx: &dyn Tx, node: &NodeRef, min: bool) -> Result<Option<MemberScore>, DbError> {
     let node = &node.resolved(tx).await?;
-    let entries = load_all_members(tx, node).await?;
-    if entries.is_empty() {
+    let Some(card) = zset_count(tx, &node.public_key).await? else {
         return Ok(None);
-    }
-    let e = &entries[0];
-    tx.delete(&node.member_key(&e.member))?;
-    tx.delete(&node.score_key(e.score, &e.member))?;
-    let new_count = (entries.len() as u32).saturating_sub(1);
-    if new_count == 0 {
-        tx.delete(&node.public_key)?;
-    } else {
-        write_sentinel(tx, &node.public_key, new_count, &node.node_prefix).await?;
-    }
-    Ok(Some(MemberScore {
-        member: e.member.clone(),
-        score: e.score,
-    }))
+    };
+    let mut entries = read_score_range(tx, node, None, min, |_| Visit::TakeLast).await?;
+    let Some(e) = entries.pop() else {
+        return Ok(None);
+    };
+    remove_entries(tx, node, card, std::slice::from_ref(&e)).await?;
+    Ok(Some(e))
 }
 
 /// Removes and returns the single element with the highest score, or `None`
 /// if empty. Mirrors Go's `popOneMax`.
 async fn pop_one_max(tx: &dyn Tx, node: &NodeRef) -> Result<Option<MemberScore>, DbError> {
-    let node = &node.resolved(tx).await?;
-    let entries = load_all_members(tx, node).await?;
-    if entries.is_empty() {
-        return Ok(None);
-    }
-    let e = &entries[entries.len() - 1];
-    tx.delete(&node.member_key(&e.member))?;
-    tx.delete(&node.score_key(e.score, &e.member))?;
-    let new_count = (entries.len() as u32).saturating_sub(1);
-    if new_count == 0 {
-        tx.delete(&node.public_key)?;
-    } else {
-        write_sentinel(tx, &node.public_key, new_count, &node.node_prefix).await?;
-    }
-    Ok(Some(MemberScore {
-        member: e.member.clone(),
-        score: e.score,
-    }))
+    pop_one(tx, node, false).await
 }
 
 // --- Parsing helpers ---
@@ -391,7 +595,9 @@ fn range_indexes(n: usize, start: i64, stop: i64) -> Option<(usize, usize)> {
 }
 
 /// Parses a score bound: `+inf`/`-inf` or `(val` for exclusive. Mirrors Go's
-/// `parseFloatBound`.
+/// `parseFloatBound`. A NaN bound is rejected, as in Redis: it would compare
+/// false with every score, and matching every member on `nan nan` would let
+/// `ZREMRANGEBYSCORE` empty the set.
 fn parse_float_bound(s: &str) -> Result<(f64, bool), DbError> {
     if s == "+inf" || s == "inf" {
         return Ok((f64::INFINITY, false));
@@ -399,15 +605,13 @@ fn parse_float_bound(s: &str) -> Result<(f64, bool), DbError> {
     if s == "-inf" {
         return Ok((f64::NEG_INFINITY, false));
     }
-    if let Some(rest) = s.strip_prefix('(') {
-        return match rest.parse::<f64>() {
-            Ok(val) => Ok((val, true)),
-            Err(_) => Err(DbError::Redis("min or max is not a float".into())),
-        };
-    }
-    match s.parse::<f64>() {
-        Ok(val) => Ok((val, false)),
-        Err(_) => Err(DbError::Redis("min or max is not a float".into())),
+    let (num, exclusive) = match s.strip_prefix('(') {
+        Some(rest) => (rest, true),
+        None => (s, false),
+    };
+    match num.parse::<f64>() {
+        Ok(val) if !val.is_nan() => Ok((val, exclusive)),
+        _ => Err(DbError::Redis("min or max is not a float".into())),
     }
 }
 
@@ -1063,17 +1267,28 @@ pub fn zmscore(session: &Session, key: &[u8], members: &[Bytes]) -> QueuedOp {
     }
 }
 
-/// `ZRANDMEMBER key [count]` — random members. A negative `count` includes
-/// scores.
-pub fn zrandmember(session: &Session, key: &[u8], count: i64) -> QueuedOp {
+/// `ZRANDMEMBER key [count [WITHSCORES]]` — random members. Without a
+/// `count`, one member as a bulk string (null when the key is missing).
+/// `count > 0` → at most `count` distinct members, without replacement;
+/// `count < 0` → exactly `-count` members, with replacement, so the caller
+/// must bound a negative `count`.
+pub fn zrandmember(
+    session: &Session,
+    key: &[u8],
+    count: Option<i64>,
+    with_scores: bool,
+) -> QueuedOp {
     QueuedOp {
         db_op: Box::new(ZRandMemberOp {
             node: NodeRef::new(session, key),
             count,
         }),
-        wire_op: Box::new(MemberScoreArrayWire {
-            with_scores: count < 0,
-            paired: true,
+        wire_op: Box::new(ZRandMemberWire {
+            single: count.is_none(),
+            array: MemberScoreArrayWire {
+                with_scores,
+                paired: true,
+            },
         }),
         is_mutating: false,
         allowed_in_tx: true,
@@ -1476,28 +1691,20 @@ impl DbOp for RangeByRankOp {
             (self.start, self.stop, self.with_scores, self.reverse);
         Box::pin(async move {
             let node = node.resolved(tx).await?;
-            let entries = load_all_members(tx, &node).await?;
-            let n = entries.len();
+            let n = zset_count(tx, &node.public_key).await?.unwrap_or(0) as usize;
             let Some((lo, hi)) = range_indexes(n, start, stop) else {
                 let empty: Vec<Vec<u8>> = Vec::new();
                 let result: DbResult = Box::new(empty);
                 return Ok(result);
             };
             let result = if reverse {
-                // Reverse: iterate from (n-1-start) down to (n-1-stop).
-                let r_hi = n - 1 - lo;
-                let r_lo = n - 1 - hi;
-                let mut flat: Vec<Vec<u8>> =
-                    Vec::with_capacity((r_hi - r_lo + 1) * if with_scores { 2 } else { 1 });
-                for i in (r_lo..=r_hi).rev() {
-                    flat.push(entries[i].member.clone());
-                    if with_scores {
-                        flat.push(format_f64(entries[i].score).into_bytes());
-                    }
-                }
-                flat
+                // Descending ranks lo..=hi are ascending ranks
+                // (n-1-hi)..=(n-1-lo), replied highest first.
+                let mut entries = read_rank_range(tx, &node, n, n - 1 - hi, n - 1 - lo).await?;
+                entries.reverse();
+                flatten_members(&entries, with_scores)
             } else {
-                flatten_members(&entries[lo..=hi], with_scores)
+                flatten_members(&read_rank_range(tx, &node, n, lo, hi).await?, with_scores)
             };
             let result: DbResult = Box::new(result);
             Ok(result)
@@ -1551,25 +1758,16 @@ impl DbOp for ScoreRangeCountOp {
         let max_str = self.max_str.clone();
         Box::pin(async move {
             let node = node.resolved(tx).await?;
-            let entries = load_all_members(tx, &node).await?;
-            let (min_val, min_excl) = parse_float_bound(&min_str)?;
-            let (max_val, max_excl) = parse_float_bound(&max_str)?;
-            let mut count = 0i64;
-            for e in &entries {
-                if min_excl && e.score <= min_val {
-                    continue;
-                }
-                if !min_excl && e.score < min_val {
-                    continue;
-                }
-                if max_excl && e.score >= max_val {
-                    continue;
-                }
-                if !max_excl && e.score > max_val {
-                    continue;
-                }
-                count += 1;
-            }
+            let card = zset_count(tx, &node.public_key).await?;
+            let min = parse_float_bound(&min_str)?;
+            let max = parse_float_bound(&max_str)?;
+            let count = if card.is_some() {
+                read_score_bounds(tx, &node, min, max, true, 0, None)
+                    .await?
+                    .len() as i64
+            } else {
+                0
+            };
             let result: DbResult = Box::new(count);
             Ok(result)
         })
@@ -1601,6 +1799,10 @@ impl ZAddOp {
 struct ZAddResult {
     count: i64,
     claim: Option<Claim>,
+    /// Set when the write added members: once it commits, every pop waiter
+    /// still registered on the key reads it again (see
+    /// [`WatchRegistry::pop_notification`]).
+    notification: Option<Claim>,
 }
 
 impl DbOp for ZAddOp {
@@ -1680,6 +1882,7 @@ impl DbOp for ZAddOp {
                         let result: DbResult = Box::new(ZAddResult {
                             count: 0,
                             claim: None,
+                            notification: None,
                         });
                         return Ok(result);
                     }
@@ -1795,10 +1998,12 @@ impl DbOp for ZAddOp {
                 }
             }
 
+            let notification = (added > 0).then(|| registry.pop_notification(&node.public_key));
             let n = changed + added;
             let result: DbResult = Box::new(ZAddResult {
                 count: if ch { n } else { added },
                 claim,
+                notification,
             });
             Ok(result)
         })
@@ -1812,11 +2017,11 @@ impl DbOp for ZAddOp {
     /// strip it out here and hand it to the script for deferred delivery.
     fn defer_claims(&self, result: &mut DbResult, into: &Mutex<Vec<Claim>>) {
         if let Some(zadd) = result.downcast_mut::<ZAddResult>() {
-            if let Some(claim) = zadd.claim.take() {
-                into.lock()
-                    .expect("deferred claims mutex poisoned")
-                    .push(claim);
-            }
+            let mut deferred = into.lock().expect("deferred claims mutex poisoned");
+            // The claim first, so the waiter it serves is out of the queues
+            // before the notification asks the rest to read again.
+            deferred.extend(zadd.claim.take());
+            deferred.extend(zadd.notification.take());
         }
     }
 }
@@ -1904,53 +2109,28 @@ impl DbOp for RangeByScoreOp {
         );
         Box::pin(async move {
             let node = node.resolved(tx).await?;
-            let entries = load_all_members(tx, &node).await?;
-            let (min_val, min_excl) = parse_float_bound(&min_str)?;
-            let (max_val, max_excl) = parse_float_bound(&max_str)?;
+            let card = zset_count(tx, &node.public_key).await?;
+            let min = parse_float_bound(&min_str)?;
+            let max = parse_float_bound(&max_str)?;
 
-            let mut filtered: Vec<MemberScore> = Vec::new();
-            for e in &entries {
-                if min_excl && e.score <= min_val {
-                    continue;
+            // Redis applies `LIMIT offset count` to the result in reply
+            // order, so a descending read skips from the high end. A
+            // negative offset selects nothing, and a negative count means
+            // no limit.
+            let (offset, limit) = if has_limit {
+                (
+                    usize::try_from(limit_offset).ok(),
+                    usize::try_from(limit_count).ok(),
+                )
+            } else {
+                (Some(0), None)
+            };
+            let filtered = match (card, offset) {
+                (Some(_), Some(offset)) => {
+                    read_score_bounds(tx, &node, min, max, !reverse, offset, limit).await?
                 }
-                if !min_excl && e.score < min_val {
-                    continue;
-                }
-                if max_excl && e.score >= max_val {
-                    continue;
-                }
-                if !max_excl && e.score > max_val {
-                    continue;
-                }
-                filtered.push(MemberScore {
-                    member: e.member.clone(),
-                    score: e.score,
-                });
-            }
-
-            if reverse {
-                // Reverse the *whole* filtered range first: Redis applies the
-                // `LIMIT offset count` offset to the descending result.
-                filtered.reverse();
-            }
-
-            if has_limit {
-                let offset = limit_offset;
-                let mut count = limit_count;
-                // A negative offset selects nothing, as in Redis.
-                if offset < 0 || offset >= filtered.len() as i64 {
-                    let empty: Vec<Vec<u8>> = Vec::new();
-                    let result: DbResult = Box::new(empty);
-                    return Ok(result);
-                }
-                if count < 0 {
-                    count = filtered.len() as i64 - offset;
-                }
-                filtered = filtered.split_off(offset as usize);
-                if (count as usize) < filtered.len() {
-                    filtered.truncate(count as usize);
-                }
-            }
+                _ => Vec::new(),
+            };
 
             let flat = flatten_members(&filtered, with_scores);
             let result: DbResult = Box::new(flat);
@@ -2052,24 +2232,18 @@ impl DbOp for RemRangeByRankOp {
         let (start, stop) = (self.start, self.stop);
         Box::pin(async move {
             let node = node.resolved(tx).await?;
-            let entries = load_all_members(tx, &node).await?;
-            let n = entries.len();
-            let Some((lo, hi)) = range_indexes(n, start, stop) else {
+            let card = zset_count(tx, &node.public_key).await?.unwrap_or(0);
+            // A range that removes nothing reads only the sentinel.
+            let Some((lo, hi)) = range_indexes(card as usize, start, stop) else {
                 let result: DbResult = Box::new(0i64);
                 return Ok(result);
             };
-            let mut removed = 0i64;
-            for e in &entries[lo..=hi] {
-                tx.delete(&node.member_key(&e.member))?;
-                tx.delete(&node.score_key(e.score, &e.member))?;
-                removed += 1;
-            }
-            let new_count = n as i64 - removed;
-            if new_count == 0 {
-                tx.delete(&node.public_key)?;
+            let entries = read_rank_range(tx, &node, card as usize, lo, hi).await?;
+            let removed = if entries.is_empty() {
+                0
             } else {
-                write_sentinel(tx, &node.public_key, new_count as u32, &node.node_prefix).await?;
-            }
+                remove_entries(tx, &node, card, &entries).await?
+            };
             let result: DbResult = Box::new(removed);
             Ok(result)
         })
@@ -2090,46 +2264,20 @@ impl DbOp for RemRangeByScoreOp {
         let max_str = self.max_str.clone();
         Box::pin(async move {
             let node = node.resolved(tx).await?;
-            let entries = load_all_members(tx, &node).await?;
-            let (min_val, min_excl) = parse_float_bound(&min_str)?;
-            let (max_val, max_excl) = parse_float_bound(&max_str)?;
-
-            let mut removed = 0i64;
-            for e in &entries {
-                let mut in_range = true;
-                if min_excl && e.score <= min_val {
-                    in_range = false;
+            let card = zset_count(tx, &node.public_key).await?;
+            let min = parse_float_bound(&min_str)?;
+            let max = parse_float_bound(&max_str)?;
+            let removed = match card {
+                Some(card) => {
+                    let entries = read_score_bounds(tx, &node, min, max, true, 0, None).await?;
+                    if entries.is_empty() {
+                        0
+                    } else {
+                        remove_entries(tx, &node, card, &entries).await?
+                    }
                 }
-                if !min_excl && e.score < min_val {
-                    in_range = false;
-                }
-                if max_excl && e.score >= max_val {
-                    in_range = false;
-                }
-                if !max_excl && e.score > max_val {
-                    in_range = false;
-                }
-                if !in_range {
-                    continue;
-                }
-                tx.delete(&node.member_key(&e.member))?;
-                tx.delete(&node.score_key(e.score, &e.member))?;
-                removed += 1;
-            }
-
-            if removed == 0 {
-                let result: DbResult = Box::new(0i64);
-                return Ok(result);
-            }
-            let new_count = match zset_count(tx, &node.public_key).await? {
-                Some(c) => c as i64 - removed,
-                None => return Err(DbError::Kv(KvError::KeyNotFound)),
+                None => 0,
             };
-            if new_count == 0 {
-                tx.delete(&node.public_key)?;
-            } else {
-                write_sentinel(tx, &node.public_key, new_count as u32, &node.node_prefix).await?;
-            }
             let result: DbResult = Box::new(removed);
             Ok(result)
         })
@@ -2199,56 +2347,28 @@ impl DbOp for ZPopOp {
         let want_min = self.want_min;
         Box::pin(async move {
             let node = node.resolved(tx).await?;
-            let entries = load_all_members(tx, &node).await?;
-            let mut count = count.min(entries.len());
-            if want_min {
-                count = count.min(entries.len());
-                let popped = &entries[..count];
-                for e in popped {
-                    tx.delete(&node.member_key(&e.member))?;
-                    tx.delete(&node.score_key(e.score, &e.member))?;
-                }
-                let new_count = entries.len() - count;
-                if new_count == 0 {
-                    tx.delete(&node.public_key)?;
-                } else {
-                    write_sentinel(tx, &node.public_key, new_count as u32, &node.node_prefix)
-                        .await?;
-                }
-                let result: DbResult = Box::new(
-                    popped
-                        .iter()
-                        .map(|e| MemberScore {
-                            member: e.member.clone(),
-                            score: e.score,
-                        })
-                        .collect::<Vec<MemberScore>>(),
-                );
-                Ok(result)
+            let card = zset_count(tx, &node.public_key).await?.unwrap_or(0);
+            let mut want = count.min(card as usize);
+            let popped = if want == 0 {
+                Vec::new()
             } else {
-                let popped = &entries[entries.len() - count..];
-                for e in popped {
-                    tx.delete(&node.member_key(&e.member))?;
-                    tx.delete(&node.score_key(e.score, &e.member))?;
-                }
-                let new_count = entries.len() - count;
-                if new_count == 0 {
-                    tx.delete(&node.public_key)?;
-                } else {
-                    write_sentinel(tx, &node.public_key, new_count as u32, &node.node_prefix)
-                        .await?;
-                }
-                let result: DbResult = Box::new(
-                    popped
-                        .iter()
-                        .map(|e| MemberScore {
-                            member: e.member.clone(),
-                            score: e.score,
-                        })
-                        .collect::<Vec<MemberScore>>(),
-                );
-                Ok(result)
-            }
+                read_score_range(tx, &node, None, want_min, |_| {
+                    want -= 1;
+                    if want == 0 {
+                        Visit::TakeLast
+                    } else {
+                        Visit::Take
+                    }
+                })
+                .await?
+            };
+            // Replied in pop order: ascending for ZPOPMIN, descending for
+            // ZPOPMAX, as in Redis.
+            // Rewrites (or, when empty, deletes) the sentinel even when
+            // nothing was popped, as the full-read version did.
+            remove_entries(tx, &node, card, &popped).await?;
+            let result: DbResult = Box::new(popped);
+            Ok(result)
         })
     }
 }
@@ -2302,42 +2422,40 @@ impl DbOp for ZMScoreOp {
 /// `ZRANDMEMBER`.
 struct ZRandMemberOp {
     node: NodeRef,
-    count: i64,
+    /// `None` when the command had no count: sample one member.
+    count: Option<i64>,
 }
 
 impl DbOp for ZRandMemberOp {
     fn run<'a>(&'a self, tx: &'a dyn Tx) -> BoxFuture<'a, Result<DbResult, DbError>> {
         let node = self.node.clone();
-        let count = self.count;
+        let count = self.count.unwrap_or(1);
         Box::pin(async move {
             let node = node.resolved(tx).await?;
             let entries = load_all_members(tx, &node).await?;
             let n = entries.len();
-            let mut count = count;
             if count == 0 || n == 0 {
                 let empty: Vec<MemberScore> = Vec::new();
                 let result: DbResult = Box::new(empty);
                 return Ok(result);
             }
-            if count < 0 {
-                count = -count;
-            }
-            if count >= n as i64 {
-                count = n as i64;
-            }
-            let perm = random_perm(n);
-            let mut result = Vec::with_capacity(count as usize);
-            for i in 0..count as usize {
-                result.push(MemberScore {
-                    member: entries[perm[i]].member.clone(),
-                    score: entries[perm[i]].score,
-                });
-            }
-            if self.count >= 0 {
-                for e in &mut result {
-                    e.score = 0.0;
-                }
-            }
+            let pick = |i: usize| MemberScore {
+                member: entries[i].member.clone(),
+                score: entries[i].score,
+            };
+            let result: Vec<MemberScore> = if count > 0 {
+                // Distinct members, without replacement, capped at the set size.
+                random_perm(n)
+                    .into_iter()
+                    .take(count as usize)
+                    .map(pick)
+                    .collect()
+            } else {
+                // Exactly `-count` members, with replacement.
+                (0..count.unsigned_abs())
+                    .map(|_| pick(rand_index(n as u32)))
+                    .collect()
+            };
             let result: DbResult = Box::new(result);
             Ok(result)
         })
@@ -2558,11 +2676,12 @@ impl DbOp for ZRangeStoreOp {
         let src = self.src.clone();
         let (start, stop) = (self.start, self.stop);
         Box::pin(async move {
-            let entries = load_all_members(tx, &src).await?;
-            let n = match range_indexes(entries.len(), start, stop) {
+            let src = src.resolved(tx).await?;
+            let card = zset_count(tx, &src.public_key).await?.unwrap_or(0) as usize;
+            let n = match range_indexes(card, start, stop) {
                 Some((lo, hi)) => {
-                    let n = store_zset_result(tx, &dest, &entries[lo..=hi]).await?;
-                    n
+                    let entries = read_rank_range(tx, &src, card, lo, hi).await?;
+                    store_zset_result(tx, &dest, &entries).await?
                 }
                 None => store_zset_result(tx, &dest, &[]).await?,
             };
@@ -2738,6 +2857,31 @@ impl WireOp for MemberScoreArrayWire {
     }
 }
 
+/// Replies `ZRANDMEMBER`. Without a count (`single`), one member as a bulk
+/// string, or a null bulk string when the key is missing or empty; with one,
+/// an array of members, scored with `WITHSCORES`, as `array` replies it.
+struct ZRandMemberWire {
+    single: bool,
+    array: MemberScoreArrayWire,
+}
+
+impl WireOp for ZRandMemberWire {
+    fn reply(&self, result: Result<DbResult, DbError>) -> RespValue {
+        if !self.single {
+            return self.array.reply(result);
+        }
+        match result {
+            Ok(res) => match res.downcast::<Vec<MemberScore>>() {
+                Ok(boxed) => {
+                    RespValue::BulkString(boxed.first().map(|e| Bytes::copy_from_slice(&e.member)))
+                }
+                Err(_) => internal_error(),
+            },
+            Err(e) => err_resp(&e),
+        }
+    }
+}
+
 /// Replies `ZSCAN`: `[cursor, [member, score, ...]]`, or members only with
 /// `NOSCORES`. Every element is a bulk string on both protocols, as in Redis.
 struct ZScanWire {
@@ -2805,6 +2949,9 @@ impl WireOp for ZAddWire {
                     if let Some(claim) = &boxed.claim {
                         claim.wake();
                     }
+                    if let Some(notification) = &boxed.notification {
+                        notification.wake();
+                    }
                     RespValue::Integer(boxed.count)
                 }
                 Err(_) => internal_error(),
@@ -2863,58 +3010,78 @@ struct BzpopOp {
     blocking: BlockingSignal,
 }
 
+impl BzpopOp {
+    /// Blocks until one of the keys yields a member, or the timeout passes.
+    ///
+    /// The waiter registers *before* every read, so a write that commits
+    /// after the read is never missed: either its DbOp claims the waiter and
+    /// pops a member for it, or its post-commit notification asks the waiter
+    /// to read again. A waiter whose own read finds a member must withdraw
+    /// before committing that pop; if a writer claimed it in the meantime,
+    /// the pop is discarded and the claimer's member is the reply, so no
+    /// member is ever popped for a waiter twice.
+    async fn run_blocking(&self) -> Result<DbResult, DbError> {
+        let public_keys: Vec<Vec<u8>> = self
+            .nodes
+            .iter()
+            .map(|(n, _)| n.public_key.clone())
+            .collect();
+        let deadline = if self.timeout.is_finite() && self.timeout > 0.0 {
+            Some(tokio::time::Instant::now() + Duration::from_secs_f64(self.timeout))
+        } else {
+            None
+        };
+        let mut registration = self.registry.register_pop(&public_keys, self.want_min);
+        loop {
+            let own_tx = self.store.begin(true, TxIsolation::Snapshot).await?;
+            match try_pop(&*own_tx, &self.nodes, self.want_min).await {
+                Ok(Some(result)) if registration.withdraw() => {
+                    // This commit is outside the dispatcher's, so it
+                    // records its own write for `WATCH`.
+                    let popped = self
+                        .nodes
+                        .iter()
+                        .filter(|(_, raw_key)| *raw_key == result.key)
+                        .map(|(n, _)| String::from_utf8_lossy(&n.public_key).into_owned())
+                        .collect();
+                    let write = self
+                        .registry
+                        .begin_write([], popped)
+                        .expect("a write with no watched keys is never refused");
+                    let committed = own_tx.commit().await;
+                    write.finish(&committed);
+                    // A conflict goes to the dispatcher, which retries the
+                    // command or, under `WATCH`, replies nil.
+                    committed.map_err(DbError::Kv)?;
+                    return Ok(Box::new(Some(result)) as DbResult);
+                }
+                // Claimed while reading: a writer has popped a member for
+                // us, so leave this one in the set.
+                Ok(Some(_)) | Ok(None) => own_tx.discard(),
+                Err(e) => {
+                    own_tx.discard();
+                    return Err(e);
+                }
+            }
+            self.blocking.entering_block();
+            match registration.wait_pop(deadline).await {
+                PopWait::Served(result) => return Ok(Box::new(Some(result)) as DbResult),
+                // About to read and maybe commit a pop: the connection must
+                // not cancel us until we park again.
+                PopWait::Retry => self.blocking.leaving_block(),
+                PopWait::TimedOut | PopWait::Closed => {
+                    return Ok(Box::new(None::<PopResult>) as DbResult)
+                }
+            }
+        }
+    }
+}
+
 impl DbOp for BzpopOp {
     fn run<'a>(&'a self, tx: &'a dyn Tx) -> BoxFuture<'a, Result<DbResult, DbError>> {
         Box::pin(async move {
             if self.can_block {
-                // Normal mode: open own writable tx, try pop, block if empty.
-                let own_tx = self.store.begin(true, TxIsolation::Snapshot).await?;
-                match try_pop(&*own_tx, &self.nodes, self.want_min).await {
-                    Ok(Some(result)) => {
-                        // This commit is outside the dispatcher's, so it
-                        // records its own write for `WATCH`.
-                        let popped = self
-                            .nodes
-                            .iter()
-                            .filter(|(_, raw_key)| *raw_key == result.key)
-                            .map(|(n, _)| String::from_utf8_lossy(&n.public_key).into_owned())
-                            .collect();
-                        let write = self
-                            .registry
-                            .begin_write([], popped)
-                            .expect("a write with no watched keys is never refused");
-                        let committed = own_tx.commit().await;
-                        write.finish(&committed);
-                        committed.map_err(DbError::Kv)?;
-                        Ok(Box::new(Some(result)) as DbResult)
-                    }
-                    Ok(None) => {
-                        own_tx.discard();
-                        let public_keys: Vec<Vec<u8>> = self
-                            .nodes
-                            .iter()
-                            .map(|(n, _)| n.public_key.clone())
-                            .collect();
-                        let duration = if self.timeout.is_finite() && self.timeout > 0.0 {
-                            Some(Duration::from_secs_f64(self.timeout))
-                        } else {
-                            None
-                        };
-                        self.blocking.entering_block();
-                        match self
-                            .registry
-                            .block(&public_keys, self.want_min, duration)
-                            .await
-                        {
-                            Some(result) => Ok(Box::new(Some(result)) as DbResult),
-                            None => Ok(Box::new(None::<PopResult>) as DbResult),
-                        }
-                    }
-                    Err(e) => {
-                        own_tx.discard();
-                        Err(e)
-                    }
-                }
+                self.run_blocking().await
             } else {
                 // MULTI / script mode: use the dispatcher's batch tx,
                 // non-blocking only.
@@ -3239,10 +3406,10 @@ mod tests {
 
     #[tokio::test]
     async fn recreating_a_sorted_set_does_not_resurrect_old_members() {
-        let s = test_session();
+        let (s, clock) = crate::testutil::test_session_with_clock();
         crate::testutil::exec(&s, zadd(&s, b"z", &bs(&["1", "old"]))).await;
         crate::testutil::exec(&s, crate::keys::pexpire(&s, b"z", 5)).await;
-        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+        clock.advance(std::time::Duration::from_millis(10));
         crate::testutil::exec(&s, zadd(&s, b"z", &bs(&["2", "new"]))).await;
         assert_eq!(
             crate::testutil::exec(&s, zrange(&s, b"z", 0, -1, false)).await,
@@ -3996,6 +4163,126 @@ mod tests {
         serve_blocked_with_zadd(false).await;
     }
 
+    /// The member a `BZPOP*` reply carries, or `None` for a nil reply.
+    fn bzpop_member(reply: &RespValue) -> Option<Vec<u8>> {
+        match reply {
+            RespValue::Array(Some(v)) => Some(expect_bulk(&v[1]).to_vec()),
+            RespValue::BulkString(None) => None,
+            other => panic!("expected a BZPOP reply, got {other:?}"),
+        }
+    }
+
+    /// Waits for a blocked pop well within its own timeout, so a waiter that
+    /// slept through a write fails the test instead of returning nil late.
+    async fn served_promptly(handle: tokio::task::JoinHandle<RespValue>) -> RespValue {
+        tokio::time::timeout(Duration::from_millis(1500), handle)
+            .await
+            .expect("blocked pop slept through a committed write")
+            .expect("task completed")
+    }
+
+    /// Issue #290: a `ZADD` whose DbOp ran before the `BZPOPMIN` registered,
+    /// but whose commit landed after the `BZPOPMIN` read the empty key. The
+    /// `ZADD` claimed nobody, so only its post-commit notification can wake
+    /// the waiter.
+    #[tokio::test]
+    async fn bzpop_served_by_zadd_committing_after_it_blocked() {
+        let store = test_store();
+        let registry = Arc::new(WatchRegistry::new());
+        let waiter = Session::new(store.clone(), registry.clone());
+        let writer = Session::new(store.clone(), registry);
+
+        let add = zadd(
+            &writer,
+            b"bk",
+            &[Bytes::from_static(b"1"), Bytes::from_static(b"m")],
+        );
+        let tx = store.begin(true, TxIsolation::Snapshot).await.expect("tx");
+        let outcome = add.db_op.run(&*tx).await.expect("ZADD ok");
+
+        let keys: Vec<&[u8]> = vec![b"bk"];
+        let handle = tokio::spawn(exec_owned(bzpop(&waiter, &keys, 5.0, true), store.clone()));
+        // Let the waiter read the (still empty) key and park.
+        tokio::time::sleep(Duration::from_millis(30)).await;
+
+        tx.commit().await.expect("commit");
+        add.wire_op.reply(Ok(outcome));
+
+        let reply = served_promptly(handle).await;
+        assert_eq!(bzpop_member(&reply), Some(b"m".to_vec()));
+        assert_eq!(
+            exec(&waiter, zcard(&waiter, b"bk")).await,
+            RespValue::Integer(0)
+        );
+    }
+
+    /// A `ZADD` of two members serves two blocked clients: the first by its
+    /// claim, the second through the notification.
+    #[tokio::test]
+    async fn zadd_of_two_members_serves_two_blocked_pops() {
+        let store = test_store();
+        let registry = Arc::new(WatchRegistry::new());
+        let first = Session::new(store.clone(), registry.clone());
+        let second = Session::new(store.clone(), registry.clone());
+        let writer = Session::new(store.clone(), registry);
+
+        let keys: Vec<&[u8]> = vec![b"bk"];
+        let h1 = tokio::spawn(exec_owned(bzpop(&first, &keys, 5.0, true), store.clone()));
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let h2 = tokio::spawn(exec_owned(bzpop(&second, &keys, 5.0, true), store.clone()));
+        tokio::time::sleep(Duration::from_millis(30)).await;
+
+        zadd_pairs(&writer, b"bk", &[("a", 1.0), ("b", 2.0)]).await;
+
+        // The longest-waiting client gets the lowest score.
+        let r1 = served_promptly(h1).await;
+        let r2 = served_promptly(h2).await;
+        assert_eq!(bzpop_member(&r1), Some(b"a".to_vec()));
+        assert_eq!(bzpop_member(&r2), Some(b"b".to_vec()));
+        assert_eq!(
+            exec(&writer, zcard(&writer, b"bk")).await,
+            RespValue::Integer(0)
+        );
+    }
+
+    /// A `ZADD` claims the waiter and then fails to commit, while another
+    /// `ZADD` commits a member in between. Released, the waiter must pop that
+    /// member rather than sleep on it.
+    #[tokio::test]
+    async fn released_claim_makes_blocked_pop_read_again() {
+        let store = test_store();
+        let registry = Arc::new(WatchRegistry::new());
+        let waiter = Session::new(store.clone(), registry.clone());
+        let writer = Session::new(store.clone(), registry);
+
+        let keys: Vec<&[u8]> = vec![b"bk"];
+        let handle = tokio::spawn(exec_owned(bzpop(&waiter, &keys, 5.0, true), store.clone()));
+        tokio::time::sleep(Duration::from_millis(30)).await;
+
+        // The failing writer claims the waiter inside its DbOp ...
+        let failing = zadd(
+            &writer,
+            b"bk",
+            &[Bytes::from_static(b"1"), Bytes::from_static(b"lost")],
+        );
+        let failing_tx = store.begin(true, TxIsolation::Snapshot).await.expect("tx");
+        let failing_outcome = failing.db_op.run(&*failing_tx).await.expect("ZADD ok");
+
+        // ... another commits a member, finding no waiter to claim ...
+        zadd_pairs(&writer, b"bk", &[("kept", 2.0)]).await;
+
+        // ... and the first never commits.
+        failing_tx.discard();
+        failing.db_op.release_claims(&failing_outcome);
+
+        let reply = served_promptly(handle).await;
+        assert_eq!(bzpop_member(&reply), Some(b"kept".to_vec()));
+        assert_eq!(
+            exec(&waiter, zcard(&waiter, b"bk")).await,
+            RespValue::Integer(0)
+        );
+    }
+
     #[tokio::test]
     async fn bzpop_immediate_pop_when_data_exists() {
         let session = test_session();
@@ -4044,5 +4331,311 @@ mod tests {
         let key: Vec<&[u8]> = vec![b"bk"];
         let reply = exec(&session, bzpop(&session, &key, 0.0, true)).await;
         assert_eq!(reply, RespValue::BulkString(None));
+    }
+
+    // --- bounded range reads (#215) ---
+
+    /// Every member in score order, read the old way: the oracle for the
+    /// bounded reads.
+    async fn oracle(session: &Session, key: &[u8]) -> Vec<(Vec<u8>, f64)> {
+        let tx = session
+            .store()
+            .begin(false, TxIsolation::Snapshot)
+            .await
+            .expect("tx");
+        load_all_members(&*tx, &NodeRef::new(session, key))
+            .await
+            .expect("load")
+            .into_iter()
+            .map(|e| (e.member, e.score))
+            .collect()
+    }
+
+    fn flat(entries: &[(Vec<u8>, f64)], with_scores: bool) -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        for (m, s) in entries {
+            out.push(m.clone());
+            if with_scores {
+                out.push(format_f64(*s).into_bytes());
+            }
+        }
+        out
+    }
+
+    fn model_rank(model: &[(Vec<u8>, f64)], start: i64, stop: i64) -> Vec<(Vec<u8>, f64)> {
+        match range_indexes(model.len(), start, stop) {
+            Some((lo, hi)) => model[lo..=hi].to_vec(),
+            None => Vec::new(),
+        }
+    }
+
+    /// The old `ZRANGEBYSCORE` semantics: filter everything, reverse, then
+    /// apply `LIMIT`.
+    fn model_score(
+        model: &[(Vec<u8>, f64)],
+        min: &str,
+        max: &str,
+        reverse: bool,
+        limit: Option<(i64, i64)>,
+    ) -> Vec<(Vec<u8>, f64)> {
+        let min = parse_float_bound(min).unwrap();
+        let max = parse_float_bound(max).unwrap();
+        let mut out: Vec<_> = model
+            .iter()
+            .filter(|(_, s)| score_in_range(*s, min, max))
+            .cloned()
+            .collect();
+        if reverse {
+            out.reverse();
+        }
+        if let Some((offset, count)) = limit {
+            if offset < 0 || offset >= out.len() as i64 {
+                return Vec::new();
+            }
+            out = out.split_off(offset as usize);
+            if count >= 0 && (count as usize) < out.len() {
+                out.truncate(count as usize);
+            }
+        }
+        out
+    }
+
+    /// A small deterministic generator, so a failure replays exactly.
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((self.0 >> 33) % n as u64) as usize
+        }
+        fn pick<'a, T>(&mut self, items: &'a [T]) -> &'a T {
+            &items[self.below(items.len())]
+        }
+    }
+
+    #[tokio::test]
+    async fn bounded_range_ops_match_a_full_read_on_fjall() {
+        bounded_range_ops_match_a_full_read(test_session).await;
+    }
+
+    #[tokio::test]
+    async fn bounded_range_ops_match_a_full_read_on_slatedb() {
+        let mut stores = Vec::new();
+        for _ in 0..40 {
+            let store: Arc<dyn RedisStore> =
+                Arc::new(kv::slate::SlateDb::in_memory().await.expect("slate"));
+            stores.push(store);
+        }
+        bounded_range_ops_match_a_full_read(move || {
+            Session::new(
+                stores.pop().expect("one store per round"),
+                Arc::new(WatchRegistry::new()),
+            )
+        })
+        .await;
+    }
+
+    /// Every bounded read and removal answers exactly as the full read did,
+    /// on random sets with duplicate scores, signed zeros and infinities.
+    /// SlateDB, unlike Fjall, refuses an empty key range, so both run.
+    async fn bounded_range_ops_match_a_full_read(mut new_session: impl FnMut() -> Session) {
+        const SCORES: &[&str] = &[
+            "-inf", "-2.5", "-1", "-0", "0", "1", "1", "2", "3.5", "+inf",
+        ];
+        const BOUNDS: &[&str] = &[
+            "-inf", "+inf", "-2.5", "(-2.5", "-1", "(-1", "-0", "(-0", "0", "(0", "1", "(1", "1.5",
+            "2", "(2", "3.5", "(3.5",
+        ];
+        const INDEXES: &[i64] = &[0, 1, 2, 3, 5, 8, 20, -1, -2, -3, -5, -20];
+        const LIMITS: &[i64] = &[-1, 0, 1, 2, 3, 7, 30];
+        let mut rng = Lcg(215);
+        for round in 0..40 {
+            let session = new_session();
+            let key = b"z";
+            for _ in 0..rng.below(25) {
+                let member = format!("m{}", rng.below(18));
+                let score = *rng.pick(SCORES);
+                exec(&session, zadd(&session, key, &bs(&[score, &member]))).await;
+            }
+            for step in 0..60 {
+                let model = oracle(&session, key).await;
+                let ctx = format!("round {round} step {step}, set {model:?}");
+                match rng.below(8) {
+                    0 | 1 => {
+                        let (start, stop) = (*rng.pick(INDEXES), *rng.pick(INDEXES));
+                        let ws = rng.below(2) == 0;
+                        let want = model_rank(&model, start, stop);
+                        let got = expect_array(
+                            &exec(&session, zrange(&session, key, start, stop, ws)).await,
+                        );
+                        assert_eq!(got, flat(&want, ws), "ZRANGE {start} {stop}, {ctx}");
+                        let mut rev = model.clone();
+                        rev.reverse();
+                        let want = model_rank(&rev, start, stop);
+                        let got = expect_array(
+                            &exec(&session, zrevrange(&session, key, start, stop, ws)).await,
+                        );
+                        assert_eq!(got, flat(&want, ws), "ZREVRANGE {start} {stop}, {ctx}");
+                    }
+                    2 | 3 => {
+                        let (min, max) = (*rng.pick(BOUNDS), *rng.pick(BOUNDS));
+                        let ws = rng.below(2) == 0;
+                        let limit =
+                            (rng.below(2) == 0).then(|| (*rng.pick(LIMITS), *rng.pick(LIMITS)));
+                        let want = model_score(&model, min, max, false, limit);
+                        let got = expect_array(
+                            &exec(&session, zrangebyscore(&session, key, min, max, ws, limit))
+                                .await,
+                        );
+                        assert_eq!(
+                            got,
+                            flat(&want, ws),
+                            "ZRANGEBYSCORE {min} {max} {limit:?}, {ctx}"
+                        );
+                        let want = model_score(&model, min, max, true, limit);
+                        let got = expect_array(
+                            &exec(
+                                &session,
+                                zrevrangebyscore(&session, key, max, min, ws, limit),
+                            )
+                            .await,
+                        );
+                        assert_eq!(
+                            got,
+                            flat(&want, ws),
+                            "ZREVRANGEBYSCORE {max} {min} {limit:?}, {ctx}"
+                        );
+                        let want = model_score(&model, min, max, false, None).len() as i64;
+                        let got = exec(&session, zcount(&session, key, min, max)).await;
+                        assert_eq!(got, RespValue::Integer(want), "ZCOUNT {min} {max}, {ctx}");
+                    }
+                    4 => {
+                        let (start, stop) = (*rng.pick(INDEXES), *rng.pick(INDEXES));
+                        let gone = model_rank(&model, start, stop);
+                        let got = exec(&session, zremrangebyrank(&session, key, start, stop)).await;
+                        assert_eq!(
+                            got,
+                            RespValue::Integer(gone.len() as i64),
+                            "ZREMRANGEBYRANK {start} {stop}, {ctx}"
+                        );
+                        let left: Vec<_> = model
+                            .iter()
+                            .filter(|e| !gone.contains(e))
+                            .cloned()
+                            .collect();
+                        assert_eq!(
+                            oracle(&session, key).await,
+                            left,
+                            "after ZREMRANGEBYRANK, {ctx}"
+                        );
+                    }
+                    5 => {
+                        let (min, max) = (*rng.pick(BOUNDS), *rng.pick(BOUNDS));
+                        let gone = model_score(&model, min, max, false, None);
+                        let got = exec(&session, zremrangebyscore(&session, key, min, max)).await;
+                        assert_eq!(
+                            got,
+                            RespValue::Integer(gone.len() as i64),
+                            "ZREMRANGEBYSCORE {min} {max}, {ctx}"
+                        );
+                        let left: Vec<_> = model
+                            .iter()
+                            .filter(|e| !gone.contains(e))
+                            .cloned()
+                            .collect();
+                        assert_eq!(
+                            oracle(&session, key).await,
+                            left,
+                            "after ZREMRANGEBYSCORE, {ctx}"
+                        );
+                    }
+                    6 => {
+                        let count = rng.below(4);
+                        let min = rng.below(2) == 0;
+                        let n = count.min(model.len());
+                        let (gone, left) = if min {
+                            (model[..n].to_vec(), model[n..].to_vec())
+                        } else {
+                            // Highest score first, the order ZPOPMAX pops in.
+                            let mut gone = model[model.len() - n..].to_vec();
+                            gone.reverse();
+                            (gone, model[..model.len() - n].to_vec())
+                        };
+                        let op = if min {
+                            zpopmin(&session, key, Some(count))
+                        } else {
+                            zpopmax(&session, key, Some(count))
+                        };
+                        let got = expect_array(&exec(&session, op).await);
+                        assert_eq!(
+                            got,
+                            flat(&gone, true),
+                            "ZPOP{} {count}, {ctx}",
+                            if min { "MIN" } else { "MAX" }
+                        );
+                        assert_eq!(oracle(&session, key).await, left, "after ZPOP, {ctx}");
+                    }
+                    _ => {
+                        let (start, stop) = (*rng.pick(INDEXES), *rng.pick(INDEXES));
+                        let want = model_rank(&model, start, stop);
+                        let got =
+                            exec(&session, zrangestore(&session, b"dst", key, start, stop)).await;
+                        assert_eq!(
+                            got,
+                            RespValue::Integer(want.len() as i64),
+                            "ZRANGESTORE {start} {stop}, {ctx}"
+                        );
+                        assert_eq!(
+                            oracle(&session, b"dst").await,
+                            want,
+                            "ZRANGESTORE dst, {ctx}"
+                        );
+                    }
+                }
+                let card = exec(&session, zcard(&session, key)).await;
+                assert_eq!(
+                    card,
+                    RespValue::Integer(oracle(&session, key).await.len() as i64),
+                    "ZCARD, {ctx}"
+                );
+                if rng.below(4) == 0 {
+                    let member = format!("m{}", rng.below(18));
+                    let score = *rng.pick(SCORES);
+                    exec(&session, zadd(&session, key, &bs(&[score, &member]))).await;
+                }
+            }
+        }
+    }
+
+    /// `pop_one_min`/`pop_one_max` (the `BZPOP*` and `ZADD` wake-up paths)
+    /// take the lowest and highest entries.
+    #[tokio::test]
+    async fn pop_one_takes_the_ends() {
+        let session = test_session();
+        zadd_pairs(
+            &session,
+            b"z",
+            &[("a", 1.0), ("b", 1.0), ("c", 2.0), ("d", 3.0)],
+        )
+        .await;
+        let store = session.store();
+        let tx = store.begin(true, TxIsolation::Snapshot).await.expect("tx");
+        let node = NodeRef::new(&session, b"z");
+        let min = pop_one_min(&*tx, &node).await.unwrap().unwrap();
+        let max = pop_one_max(&*tx, &node).await.unwrap().unwrap();
+        tx.commit().await.expect("commit");
+        assert_eq!((min.member.as_slice(), min.score), (&b"a"[..], 1.0));
+        assert_eq!((max.member.as_slice(), max.score), (&b"d"[..], 3.0));
+        assert_eq!(
+            oracle(&session, b"z").await,
+            vec![(b"b".to_vec(), 1.0), (b"c".to_vec(), 2.0)]
+        );
+        assert_eq!(
+            exec(&session, zcard(&session, b"z")).await,
+            RespValue::Integer(2)
+        );
     }
 }

@@ -24,6 +24,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use bytes::Bytes;
 use kv::kv::{Entry, Error as KvError, Item, KeyValueIterator, Tx, TxIsolation, WriteHandle};
+use kv::time::ManualClock;
 use tokio::sync::Notify;
 
 use crate::commands::enqueue_command;
@@ -234,11 +235,20 @@ async fn flushdb(store: Arc<dyn RedisStore>) {
 }
 
 /// Key expires on its own between WATCH and EXEC (Redis >= 6.0.9 aborts).
-async fn expires_naturally(store: Arc<dyn RedisStore>) {
+/// Runs on a store with a [`ManualClock`], so the key expires exactly when
+/// the test moves time, rather than racing the system clock.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn expires_naturally() {
+    let clock = ManualClock::new();
+    let store: Arc<dyn RedisStore> = Arc::new(
+        kv::slate::SlateDb::in_memory_with_clock(clock.clone())
+            .await
+            .expect("slate"),
+    );
     let (mut a, _b) = sessions(store);
     run(&mut a, &["set", "k", "1", "px", "50"]).await;
     run(&mut a, &["watch", "k"]).await;
-    tokio::time::sleep(Duration::from_millis(120)).await;
+    clock.advance(Duration::from_millis(60));
     run(&mut a, &["multi"]).await;
     run(&mut a, &["set", "k", "3"]).await;
     assert_eq!(run(&mut a, &["exec"]).await, nil());
@@ -383,12 +393,25 @@ async fn own_script_write(store: Arc<dyn RedisStore>) {
     assert_eq!(run(&mut a, &["exec"]).await, nil());
 }
 
-/// A script that fails inside `EXEC` keeps the writes it had already made, as
-/// the rest of the batch still commits.
+/// A script that fails inside `EXEC` discards the whole transaction, as it is
+/// discarded outside `MULTI`, so nothing was written.
 async fn failed_script_inside_exec(store: Arc<dyn RedisStore>) {
     let script = "redis.call('set', 'k', '2') return redis.call('nosuchcommand')";
     let r = meddle_with_k(store, &[&["multi"], &["eval", script, "0"], &["exec"]]).await;
-    assert_eq!(r, nil());
+    assert!(is_committed(&r), "got {r:?}");
+}
+
+/// A command that fails inside `EXEC` discards the whole transaction,
+/// including the writes of the commands before it, so nothing was written.
+async fn failed_command_inside_exec(store: Arc<dyn RedisStore>) {
+    let meddle: &[&[&str]] = &[
+        &["multi"],
+        &["set", "k", "2"],
+        &["lpush", "k", "x"],
+        &["exec"],
+    ];
+    let r = meddle_with_k(store, meddle).await;
+    assert!(is_committed(&r), "got {r:?}");
 }
 
 async fn nested_script_write(store: Arc<dyn RedisStore>) {
@@ -505,6 +528,9 @@ impl Tx for PauseTx {
         self.gate.reached.notify_one();
         self.inner.discard()
     }
+    fn now_millis(&self) -> i64 {
+        self.inner.now_millis()
+    }
 }
 
 #[async_trait]
@@ -541,6 +567,9 @@ impl RedisStore for PauseStore {
     }
     fn ack_level(&self) -> kv::kv::AckLevel {
         self.inner.ack_level()
+    }
+    fn now_millis(&self) -> i64 {
+        self.inner.now_millis()
     }
 }
 
@@ -896,6 +925,7 @@ both_backends!(
     evalsha_write,
     own_script_write,
     failed_script_inside_exec,
+    failed_command_inside_exec,
     nested_script_write,
     script_flushdb_then_recreate,
     script_without_a_write_to_the_key_does_not_abort,
@@ -912,7 +942,6 @@ both_backends!(
     rename_onto_same_value,
     blocking_pop_without_waiting,
     flushdb,
-    expires_naturally,
     own_write_same_value,
     other_db_does_not_abort,
     exec_clears_watches,

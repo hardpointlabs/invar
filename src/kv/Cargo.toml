@@ -12,13 +12,14 @@ failpoints = ["fail/failpoints", "dep:fail-parallel", "fail-parallel/failpoints"
 
 [dependencies]
 async-trait = "0.1"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 fail = "0.5"
 # SlateDB's fail point library; a dependency only to switch its fail points on.
 fail-parallel = { version = "0.6", optional = true }
 fjall = "3.1"
 foyer = "0.22"
 futures = "0.3"
-metrics = "0.24"
+metrics = "0.25"
 object_store = "0.14"
 slatedb = { version = "0.18.1", features = ["aws", "foyer", "zstd"] }
 slatedb-common = "0.18.1"
