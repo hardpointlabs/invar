@@ -16,15 +16,16 @@ use foyer::{
     BlockEngineConfig, DeviceBuilder, FsDeviceBuilder, HybridCacheBuilder, HybridCachePolicy,
     PsyncIoEngineConfig,
 };
-use slatedb::config::{PutOptions, ScanOptions, Settings, Ttl};
+use slatedb::compactor::Compactor;
+use slatedb::config::{CompactorOptions, PutOptions, ScanOptions, Settings, Ttl};
 use slatedb::db_cache::foyer_hybrid::FoyerHybridCache;
 use slatedb::db_cache::{CachedEntry, DbCache};
 use slatedb::object_store::aws;
 use slatedb::object_store::memory::InMemory;
 use slatedb::object_store::ObjectStore;
 use slatedb::{
-    CloseReason, Db, DbIterator, DbReader, DbStatus, DbTransaction, Error as SlateError, ErrorKind,
-    IsolationLevel, IterationOrder,
+    CloseReason, CompactorBuilder, Db, DbIterator, DbReader, DbStatus, DbTransaction,
+    Error as SlateError, ErrorKind, IsolationLevel, IterationOrder,
 };
 use slatedb_common::metrics::MetricsRecorder;
 use std::collections::{Bound, HashMap};
@@ -107,6 +108,41 @@ async fn build_foyer_cache(
     Ok(Arc::new(FoyerHybridCache::new_with_cache(cache)) as Arc<dyn DbCache>)
 }
 
+/// Builds the compactor that `Db::build` would otherwise start itself, set
+/// up the same way: SlateDB builds its embedded compactor from the database's
+/// settings, so the settings it would have inherited are carried over here.
+/// One difference remains: SlateDB's standalone compactor can't be given a
+/// block cache, so SSTs it writes are read from the object store until they
+/// are cached on first read.
+fn standalone_compactor(
+    path: &str,
+    store: &Arc<dyn ObjectStore>,
+    settings: &Settings,
+    mut options: CompactorOptions,
+    clock: &Option<Arc<dyn Clock>>,
+) -> Compactor {
+    options.metric_level = options.metric_level.or(Some(settings.metric_level));
+    options.object_store_max_retries = options
+        .object_store_max_retries
+        .or(settings.object_store_max_retries);
+    if let Some(worker) = options.worker.as_mut() {
+        // The embedded worker writes SSTs in the database's format.
+        worker.compression_codec = settings.compression_codec;
+        worker.min_filter_keys = settings.min_filter_keys;
+        worker.metric_level = worker.metric_level.or(Some(settings.metric_level));
+        worker.object_store_max_retries = worker
+            .object_store_max_retries
+            .or(settings.object_store_max_retries);
+    }
+    let mut builder = CompactorBuilder::new(path.to_string(), store.clone())
+        .with_options(options)
+        .with_metrics_recorder(Arc::new(MetricsRsRecorder) as Arc<dyn MetricsRecorder>);
+    if let Some(clock) = clock {
+        builder = builder.with_system_clock(Arc::new(SlateClock(clock.clone())));
+    }
+    builder.build()
+}
+
 /// Cache namespace for a database, derived from its path. It must be stable
 /// across restarts so the persisted Foyer cache is recovered on reopen, so this
 /// uses FNV-1a rather than `DefaultHasher`, whose output isn't guaranteed stable.
@@ -125,6 +161,10 @@ pub struct SlateDbOpts {
     pub cache_path: Option<PathBuf>,
     /// Memory limit for the Foyer in-memory cache tier, in MB. Defaults to 16 when 0.
     pub cache_mem_limit: usize,
+    /// How long after the store opens its compactor starts. A process that
+    /// exits sooner (a Lambda invocation, a one-off job) never starts
+    /// compaction. See `DeferredCompactor`.
+    pub compactor_start_delay: Duration,
 }
 
 fn s3_store(bucket_name: String) -> Arc<dyn ObjectStore> {
@@ -202,6 +242,68 @@ impl Drop for DurableFlusher {
     }
 }
 
+/// SlateDB's compactor, run in this process but started `delay` after the
+/// store opens instead of inside `Db::build`. Starting it claims the
+/// compactor epoch and loads compaction state, a chain of object store round
+/// trips that would otherwise hold up every open by hundreds of milliseconds
+/// on S3. The writer is fenced by its own epoch, not the compactor's, so
+/// starting the compactor later doesn't change what the store guarantees.
+struct DeferredCompactor {
+    stop: tokio::sync::watch::Sender<bool>,
+    task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+}
+
+impl DeferredCompactor {
+    fn spawn(compactor: Compactor, delay: Duration) -> Self {
+        let (stop, mut stopped) = tokio::sync::watch::channel(false);
+        let task = tokio::spawn(async move {
+            tokio::select! {
+                _ = stopped.wait_for(|s| *s) => return,
+                _ = tokio::time::sleep(delay) => {}
+            }
+            // If stopped while `run` is still claiming the epoch, dropping it
+            // is safe: it registers its tasks with no await in between, so
+            // they are either all registered or none are.
+            tokio::select! {
+                biased;
+                _ = stopped.wait_for(|s| *s) => {}
+                result = compactor.run() => {
+                    if let Err(e) = result {
+                        tracing::error!(error = %e, "compactor stopped; compaction is not running");
+                    }
+                    return;
+                }
+            }
+            if let Err(e) = compactor.stop().await {
+                tracing::warn!(error = %e, "error stopping compactor");
+            }
+        });
+        Self {
+            stop,
+            task: Mutex::new(Some(task)),
+        }
+    }
+
+    /// Stops the compactor, or keeps it from starting, and waits for it.
+    async fn stop(&self) {
+        let _ = self.stop.send(true);
+        let task = self.task.lock().unwrap().take();
+        if let Some(task) = task {
+            if let Err(e) = task.await {
+                tracing::warn!(error = %e, "compactor task failed");
+            }
+        }
+    }
+}
+
+impl Drop for DeferredCompactor {
+    fn drop(&mut self) {
+        if let Some(task) = self.task.lock().unwrap().take() {
+            task.abort();
+        }
+    }
+}
+
 /// SlateDB-backed [`KeyValueStore`].
 #[derive(Clone)]
 pub struct SlateDb {
@@ -211,6 +313,8 @@ pub struct SlateDb {
     usage: Arc<UsageReporter>,
     acks: Arc<Acks>,
     flusher: Arc<DurableFlusher>,
+    /// `None` when compaction is disabled in SlateDB's settings.
+    compactor: Option<Arc<DeferredCompactor>>,
     /// The wall clock that TTLs are stamped and checked against.
     clock: Arc<dyn Clock>,
 }
@@ -219,13 +323,13 @@ impl SlateDb {
     pub async fn open(opts: SlateDbOpts) -> Result<SlateDb, Error> {
         let store = s3_store(opts.bucket_name);
         let cache = optional_cache(opts.cache_path.as_deref(), opts.cache_mem_limit).await;
-        Self::build(opts.path, store, cache, None).await
+        Self::build(opts.path, store, cache, None, opts.compactor_start_delay).await
     }
 
     /// Open a store backed by an in-memory object store (for tests).
     pub async fn in_memory() -> Result<SlateDb, Error> {
         let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
-        Self::build("test-db".to_string(), store, None, None).await
+        Self::build("test-db".to_string(), store, None, None, Duration::ZERO).await
     }
 
     /// Like [`SlateDb::in_memory`], with TTLs stamped and checked against
@@ -233,7 +337,14 @@ impl SlateDb {
     /// well as by Invar.
     pub async fn in_memory_with_clock(clock: Arc<dyn Clock>) -> Result<SlateDb, Error> {
         let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
-        Self::build("test-db".to_string(), store, None, Some(clock)).await
+        Self::build(
+            "test-db".to_string(),
+            store,
+            None,
+            Some(clock),
+            Duration::ZERO,
+        )
+        .await
     }
 
     /// Opens the store. Without a `clock`, SlateDB keeps its default clock,
@@ -244,11 +355,14 @@ impl SlateDb {
         store: Arc<dyn ObjectStore>,
         cache: Option<Arc<dyn DbCache>>,
         clock: Option<Arc<dyn Clock>>,
+        compactor_start_delay: Duration,
     ) -> Result<SlateDb, Error> {
-        let settings = Settings::from_env_with_default("SLATEDB_", Settings::default())
+        let mut settings = Settings::from_env_with_default("SLATEDB_", Settings::default())
             .expect("couldn't read settings");
+        // Run the compactor ourselves, after the open (see DeferredCompactor).
+        let compactor_options = settings.compactor_options.take();
         let mut builder = Db::builder(path.clone(), store.clone());
-        builder = builder.with_settings(settings);
+        builder = builder.with_settings(settings.clone());
         builder =
             builder.with_metrics_recorder(Arc::new(MetricsRsRecorder) as Arc<dyn MetricsRecorder>);
         if let Some(c) = &cache {
@@ -257,9 +371,13 @@ impl SlateDb {
         if let Some(clock) = &clock {
             builder = builder.with_system_clock(Arc::new(SlateClock(clock.clone())));
         }
-        let clock = clock.unwrap_or_else(|| Arc::new(SystemClock));
 
         let db = builder.build().await.map_err(map_slate_error)?;
+        let compactor = compactor_options.map(|options| {
+            let compactor = standalone_compactor(&path, &store, &settings, options, &clock);
+            Arc::new(DeferredCompactor::spawn(compactor, compactor_start_delay))
+        });
+        let clock = clock.unwrap_or_else(|| Arc::new(SystemClock));
         // Must match how SlateDB resolves its own `path`, so we count exactly its keys.
         let usage = Arc::new(UsageReporter::spawn(
             store,
@@ -273,6 +391,7 @@ impl SlateDb {
             usage,
             acks,
             flusher,
+            compactor,
             clock,
         })
     }
@@ -330,19 +449,21 @@ pub struct SlateFollower {
     /// `None` only while a promotion is in progress, or after a failed
     /// promotion could not reopen the reader.
     reader: Option<DbReader>,
+    compactor_start_delay: Duration,
 }
 
 impl SlateFollower {
     pub async fn open(opts: SlateDbOpts) -> Result<SlateFollower, Error> {
         let store = s3_store(opts.bucket_name);
         let cache = optional_cache(opts.cache_path.as_deref(), opts.cache_mem_limit).await;
-        Self::build(opts.path, store, cache).await
+        Self::build(opts.path, store, cache, opts.compactor_start_delay).await
     }
 
     async fn build(
         path: String,
         store: Arc<dyn ObjectStore>,
         cache: Option<Arc<dyn DbCache>>,
+        compactor_start_delay: Duration,
     ) -> Result<SlateFollower, Error> {
         let reader = Self::open_reader(&path, &store, &cache).await?;
         Ok(SlateFollower {
@@ -350,6 +471,7 @@ impl SlateFollower {
             store,
             cache,
             reader: Some(reader),
+            compactor_start_delay,
         })
     }
 
@@ -379,6 +501,7 @@ impl SlateFollower {
             self.store.clone(),
             self.cache.clone(),
             None,
+            self.compactor_start_delay,
         )
         .await
         {
@@ -516,7 +639,13 @@ impl KeyValueStore for SlateDb {
     async fn close(&self) -> Result<(), Error> {
         self.usage.stop();
         self.flusher.stop();
-        self.db.close().await.map_err(map_slate_error)?;
+        // Close, and so flush, the store before stopping the compactor, so a
+        // slow compactor shutdown can't eat into the time for the flush.
+        let closed = self.db.close().await.map_err(map_slate_error);
+        if let Some(compactor) = &self.compactor {
+            compactor.stop().await;
+        }
+        closed?;
         if let Some(cache) = &self.cache {
             cache.close().await.map_err(map_slate_error)?;
         }
@@ -1516,9 +1645,15 @@ mod tests {
 
     /// Opens a writer on `store`, sharing it with other handles in the test.
     async fn writer_on(store: &Arc<dyn ObjectStore>) -> SlateDb {
-        SlateDb::build("shared-db".to_string(), store.clone(), None, None)
-            .await
-            .expect("open writer")
+        SlateDb::build(
+            "shared-db".to_string(),
+            store.clone(),
+            None,
+            None,
+            Duration::ZERO,
+        )
+        .await
+        .expect("open writer")
     }
 
     async fn commit_one(store: &SlateDb, key: &[u8], value: &[u8]) -> Result<Option<u64>, Error> {
@@ -1624,15 +1759,69 @@ mod tests {
         new.close().await.expect("close new writer");
     }
 
+    /// Objects the compactor writes when it starts, under `shared-db/compactions`.
+    async fn compactions_objects(objects: &Arc<dyn ObjectStore>) -> usize {
+        use futures::TryStreamExt;
+        let prefix = object_store::path::Path::from("shared-db/compactions");
+        let listed: Vec<_> = objects.list(Some(&prefix)).try_collect().await.unwrap();
+        listed.len()
+    }
+
+    #[tokio::test]
+    async fn compactor_does_not_start_before_its_delay() {
+        let objects: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+        let db = SlateDb::build(
+            "shared-db".to_string(),
+            objects.clone(),
+            None,
+            None,
+            Duration::from_secs(3600),
+        )
+        .await
+        .expect("open writer");
+        write(&db, b"k", b"v").await;
+        assert_eq!(compactions_objects(&objects).await, 0);
+        // Closing stops the compactor from starting at all.
+        tokio::time::timeout(Duration::from_secs(10), db.close())
+            .await
+            .expect("close should not wait for the delay")
+            .expect("close");
+        assert_eq!(compactions_objects(&objects).await, 0);
+    }
+
+    #[tokio::test]
+    async fn compactor_starts_after_its_delay_and_stops_on_close() {
+        let objects: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+        let db = writer_on(&objects).await;
+        write(&db, b"k", b"v").await;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while compactions_objects(&objects).await == 0 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("compactor never started");
+        assert_eq!(read_value(&db, b"k").await.expect("read"), b"v");
+        tokio::time::timeout(Duration::from_secs(10), db.close())
+            .await
+            .expect("close should stop the compactor")
+            .expect("close");
+    }
+
     #[tokio::test]
     async fn follower_promotes_and_sees_the_previous_writers_data() {
         let objects: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
         let old = writer_on(&objects).await;
         write(&old, b"k", b"v").await;
 
-        let mut follower = SlateFollower::build("shared-db".to_string(), objects.clone(), None)
-            .await
-            .expect("open follower");
+        let mut follower = SlateFollower::build(
+            "shared-db".to_string(),
+            objects.clone(),
+            None,
+            Duration::ZERO,
+        )
+        .await
+        .expect("open follower");
         old.close().await.expect("old writer shuts down");
 
         let new = follower.promote().await.expect("promote");
@@ -1645,9 +1834,14 @@ mod tests {
     async fn follower_close_releases_the_reader() {
         let objects: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
         let writer = writer_on(&objects).await;
-        let mut follower = SlateFollower::build("shared-db".to_string(), objects.clone(), None)
-            .await
-            .expect("open follower");
+        let mut follower = SlateFollower::build(
+            "shared-db".to_string(),
+            objects.clone(),
+            None,
+            Duration::ZERO,
+        )
+        .await
+        .expect("open follower");
         follower.close().await.expect("close follower");
         follower.close().await.expect("closing twice is harmless");
         writer.close().await.expect("close writer");
