@@ -262,7 +262,7 @@ function tieGroups(docs: Doc[], sort: Doc): unknown[][] {
     JSON.stringify(
       Object.entries(sort).map(([path, dir]) => {
         const v = d[path];
-        if (Array.isArray(v)) return v.length ? (dir === 1 ? Math.min(...v) : Math.max(...v)) : "[]";
+        if (Array.isArray(v)) return v.length ? (dir === 1 ? Math.min(...v) : Math.max(...v)) : null;
         return v ?? null;
       }),
     );

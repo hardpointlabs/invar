@@ -36,6 +36,7 @@ Experiments:
 | `aggregate.ts` | What `aggregate` and `distinct` do for the subset Axon and the drivers' `countDocuments` send: the envelope and cursor, `$match`, `$group` with `$first` and `$sum`, `$replaceRoot`, `$sort`, `$project`, `$skip`, `$limit`, and what the Node driver's helpers send. |
 | `create_buildinfo.ts` | What `create` does with a collection that exists, invalid names and each option, and what `buildInfo` replies and the driver sends for it. |
 | `array_paths.ts` | What a dotted path does where it meets an array, in filters, numeric segments, sort, projection, `distinct`, aggregation expressions, multikey and unique indexes, and `$set`/`$unset`. |
+| `divergences.ts` | Four places where generated tests found docdb differing: where an empty array sorts, which ranges NaN is in, what a numeric segment that lands on an array stands for, and which documents a unique index on a path through an array refuses. |
 | `inc.ts` | What the `$inc` update operator does: the sum's type, overflow, missing and non-numeric fields, amounts that aren't numbers, paths, conflicts, and `findAndModify`. |
 | `write_concern.ts` | Which `writeConcern` values are accepted or refused, on writes, on other commands and on `commitTransaction`, and whether any gets a `writeConcernError`. |
 

@@ -370,7 +370,7 @@ pub async fn distinct(ctx: &Context, cmd: Command<'_>) -> Result<Document, Comma
                 };
                 // Each value the key finds, through arrays as a filter reads
                 // it, with an array there counted by its elements; missing
-                // contributes nothing.
+                // contributes nothing, nor does an array taken by position.
                 let mut found = vec![];
                 resolve(&stored.doc, key.segments(), &mut |f| {
                     if let Found::Value(v) = f {

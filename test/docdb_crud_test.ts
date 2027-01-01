@@ -413,9 +413,10 @@ test("find sort", async (db) => {
   assertEquals(await sorted(db, { age: 1 }, { age: { $gt: 0 } }), [2, 1, 3]);
   // Skip and limit apply after the sort.
   assertEquals(await sorted(db, { age: -1 }, {}, { skip: 1, limit: 2 }), [3, 1]);
-  // Arrays sort by their smallest element ascending, largest descending.
+  // Arrays sort by their smallest element ascending, largest descending. An empty
+  // one (cy's) sorts as null, like a missing field.
   assertEquals(await sorted(db, { tags: 1, _id: 1 }), [3, 4, 5, 1, 2]);
-  assertEquals(await sorted(db, { tags: -1, _id: 1 }), [1, 2, 4, 5, 3]);
+  assertEquals(await sorted(db, { tags: -1, _id: 1 }), [1, 2, 3, 4, 5]);
 });
 
 test("find sort pages through a cursor", async (db) => {

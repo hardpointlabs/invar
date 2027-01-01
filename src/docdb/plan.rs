@@ -36,10 +36,13 @@
 //!
 //! * `$eq v`: the point `v`. A non-empty array `A` also matches documents
 //!   holding `A` (keyed by its elements, so the point `A[0]`) or holding `A`
-//!   as an element (the point `A`); an empty array, the empty array entry or
-//!   the point `[]`;
+//!   as an element (the point `A`). An array with no element to key it by is
+//!   keyed as `null`, so an empty array adds that point, and so does any
+//!   array if the path ends in a position (an array taken by position matches
+//!   whole only);
 //! * `$gt`, `$gte`, `$lt`, `$lte`: from the operand to the end (or start) of
-//!   its type class, which is all a range matches;
+//!   its type class, which is all a range matches. NaN is in no range but its
+//!   own: `$gte` and `$lte` NaN are that point, `$gt` and `$lt` NaN nothing;
 //! * `$in`: the union of its values' `$eq` bounds; `$exists: false`: the
 //!   point `null`, as a missing field is keyed;
 //! * `$ne`, `$nin`, `$not`, `$exists: true`, `$or` and `$nor`: no bounds.
@@ -79,13 +82,14 @@
 
 use bson::{Bson, Document};
 use document::index::encoding::{encode_value, FORMAT};
+use document::path::canonical_index;
 use document::{
     Direction, Endpoint, FieldBounds, IndexBounds, IndexDefinition, Interval, ScanDirection,
     TypeClass,
 };
 
 use crate::error::{CommandError, ErrorCode};
-use crate::filter::{CmpOp, Condition, FieldPath, Filter};
+use crate::filter::{is_nan, CmpOp, Condition, FieldPath, Filter};
 use crate::namespace::id_lookup_is_exact;
 use crate::sort::SortSpec;
 
@@ -395,7 +399,7 @@ fn candidate(
                             .map(String::as_str)
                             .eq(path.iter().copied())
                     })
-                    .filter_map(|(_, c)| condition_bounds(c));
+                    .filter_map(|(p, c)| condition_bounds(p, c));
                 field_bounds(on_path, def.multikey.get(i).copied().unwrap_or(true))
             })
             .collect()
@@ -521,9 +525,15 @@ fn conditions(filter: &Filter) -> Vec<(&FieldPath, &Condition)> {
 
 /// The values one condition can match, as index bounds, if it narrows them
 /// at all and every value can be encoded.
-fn condition_bounds(condition: &Condition) -> Option<FieldBounds> {
+fn condition_bounds(path: &FieldPath, condition: &Condition) -> Option<FieldBounds> {
+    let last = path.segments().last();
+    let positional = last.is_some_and(|name| canonical_index(name).is_some());
     let intervals = match condition {
-        Condition::Cmp(CmpOp::Eq, v) => eq_intervals(v),
+        Condition::Cmp(CmpOp::Eq, v) => eq_intervals(v, positional),
+        Condition::Cmp(CmpOp::Gt | CmpOp::Lt, v) if is_nan(v) => vec![],
+        Condition::Cmp(CmpOp::Gte | CmpOp::Lte, v) if is_nan(v) => {
+            vec![Interval::point(v.clone())]
+        }
         Condition::Cmp(op @ (CmpOp::Gt | CmpOp::Gte | CmpOp::Lt | CmpOp::Lte), v) => {
             let class = TypeClass::of(v)?;
             let value = Endpoint::Value {
@@ -541,7 +551,10 @@ fn condition_bounds(condition: &Condition) -> Option<FieldBounds> {
                 },
             }]
         }
-        Condition::In(values) => values.iter().flat_map(eq_intervals).collect(),
+        Condition::In(values) => values
+            .iter()
+            .flat_map(|v| eq_intervals(v, positional))
+            .collect(),
         Condition::Exists(false) => vec![Interval::point(Bson::Null)],
         Condition::Cmp(CmpOp::Ne, _)
         | Condition::Nin(_)
@@ -558,22 +571,21 @@ fn condition_bounds(condition: &Condition) -> Option<FieldBounds> {
         .then(|| FieldBounds::new(intervals))
 }
 
-/// The keys of documents `$eq v` can match.
-fn eq_intervals(v: &Bson) -> Vec<Interval> {
-    match v {
-        // A field holding [] has the empty array entry; one holding [[]]
-        // has the element [].
-        Bson::Array(items) if items.is_empty() => {
-            vec![Interval::empty_array(), Interval::point(v.clone())]
+/// The keys of documents `$eq v` can match. `positional`: on a path whose
+/// last step can take an array by position.
+fn eq_intervals(v: &Bson, positional: bool) -> Vec<Interval> {
+    let mut intervals = vec![];
+    if let Bson::Array(items) = v {
+        // A field holding A is keyed by each element, so by A[0]; an empty
+        // one, and an array taken by position, as null.
+        intervals.extend(items.first().cloned().map(Interval::point));
+        if items.is_empty() || positional {
+            intervals.push(Interval::point(Bson::Null));
         }
-        // A field holding A is keyed by each element, so by A[0]; one
-        // holding A as an element is keyed by A.
-        Bson::Array(items) => vec![
-            Interval::point(items[0].clone()),
-            Interval::point(v.clone()),
-        ],
-        _ => vec![Interval::point(v.clone())],
     }
+    // A field holding A as an element is keyed by A.
+    intervals.push(Interval::point(v.clone()));
+    intervals
 }
 
 /// Whether a hint's key document is `{_id: 1}`.
@@ -899,11 +911,13 @@ mod tests {
             ["[1, 1] [null, null]"]
         );
         assert_eq!(bounds(doc! {"a": {"$exists": false}}), ["[null, null]"]);
-        assert_eq!(
-            bounds(doc! {"a": []}),
-            ["[empty array, empty array] [[], []]"]
-        );
+        assert_eq!(bounds(doc! {"a": []}), ["[null, null] [[], []]"]);
         assert_eq!(bounds(doc! {"a": [3, 4]}), ["[3, 3] [[3, 4], [3, 4]]"]);
+        // NaN is in no range but its own.
+        let nan = f64::NAN;
+        assert_eq!(bounds(doc! {"a": {"$gte": nan}}), ["[NaN, NaN]"]);
+        assert_eq!(bounds(doc! {"a": {"$lte": nan}}), ["[NaN, NaN]"]);
+        assert_eq!(bounds(doc! {"a": {"$lt": nan}}), [""], "nothing");
         assert_eq!(
             bounds(doc! {"a": 1, "b": {"$gt": 2}}),
             ["[1, 1]", "(2, end of numbers]"]
@@ -916,6 +930,26 @@ mod tests {
             ["(5, end of numbers]"]
         );
         assert_eq!(bounds(doc! {"tags": {"$gt": 5, "$eq": 7}}), ["[7, 7]"]);
+    }
+
+    #[test]
+    fn arrays_taken_by_position_are_bounded_as_null() {
+        let indexes = [index(1, "a", doc! {"a.0": 1}, false, &["a.0"])];
+        let bounds = |filter: Document| {
+            let filter = Filter::parse(&filter).unwrap();
+            match plan(&filter, None, &indexes, None).unwrap().access {
+                Access::Index(i) => i.bounds.fields[0]
+                    .intervals()
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                other => panic!("not an index: {other:?}"),
+            }
+        };
+        assert_eq!(bounds(doc! {"a.0": 3}), "[3, 3]");
+        assert_eq!(bounds(doc! {"a.0": [3]}), "[3, 3] [null, null] [[3], [3]]");
+        assert_eq!(bounds(doc! {"a.0": []}), "[null, null] [[], []]");
     }
 
     #[test]

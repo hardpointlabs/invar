@@ -8,9 +8,10 @@
 //!
 //! [`resolve`] is the one reading of a path that everything an index read
 //! must agree with uses: a host's filters and sorts, and index extraction
-//! ([`key_values`]).
+//! ([`key_values`]). What a unique index refuses follows a reading of its own
+//! ([`claims`]).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use crate::model::{Document, Value};
@@ -74,8 +75,13 @@ impl fmt::Display for DocumentPath {
 /// What a path found at one place in a document.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Found<'a> {
-    /// A value at the end of the path (an array there is found whole).
+    /// A value at the end of the path. An array there stands for itself and
+    /// for each of its elements.
     Value(&'a Value),
+    /// An array (always a [`Value::Array`]) the last step took by its
+    /// position in another. It stands for itself only: its elements aren't
+    /// looked at.
+    Positional(&'a Value),
     /// A document on the way didn't have the next field, or a value on the
     /// way was neither a document nor an array.
     Missing,
@@ -86,7 +92,7 @@ pub trait Visitor<'a> {
     fn found(&mut self, found: Found<'a>);
 
     /// An array the path met, stepping through it or finding it at the end
-    /// (always a [`Value::Array`]). Its address tells it apart from any
+    /// as a [`Found::Value`] (always a [`Value::Array`]). Its address tells it apart from any
     /// other array in the document.
     fn array(&mut self, _array: &'a Value) {}
 }
@@ -120,7 +126,9 @@ pub fn canonical_index(name: &str) -> Option<usize> {
 ///   there is one and it is a document or an array (or the step is the
 ///   last);
 /// * on any other value, the path finds [`Found::Missing`];
-/// * after the last step, the value is found whole.
+/// * after the last step, the value is found whole: as
+///   [`Found::Positional`] if it is an array taken by position, else as
+///   [`Found::Value`].
 ///
 /// The path may find several values, [`Found::Missing`] several times, or
 /// nothing. With a numeric step, the two readings of it can meet the same
@@ -147,19 +155,25 @@ impl<'a, V: Visitor<'a>> Walk<'_, V> {
             return;
         };
         match doc.get(first.as_ref()) {
-            Some(v) => self.value(v, rest),
+            Some(v) => self.value(v, rest, false),
             None => self.visitor.found(Found::Missing),
         }
     }
 
-    fn value<S: AsRef<str>>(&mut self, v: &'a Value, steps: &[S]) {
+    /// `positional`: `v` was taken by its position in an array.
+    fn value<S: AsRef<str>>(&mut self, v: &'a Value, steps: &[S], positional: bool) {
         if let Some(seen) = &mut self.seen {
             if !seen.insert((v as *const Value as usize, steps.len())) {
                 return;
             }
         }
         let Some((first, rest)) = steps.split_first() else {
-            if matches!(v, Value::Array(_)) {
+            let array = matches!(v, Value::Array(_));
+            if array && positional {
+                self.visitor.found(Found::Positional(v));
+                return;
+            }
+            if array {
                 self.visitor.array(v);
             }
             self.visitor.found(Found::Value(v));
@@ -171,7 +185,7 @@ impl<'a, V: Visitor<'a>> Walk<'_, V> {
                 self.visitor.array(v);
                 if let Some(e) = canonical_index(first.as_ref()).and_then(|i| items.get(i)) {
                     if rest.is_empty() || matches!(e, Value::Document(_) | Value::Array(_)) {
-                        self.value(e, rest);
+                        self.value(e, rest, true);
                     }
                 }
                 for e in items {
@@ -189,16 +203,17 @@ impl<'a, V: Visitor<'a>> Walk<'_, V> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum KeyValue<'a> {
     Value(&'a Value),
-    /// An empty array at the end of the path.
-    EmptyArray,
+    /// An array at the end of the path with no elements to key it by: an
+    /// empty one, or a [`Found::Positional`] one. Keyed as null.
+    Null,
     /// The path found [`Found::Missing`], or found nothing at all.
     Missing,
 }
 
 /// The values an index keys `path` by in `doc`, which a sort orders it by
 /// too: each value [`resolve`] finds, with an array at the end expanded to
-/// its elements (one level) and an empty one as [`KeyValue::EmptyArray`],
-/// and [`KeyValue::Missing`] if the path found [`Found::Missing`] anywhere
+/// its elements (one level), and [`KeyValue::Null`] for an empty one or one
+/// taken by position, and [`KeyValue::Missing`] if the path found [`Found::Missing`] anywhere
 /// or found nothing. Values may repeat. `array` is called with every array
 /// the path met.
 pub fn key_values<'a, S: AsRef<str>>(
@@ -216,9 +231,8 @@ pub fn key_values<'a, S: AsRef<str>>(
         fn found(&mut self, found: Found<'a>) {
             self.any = true;
             match found {
-                Found::Value(Value::Array(items)) if items.is_empty() => {
-                    (self.key)(KeyValue::EmptyArray)
-                }
+                Found::Positional(_) => (self.key)(KeyValue::Null),
+                Found::Value(Value::Array(items)) if items.is_empty() => (self.key)(KeyValue::Null),
                 Found::Value(Value::Array(items)) => {
                     items.iter().for_each(|v| (self.key)(KeyValue::Value(v)))
                 }
@@ -242,6 +256,184 @@ pub fn key_values<'a, S: AsRef<str>>(
     }
 }
 
+/// One value a document claims in a unique index (see [`claims`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ClaimValue<'a> {
+    /// A value, or an element of an array a field holds.
+    Value(&'a Value),
+    /// A whole array (always a non-empty [`Value::Array`]), which an equal
+    /// array that is an element of another ([`ClaimValue::Value`]) doesn't
+    /// clash with.
+    Whole(&'a Value),
+    /// A whole array that is empty.
+    EmptyArray,
+}
+
+/// What `path` claims in `doc` (see [`claims`]).
+#[derive(Debug, Default, PartialEq)]
+pub struct Claims<'a> {
+    /// May repeat.
+    pub values: Vec<ClaimValue<'a>>,
+    /// Something on the way lacked the next step: a document without the
+    /// field, a value that is neither a document nor an array, or an empty
+    /// array.
+    pub missing: bool,
+    /// An element of an array on the way, other than a document, gave the
+    /// path nothing.
+    pub skipped: bool,
+}
+
+/// What `doc` claims of a unique index on `path`. Two documents clash if they
+/// claim the same value; how the two kinds of missing count is the index's
+/// business (`index::extract`).
+///
+/// The path is followed as [`resolve`] follows it, but every element of an
+/// array on the way is accounted for, and the value at the end counts
+/// differently:
+///
+/// * an array a field holds claims each of its elements, and itself if the
+///   path ends in a position (where an array taken by position, which claims
+///   only itself, can equal it);
+/// * an empty array claims itself;
+/// * an element the path reads both by position and as a document with a
+///   field of that name is only missing what a reading that finds something
+///   misses, or both if neither does.
+pub fn claims<'a, S: AsRef<str>>(doc: &'a Document, path: &[S]) -> Claims<'a> {
+    let positions = path.iter().any(|s| canonical_index(s.as_ref()).is_some());
+    let mut walk = ClaimWalk {
+        values: vec![],
+        whole: path
+            .last()
+            .is_some_and(|s| canonical_index(s.as_ref()).is_some()),
+        seen: positions.then(HashMap::new),
+    };
+    let reading = walk.document(doc, path);
+    Claims {
+        values: walk.values,
+        missing: reading.missing,
+        skipped: reading.skipped,
+    }
+}
+
+struct ClaimWalk<'a> {
+    values: Vec<ClaimValue<'a>>,
+    /// Whether an array a field holds claims itself too.
+    whole: bool,
+    /// As in [`Walk`], with what following the value gave.
+    seen: Option<HashMap<(usize, usize), Reading>>,
+}
+
+/// What following some of a path from one value gave.
+#[derive(Debug, Clone, Copy, Default)]
+struct Reading {
+    /// It found a value.
+    found: bool,
+    /// As in [`Claims`].
+    missing: bool,
+    skipped: bool,
+}
+
+impl Reading {
+    const MISSING: Reading = Reading {
+        found: false,
+        missing: true,
+        skipped: false,
+    };
+
+    fn and(self, other: Reading) -> Reading {
+        Reading {
+            found: self.found || other.found,
+            missing: self.missing || other.missing,
+            skipped: self.skipped || other.skipped,
+        }
+    }
+
+    /// Of two readings of one element: what the one that found something
+    /// gave, or both.
+    fn or(self, other: Reading) -> Reading {
+        match (self.found, other.found) {
+            (true, false) => self,
+            (false, true) => other,
+            _ => self.and(other),
+        }
+    }
+}
+
+impl<'a> ClaimWalk<'a> {
+    /// Takes the next field of `doc`.
+    fn document<S: AsRef<str>>(&mut self, doc: &'a Document, steps: &[S]) -> Reading {
+        let Some((first, rest)) = steps.split_first() else {
+            return Reading::default();
+        };
+        match doc.get(first.as_ref()) {
+            Some(v) => self.value(v, rest, false),
+            None => Reading::MISSING,
+        }
+    }
+
+    fn value<S: AsRef<str>>(&mut self, v: &'a Value, steps: &[S], positional: bool) -> Reading {
+        let key = (v as *const Value as usize, steps.len());
+        if let Some(reading) = self.seen.as_ref().and_then(|seen| seen.get(&key)) {
+            return *reading;
+        }
+        let reading = match (steps.split_first(), v) {
+            (None, _) => {
+                self.end(v, positional);
+                Reading {
+                    found: true,
+                    ..Reading::default()
+                }
+            }
+            (Some(_), Value::Document(d)) => self.document(d, steps),
+            (Some(_), Value::Array(items)) if items.is_empty() => Reading::MISSING,
+            (Some((first, rest)), Value::Array(items)) => {
+                let position = canonical_index(first.as_ref());
+                items
+                    .iter()
+                    .enumerate()
+                    .map(|(i, e)| {
+                        let takes =
+                            rest.is_empty() || matches!(e, Value::Document(_) | Value::Array(_));
+                        let taken =
+                            (position == Some(i) && takes).then(|| self.value(e, rest, true));
+                        let as_document = match e {
+                            Value::Document(d) => self.document(d, steps),
+                            _ => Reading {
+                                skipped: true,
+                                ..Reading::default()
+                            },
+                        };
+                        match taken {
+                            Some(taken) => taken.or(as_document),
+                            None => as_document,
+                        }
+                    })
+                    .fold(Reading::default(), Reading::and)
+            }
+            _ => Reading::MISSING,
+        };
+        if let Some(seen) = &mut self.seen {
+            seen.insert(key, reading);
+        }
+        reading
+    }
+
+    fn end(&mut self, v: &'a Value, positional: bool) {
+        let values = &mut self.values;
+        match v {
+            Value::Array(items) if items.is_empty() => values.push(ClaimValue::EmptyArray),
+            Value::Array(_) if positional => values.push(ClaimValue::Whole(v)),
+            Value::Array(items) => {
+                values.extend(items.iter().map(ClaimValue::Value));
+                if self.whole {
+                    values.push(ClaimValue::Whole(v));
+                }
+            }
+            _ => values.push(ClaimValue::Value(v)),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -254,6 +446,7 @@ mod tests {
         resolve(doc, &steps, &mut |f: Found<'_>| {
             out.push(match f {
                 Found::Value(v) => Some(v.clone()),
+                Found::Positional(v) => Some(bson!({ "positional": v.clone() })),
                 Found::Missing => None,
             })
         });
@@ -306,6 +499,13 @@ mod tests {
         assert_eq!(finds(&d, "a.0.b"), vec![v(bson!(1))]);
         // ...and its document elements' field "1" is missing.
         assert_eq!(finds(&d, "a.0.1"), vec![v(bson!(2)), None]);
+        // ...but one the last step takes by position is found as such, and one
+        // a field named like it holds isn't.
+        let positional = |a| v(bson!({ "positional": a }));
+        assert_eq!(finds(&d, "a.0"), vec![positional(bson!([{ "b": 1 }, 2]))]);
+        assert_eq!(finds(&doc! { "a": { "0": [1] } }, "a.0"), [v(bson!([1]))]);
+        let nested = doc! { "a": { "b": [3, []] } };
+        assert_eq!(finds(&nested, "a.b.1"), vec![positional(bson!([]))]);
         // On a document, a number is a field name; non-canonical numbers are
         // field names only.
         assert_eq!(finds(&doc! { "a": { "0": 3 } }, "a.0"), vec![v(bson!(3))]);
@@ -349,6 +549,8 @@ mod tests {
         resolve(&doc, &steps, &mut |_: Found<'_>| calls += 1);
         assert!(calls > 0);
         assert!(calls < 10_000, "{calls}");
+        // So are claims: this returns at all.
+        assert!(!claims(&doc, &steps).values.is_empty());
     }
 
     #[test]
@@ -363,7 +565,7 @@ mod tests {
             vec![
                 KeyValue::Value(&one),
                 KeyValue::Value(&empty),
-                KeyValue::EmptyArray,
+                KeyValue::Null,
                 KeyValue::Missing,
             ]
         );
@@ -372,5 +574,140 @@ mod tests {
         let d = doc! { "a": [1] };
         key_values(&d, &["a", "b"], |k| keys.push(k), |_| {});
         assert_eq!(keys, vec![KeyValue::Missing]);
+        // An array taken by position is null, and not among the arrays met.
+        let mut keys = vec![];
+        let mut arrays = 0;
+        let d = doc! { "a": [[1, 2]] };
+        key_values(&d, &["a", "0"], |k| keys.push(k), |_| arrays += 1);
+        assert_eq!(keys, vec![KeyValue::Null]);
+        assert_eq!(arrays, 1);
+    }
+
+    #[test]
+    fn claims_count_elements_and_whole_arrays() {
+        // (document, path, values, missing, skipped). `w` is a whole array.
+        fn w(b: Value) -> Value {
+            bson!({ "whole": b })
+        }
+        let none: Vec<Value> = vec![];
+        let cases = vec![
+            (
+                doc! { "a": [1, [2]] },
+                "a",
+                vec![bson!(1), bson!([2])],
+                false,
+                false,
+            ),
+            (doc! { "a": [] }, "a", vec![w(bson!([]))], false, false),
+            (doc! {}, "a", none.clone(), true, false),
+            (
+                doc! { "a": [{ "b": 1 }, 5] },
+                "a.b",
+                vec![bson!(1)],
+                false,
+                true,
+            ),
+            (
+                doc! { "a": [{ "b": 1 }, {}] },
+                "a.b",
+                vec![bson!(1)],
+                true,
+                false,
+            ),
+            (doc! { "a": [] }, "a.b", none.clone(), true, false),
+            (doc! { "a": 5 }, "a.b", none.clone(), true, false),
+            // Element 1 by position; element 0 gives nothing.
+            (
+                doc! { "a": [0, [2, 3]] },
+                "a.1",
+                vec![w(bson!([2, 3]))],
+                false,
+                true,
+            ),
+            (
+                doc! { "a": [0, []] },
+                "a.1",
+                vec![w(bson!([]))],
+                false,
+                true,
+            ),
+            (doc! { "a": [0, 1] }, "a.1", vec![bson!(1)], false, true),
+            (doc! { "a": [0] }, "a.1", none.clone(), false, true),
+            // A field of that name claims its elements and the whole.
+            (
+                doc! { "a": { "1": [2, 3] } },
+                "a.1",
+                vec![bson!(2), bson!(3), w(bson!([2, 3]))],
+                false,
+                false,
+            ),
+            // Taken by position, so not missing a field "0"; and both, if it
+            // has one.
+            (
+                doc! { "a": [{ "b": 1 }] },
+                "a.0.b",
+                vec![bson!(1)],
+                false,
+                false,
+            ),
+            (
+                doc! { "a": [{ "0": 7 }] },
+                "a.0",
+                vec![bson!({ "0": 7 }), bson!(7)],
+                false,
+                false,
+            ),
+            // What one reading of an element misses doesn't count if the other
+            // finds something, but what is missed within that one does.
+            (
+                doc! { "a": [{ "0": 5, "b": 1 }] },
+                "a.0.b",
+                vec![bson!(1)],
+                false,
+                false,
+            ),
+            (
+                doc! { "a": [{ "0": { "b": 1 } }] },
+                "a.0.b",
+                vec![bson!(1)],
+                false,
+                false,
+            ),
+            (
+                doc! { "a": [{ "0": [{ "b": 2 }, {}], "b": 1 }] },
+                "a.0.b",
+                vec![bson!(1), bson!(2)],
+                true,
+                false,
+            ),
+            (
+                doc! { "a": [{ "0": 5 }] },
+                "a.0.b",
+                none.clone(),
+                true,
+                false,
+            ),
+            // A scalar isn't taken by position on the way.
+            (doc! { "a": [5] }, "a.0.b", none.clone(), false, true),
+        ];
+        for (doc, path, want, missing, skipped) in cases {
+            let steps: Vec<&str> = path.split('.').collect();
+            let got = claims(&doc, &steps);
+            let values: Vec<Value> = got
+                .values
+                .iter()
+                .map(|c| match c {
+                    ClaimValue::Value(v) => (*v).clone(),
+                    ClaimValue::Whole(v) => w((*v).clone()),
+                    ClaimValue::EmptyArray => w(bson!([])),
+                })
+                .collect();
+            assert_eq!(values, want, "{doc} {path}");
+            assert_eq!(
+                (got.missing, got.skipped),
+                (missing, skipped),
+                "{doc} {path}"
+            );
+        }
     }
 }

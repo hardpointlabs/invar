@@ -25,7 +25,9 @@
 //! # Semantics
 //!
 //! * Numbers compare by value whatever their BSON type: `1`, `1.0` and
-//!   `NumberLong(1)` are equal. NaN equals NaN and sorts below every number.
+//!   `NumberLong(1)` are equal. NaN equals NaN, and is in a range only if the
+//!   range's bound is NaN too: `{$lt: 5}` doesn't match it, `{$lte: NaN}`
+//!   matches nothing else.
 //! * Range operators only match values in the operand's type class
 //!   (numbers, strings, ObjectIds, booleans, dates, timestamps, null):
 //!   `{a: {$gt: 5}}` never matches a string. Range operands can't be
@@ -46,7 +48,9 @@
 //!   no condition but `$exists: false` and the negated ones.
 //! * A value that is an array matches a condition if the whole array does,
 //!   or any of its elements does: `{tags: "audio"}` matches
-//!   `{tags: ["audio", "usb"]}`.
+//!   `{tags: ["audio", "usb"]}`. But an array the path's last step took by
+//!   its position in another only matches whole: `{"a.0": 1}` doesn't match
+//!   `{a: [[1, 2]]}`, `{"a.0": [1, 2]}` does.
 //! * Documents and arrays are equal when they have the same fields (or
 //!   elements) in the same order with equal values.
 
@@ -324,59 +328,59 @@ fn check_operand(op: CmpOp, operand: &Bson) -> Result<(), FilterError> {
 impl Condition {
     /// Whether the condition holds for what `path` finds in `doc`.
     fn holds(&self, doc: &Document, path: &[String]) -> bool {
-        let any = |test: &dyn Fn(Option<&Bson>) -> bool| any_found(doc, path, test);
+        let any = |test: &dyn Fn(Found<'_>) -> bool| any_found(doc, path, test);
         match self {
             Condition::Cmp(CmpOp::Eq, operand) => any(&|v| equals(v, operand)),
             Condition::Cmp(CmpOp::Ne, operand) => !any(&|v| equals(v, operand)),
             Condition::Cmp(op, operand) => any(&|v| in_range(*op, v, operand)),
             Condition::In(operands) => any(&|v| operands.iter().any(|o| equals(v, o))),
             Condition::Nin(operands) => !any(&|v| operands.iter().any(|o| equals(v, o))),
-            Condition::Exists(exists) => any(&|v| v.is_some()) == *exists,
+            Condition::Exists(exists) => any(&|v| v != Found::Missing) == *exists,
             Condition::Not(conditions) => !conditions.iter().all(|c| c.holds(doc, path)),
         }
     }
 }
 
-/// Whether `test` holds for anything `path` finds in `doc` (`None` where it
-/// is missing). False if it finds nothing.
-fn any_found(doc: &Document, path: &[String], test: &dyn Fn(Option<&Bson>) -> bool) -> bool {
+/// Whether `test` holds for anything `path` finds in `doc`. False if it finds
+/// nothing.
+fn any_found(doc: &Document, path: &[String], test: &dyn Fn(Found<'_>) -> bool) -> bool {
     let mut hit = false;
-    resolve(doc, path, &mut |found: Found<'_>| {
-        hit = hit
-            || test(match found {
-                Found::Value(v) => Some(v),
-                Found::Missing => None,
-            })
-    });
+    resolve(doc, path, &mut |found: Found<'_>| hit = hit || test(found));
     hit
 }
 
-/// `$eq` on one value found: null also matches missing; an array matches as
-/// a whole or by any element.
-fn equals(value: Option<&Bson>, operand: &Bson) -> bool {
-    let Some(value) = value else {
-        return matches!(operand, Bson::Null);
-    };
-    values_equal(value, operand)
-        || matches!(value, Bson::Array(items) if items.iter().any(|e| values_equal(e, operand)))
+/// Whether `test` holds for a value found: null where it is missing, and an
+/// array as a whole or any of its elements, unless it was taken by position.
+fn any_value(found: Found<'_>, test: impl Fn(&Bson) -> bool) -> bool {
+    match found {
+        Found::Missing => test(&Bson::Null),
+        Found::Positional(v) => test(v),
+        Found::Value(v) => test(v) || matches!(v, Bson::Array(items) if items.iter().any(test)),
+    }
 }
 
-/// `$gt`, `$gte`, `$lt`, `$lte`: only within the operand's type class. A
-/// missing field counts as null.
-fn in_range(op: CmpOp, value: Option<&Bson>, operand: &Bson) -> bool {
-    let satisfies = |v: &Bson| {
-        compare_scalars(v, operand).is_some_and(|ord| match op {
-            CmpOp::Gt => ord == Ordering::Greater,
-            CmpOp::Gte => ord != Ordering::Less,
-            CmpOp::Lt => ord == Ordering::Less,
-            CmpOp::Lte => ord != Ordering::Greater,
-            CmpOp::Eq | CmpOp::Ne => unreachable!("not a range operator"),
-        })
-    };
-    match value {
-        None => satisfies(&Bson::Null),
-        Some(v) => satisfies(v) || matches!(v, Bson::Array(items) if items.iter().any(satisfies)),
-    }
+/// `$eq` on one value found.
+fn equals(found: Found<'_>, operand: &Bson) -> bool {
+    any_value(found, |v| values_equal(v, operand))
+}
+
+/// `$gt`, `$gte`, `$lt`, `$lte`: only within the operand's type class, and
+/// NaN only with NaN.
+fn in_range(op: CmpOp, found: Found<'_>, operand: &Bson) -> bool {
+    any_value(found, |v| {
+        is_nan(v) == is_nan(operand)
+            && compare_scalars(v, operand).is_some_and(|ord| match op {
+                CmpOp::Gt => ord == Ordering::Greater,
+                CmpOp::Gte => ord != Ordering::Less,
+                CmpOp::Lt => ord == Ordering::Less,
+                CmpOp::Lte => ord != Ordering::Greater,
+                CmpOp::Eq | CmpOp::Ne => unreachable!("not a range operator"),
+            })
+    })
+}
+
+pub(crate) fn is_nan(v: &Bson) -> bool {
+    matches!(v, Bson::Double(d) if d.is_nan())
 }
 
 /// Equality of two values, recursing into documents and arrays.
@@ -513,6 +517,54 @@ mod tests {
         assert_eq!(matching(doc! {"age": 40.0}, &people()), [3]);
         assert_eq!(matching(doc! {"age": {"$eq": 31_i64}}, &people()), [1]);
         assert_eq!(matching(doc! {"age": "31"}, &people()), [4]);
+    }
+
+    #[test]
+    fn nan_is_only_in_ranges_bound_by_nan() {
+        let nan = f64::NAN;
+        let docs = [
+            doc! {"_id": 1, "x": nan},
+            doc! {"_id": 2, "x": 1},
+            doc! {"_id": 3, "x": f64::NEG_INFINITY},
+            doc! {"_id": 4, "x": [nan, 1]},
+            doc! {"_id": 5},
+        ];
+        let ids = |f: Document| matching(f, &docs);
+        for v in [Bson::Int32(5), Bson::Double(f64::INFINITY)] {
+            assert_eq!(ids(doc! {"x": {"$lt": v.clone()}}), [2, 3, 4]);
+            assert_eq!(ids(doc! {"x": {"$lte": v}}), [2, 3, 4]);
+        }
+        assert_eq!(ids(doc! {"x": {"$gt": f64::NEG_INFINITY}}), [2, 4]);
+        assert_eq!(ids(doc! {"x": {"$gte": nan}}), [1, 4]);
+        assert_eq!(ids(doc! {"x": {"$lte": nan}}), [1, 4]);
+        assert!(ids(doc! {"x": {"$gt": nan}}).is_empty());
+        assert!(ids(doc! {"x": {"$lt": nan}}).is_empty());
+        assert_eq!(ids(doc! {"x": nan}), [1, 4]);
+        // Conditions may hold for different elements; $not negates.
+        assert_eq!(ids(doc! {"x": {"$gte": nan, "$lt": 5}}), [4]);
+        assert_eq!(ids(doc! {"x": {"$not": {"$lt": 5}}}), [1, 5]);
+    }
+
+    #[test]
+    fn arrays_taken_by_position_match_whole_only() {
+        let docs = [
+            doc! {"_id": 1, "a": [[1, 2], 3]},
+            doc! {"_id": 2, "a": [1, 2]},
+            doc! {"_id": 3, "a": {"0": [1, 2]}},
+            doc! {"_id": 4, "a": [[null]]},
+            doc! {"_id": 5, "a": [[{"b": 1}]]},
+        ];
+        let ids = |f: Document| matching(f, &docs);
+        assert_eq!(ids(doc! {"a.0": 1}), [2, 3]);
+        assert_eq!(ids(doc! {"a.0": {"$gt": 0}}), [2, 3]);
+        assert_eq!(ids(doc! {"a.0": [1, 2]}), [1, 3]);
+        assert_eq!(ids(doc! {"a.0": {"$in": [[1, 2], 2]}}), [1, 3]);
+        assert_eq!(ids(doc! {"a.0": {"$ne": 1}}), [1, 4, 5]);
+        assert!(ids(doc! {"a.0": null}).is_empty());
+        assert_eq!(ids(doc! {"a.0": {"$exists": true}}), [1, 2, 3, 4, 5]);
+        // On the way to the end, it is stepped through.
+        assert_eq!(ids(doc! {"a.0.b": 1}), [5]);
+        assert_eq!(ids(doc! {"a.0.1": 2}), [1, 3]);
     }
 
     #[test]

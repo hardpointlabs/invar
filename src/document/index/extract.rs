@@ -3,8 +3,8 @@
 //! Each indexed field's path is read by [`key_values`], the reading filters
 //! and sorts share (the array paths RFC): every value the path finds, through
 //! arrays, with an array at the end counted by its elements. An empty array
-//! there is the empty array entry ([`encode_empty_array`]), which sorts below
-//! every value. If the path found nothing, or was missing anywhere, the field
+//! there, or one taken by its position in another, has the `null` key: there
+//! is no element to key it by. If the path found nothing, or was missing anywhere, the field
 //! also has the missing key (`null` with `missing_as_null`). A field is
 //! multikey if its path met an array.
 //!
@@ -13,23 +13,71 @@
 //! such field met, at most one field may have met any other
 //! ([`IndexError::ParallelArrays`] otherwise). A key's bytes are its fields'
 //! encodings concatenated, each complemented if the field is descending.
+//!
+//! # Claims
+//!
+//! A unique index doesn't compare those keys but the document's *claims*:
+//! two documents clash if they share one. [`claims`] gives a path's values
+//! and what was missing on the way, and a field's claims are those values
+//! and, as DocumentDB has it:
+//!
+//! * `null` if there are none;
+//! * *partly missing* if something was missing but a value was found
+//!   elsewhere, and `null` too if one of those values is a whole array holding
+//!   `null`;
+//! * an empty array, whole, if the values include both `null` and an empty
+//!   array that is an element.
+//!
+//! How partly missing clashes depends on which document comes first. A
+//! document that claims `null` clashes with an existing one that is partly
+//! missing. But a partly missing one is accepted next to an existing `null`,
+//! except while the index is being built, or if that `null` is a value and an
+//! empty array is among the partly missing one's.
+//!
+//! So that documents clash exactly if one holds a claim the other makes, or
+//! one in the other's [`Extracted::also_clashes`], the last two share a claim
+//! (`tag::NULL_OR_PARTLY_MISSING`).
+//!
+//! A compound index's claims are the cross product of its fields'. Only the
+//! first `null` or partly missing field of each makes these distinctions:
+//! after it, partly missing is `null`. DocumentDB does this where one field is
+//! `null` or partly missing. Where more are, its answers vary with the
+//! fields' directions and what the index held before, so there is no one rule
+//! to follow. Nor is what it does settled for a compound index with two paths
+//! that start with the same field. There, an array's elements that aren't
+//! documents don't count as missing for a dotted path if an earlier path, or
+//! a later dotted one, starts with its field.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use bson::{Bson, Document};
 
 use crate::error::IndexError;
-use crate::index::definition::{Direction, IndexDefinition};
-use crate::index::encoding::{complement_from, encode_empty_array, encode_missing, encode_value};
+use crate::index::definition::{Direction, IndexDefinition, IndexField, IndexState};
+use crate::index::encoding::{
+    complement_from, encode_missing, encode_value, encode_whole_array, tag, Unsupported,
+};
 use crate::model::Value;
-use crate::path::{key_values, KeyValue};
+use crate::path::{claims, key_values, ClaimValue, KeyValue};
+
+/// A key's (or claim's) bytes, and the values it was built from: one per
+/// field, `None` for missing.
+type Keys = BTreeMap<Vec<u8>, Vec<Option<Value>>>;
+
+/// A claim's bytes, and those of another it clashes with.
+type Clashes = BTreeMap<Vec<u8>, Vec<u8>>;
 
 /// A document's contribution to one index.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Extracted {
-    /// Each distinct key (without the document id), with the values it was
-    /// built from: one per field, `None` for missing.
-    pub keys: BTreeMap<Vec<u8>, Vec<Option<Value>>>,
+    /// Each distinct key (without the document id).
+    pub keys: Keys,
+    /// Each distinct claim. Empty unless the index is unique.
+    pub claims: Keys,
+    /// Claims the document doesn't make but clashes with: when it newly
+    /// makes the claim that is the key here, no other document may hold the
+    /// one that is the value.
+    pub also_clashes: Clashes,
     /// Per field: whether its path met an array.
     pub multikey: Vec<bool>,
 }
@@ -54,27 +102,13 @@ pub(crate) fn extract(def: &IndexDefinition, doc: &Document) -> Result<Extracted
         for key in values {
             let mut bytes = vec![];
             let value = match key {
-                KeyValue::EmptyArray => {
-                    encode_empty_array(&mut bytes);
-                    Some(Bson::Array(vec![]))
-                }
-                KeyValue::Missing if def.options.missing_as_null => {
+                KeyValue::Null => {
                     encode_value(&Bson::Null, &mut bytes).expect("null is encodable");
                     Some(Bson::Null)
                 }
-                KeyValue::Missing => {
-                    encode_missing(&mut bytes);
-                    None
-                }
+                KeyValue::Missing => encode_absent(def, &mut bytes),
                 KeyValue::Value(v) => {
-                    encode_value(v, &mut bytes).map_err(|unsupported| {
-                        IndexError::UnsupportedType {
-                            index: def.id,
-                            name: def.name.clone(),
-                            path: field.path.clone(),
-                            element_type: unsupported.0,
-                        }
-                    })?;
+                    encode_value(v, &mut bytes).map_err(|e| unsupported(def, field, e))?;
                     Some(v.clone())
                 }
             };
@@ -93,6 +127,21 @@ pub(crate) fn extract(def: &IndexDefinition, doc: &Document) -> Result<Extracted
         });
     }
 
+    let (claims, also_clashes) = if def.options.unique {
+        extract_claims(def, doc)?
+    } else {
+        Default::default()
+    };
+    Ok(Extracted {
+        keys: cross_product(per_field),
+        claims,
+        also_clashes,
+        multikey: met.iter().map(|m| !m.is_empty()).collect(),
+    })
+}
+
+/// Every way to take one value per field.
+fn cross_product(per_field: Vec<Vec<(Vec<u8>, Option<Value>)>>) -> Keys {
     let mut keys: Vec<(Vec<u8>, Vec<Option<Value>>)> = vec![(vec![], vec![])];
     for values in per_field {
         keys = keys
@@ -108,10 +157,168 @@ pub(crate) fn extract(def: &IndexDefinition, doc: &Document) -> Result<Extracted
             })
             .collect();
     }
-    Ok(Extracted {
-        keys: keys.into_iter().collect(),
-        multikey: met.iter().map(|m| !m.is_empty()).collect(),
+    keys.into_iter().collect()
+}
+
+/// Appends the encoding of a missing field, and gives its value.
+fn encode_absent(def: &IndexDefinition, out: &mut Vec<u8>) -> Option<Value> {
+    if def.options.missing_as_null {
+        encode_value(&Bson::Null, out).expect("null is encodable");
+        Some(Bson::Null)
+    } else {
+        encode_missing(out);
+        None
+    }
+}
+
+fn unsupported(def: &IndexDefinition, field: &IndexField, e: Unsupported) -> IndexError {
+    IndexError::UnsupportedType {
+        index: def.id,
+        name: def.name.clone(),
+        path: field.path.clone(),
+        element_type: e.0,
+    }
+}
+
+/// What one field of a unique index claims.
+struct FieldClaims {
+    /// Every value but `null`, encoded.
+    values: BTreeMap<Vec<u8>, Option<Value>>,
+    /// It claims `null`.
+    null: bool,
+    /// ...because of a `null` value, not because nothing was found.
+    null_value: bool,
+    /// Something was missing, but a value was found.
+    partly_missing: bool,
+    /// An empty array is among the values.
+    empty_array: bool,
+}
+
+fn field_claims(
+    def: &IndexDefinition,
+    i: usize,
+    doc: &Document,
+    absent: &[u8],
+) -> Result<FieldClaims, IndexError> {
+    let field = &def.fields[i];
+    let found = claims(doc, field.path.segments());
+    let empty = Bson::Array(vec![]);
+    let mut values: BTreeMap<Vec<u8>, Option<Value>> = BTreeMap::new();
+    let mut add = |value: &Value, whole: bool| {
+        let mut bytes = vec![];
+        let encode = if whole {
+            encode_whole_array
+        } else {
+            encode_value
+        };
+        encode(value, &mut bytes).map_err(|e| unsupported(def, field, e))?;
+        values.entry(bytes).or_insert_with(|| Some(value.clone()));
+        Ok(())
+    };
+    let mut whole_holds_null = false;
+    for value in &found.values {
+        match value {
+            ClaimValue::Value(v) => add(v, false)?,
+            ClaimValue::Whole(v) => {
+                add(v, true)?;
+                whole_holds_null |= matches!(v, Bson::Array(items) if items.contains(&Bson::Null));
+            }
+            ClaimValue::EmptyArray => add(&empty, true)?,
+        }
+    }
+    let holds = |v| found.values.contains(&ClaimValue::Value(v));
+    if holds(&Bson::Null) && holds(&empty) {
+        add(&empty, true)?;
+    }
+    let shares_field = def.fields.iter().enumerate().any(|(j, other)| {
+        let (a, b) = (field.path.segments(), other.path.segments());
+        a[0] == b[0] && a.len() > 1 && (j < i || (j > i && b.len() > 1))
+    });
+    let missing = found.missing || (found.skipped && !shares_field);
+    let partly_missing = missing && !values.is_empty();
+    // Without `missing_as_null`, a null is a value like any other.
+    let null_value = values.remove(absent).is_some()
+        || (partly_missing && whole_holds_null && def.options.missing_as_null);
+    Ok(FieldClaims {
+        null: null_value || found.values.is_empty(),
+        null_value,
+        partly_missing,
+        empty_array: found.values.contains(&ClaimValue::EmptyArray),
+        values,
     })
+}
+
+/// The claims `doc` makes in the unique index `def`, and those it also
+/// clashes with (see the module docs).
+fn extract_claims(def: &IndexDefinition, doc: &Document) -> Result<(Keys, Clashes), IndexError> {
+    /// A claim of the fields so far.
+    #[derive(Clone, Default)]
+    struct Partial {
+        claim: Vec<u8>,
+        values: Vec<Option<Value>>,
+        also_clashes: Option<Vec<u8>>,
+        null_seen: bool,
+    }
+    impl Partial {
+        fn with(&self, bytes: &[u8], value: &Option<Value>) -> Partial {
+            let mut out = self.clone();
+            out.claim.extend_from_slice(bytes);
+            out.values.push(value.clone());
+            if let Some(other) = &mut out.also_clashes {
+                other.extend_from_slice(bytes);
+            }
+            out
+        }
+    }
+
+    let mut absent = vec![];
+    let absent_value = encode_absent(def, &mut absent);
+    let partly_missing = [tag::PARTLY_MISSING];
+    let building = def.state == IndexState::Building;
+
+    let mut partials = vec![Partial::default()];
+    for i in 0..def.fields.len() {
+        let field = field_claims(def, i, doc, &absent)?;
+        let mut next = vec![];
+        for partial in &partials {
+            next.extend(field.values.iter().map(|(b, v)| partial.with(b, v)));
+            if partial.null_seen {
+                if field.null || field.partly_missing {
+                    next.push(partial.with(&absent, &absent_value));
+                }
+                continue;
+            }
+            // The first null of this claim: `other` is what it also clashes
+            // with.
+            let mut push = |bytes: &[u8], other: Option<&[u8]>| {
+                let mut first = partial.with(bytes, &absent_value);
+                first.null_seen = true;
+                first.also_clashes = other.map(|other| [&partial.claim, other].concat());
+                next.push(first);
+            };
+            if field.null {
+                push(&absent, Some(&partly_missing));
+            }
+            if field.partly_missing {
+                let other = (building && !field.null).then_some(absent.as_slice());
+                push(&partly_missing, other);
+            }
+            if field.null_value || (field.partly_missing && field.empty_array) {
+                push(&[tag::NULL_OR_PARTLY_MISSING], None);
+            }
+        }
+        partials = next;
+    }
+
+    let mut claims = Keys::new();
+    let mut also_clashes = Clashes::new();
+    for partial in partials {
+        if let Some(other) = partial.also_clashes {
+            also_clashes.insert(partial.claim.clone(), other);
+        }
+        claims.insert(partial.claim, partial.values);
+    }
+    Ok((claims, also_clashes))
 }
 
 /// Whether fields that met these arrays may be keyed together: of the arrays
@@ -149,7 +356,7 @@ mod tests {
             },
             multikey: vec![false; fields.len()],
             state: IndexState::Ready,
-            format: 1,
+            format: crate::index::encoding::FORMAT,
         }
     }
 
@@ -215,17 +422,17 @@ mod tests {
         let empty = extract(&d, &doc! { "a": [], "b": "k" }).unwrap();
         assert_eq!(
             values(&empty),
-            vec![vec![
-                Some(Bson::Array(vec![])),
-                Some(Bson::String("k".into()))
-            ]]
+            vec![vec![Some(Bson::Null), Some(Bson::String("k".into()))]]
         );
         assert_eq!(empty.multikey, vec![true, false]);
-        // The empty array's entry is below a null's, and not the entry of an
-        // array holding an empty array.
+        // An empty array has a null's key, and not that of an array holding
+        // an empty array; but it doesn't clash with either.
         let null = extract(&d, &doc! { "a": null, "b": "k" }).unwrap();
         let nested = extract(&d, &doc! { "a": [[]], "b": "k" }).unwrap();
-        assert!(empty.keys.keys().next() < null.keys.keys().next());
+        assert_eq!(empty.keys.keys().next(), null.keys.keys().next());
+        for other in [&null, &nested] {
+            assert!(!other.claims.keys().any(|k| empty.claims.contains_key(k)));
+        }
         assert_ne!(
             empty.keys.keys().collect::<Vec<_>>(),
             nested.keys.keys().collect::<Vec<_>>()
@@ -347,6 +554,163 @@ mod tests {
         let d = def(&[("a.b", Direction::Asc), ("x", Direction::Asc)], true);
         assert_eq!(extract(&d, &doc! { "a": [{ "b": 1 }], "x": [1] }), parallel);
         assert!(extract(&d, &doc! { "a": [{ "b": 1 }], "x": 1 }).is_ok());
+    }
+
+    /// Whether a unique index on `paths` refuses `new` next to `held`:
+    /// while ready, and while building.
+    fn clash(paths: &[&str], held: Document, new: Document) -> (bool, bool) {
+        let fields: Vec<_> = paths.iter().map(|p| (*p, Direction::Asc)).collect();
+        let mut d = def(&fields, true);
+        let refused = |d: &IndexDefinition| {
+            let held = extract(d, &held).unwrap().claims;
+            let new = extract(d, &new).unwrap();
+            new.claims.keys().any(|k| held.contains_key(k))
+                || new.also_clashes.iter().any(|(making, with)| {
+                    assert!(new.claims.contains_key(making));
+                    held.contains_key(with)
+                })
+        };
+        let ready = refused(&d);
+        d.state = IndexState::Building;
+        (ready, refused(&d))
+    }
+
+    #[test]
+    fn claims_of_one_path() {
+        const NO: (bool, bool) = (false, false);
+        const YES: (bool, bool) = (true, true);
+        // Partly missing after null: accepted, but not by a build.
+        const BUILD: (bool, bool) = (false, true);
+        let cases = vec![
+            // (path, a, b, b after a, a after b)
+            ("a", doc! {}, doc! { "a": [] }, NO, NO),
+            ("a", doc! { "a": [] }, doc! { "a": [] }, YES, YES),
+            ("a", doc! { "a": [] }, doc! { "a": [[]] }, NO, NO),
+            ("a", doc! {}, doc! { "a": [1, null] }, YES, YES),
+            ("a", doc! { "a": [] }, doc! { "a": [null, []] }, YES, YES),
+            ("a", doc! { "a": [] }, doc! { "a": [1, []] }, NO, NO),
+            ("a.b", doc! {}, doc! { "a": [{ "b": 1 }, 5] }, BUILD, YES),
+            ("a.b", doc! {}, doc! { "a": [{ "b": 1 }, {}] }, BUILD, YES),
+            ("a.b", doc! {}, doc! { "a": [] }, YES, YES),
+            (
+                "a.b",
+                doc! { "a": [{ "b": 1 }, 5] },
+                doc! { "a": [{ "b": 2 }, {}] },
+                YES,
+                YES,
+            ),
+            // Arrays by position: whole only.
+            ("a.0", doc! { "a": [[1, 2]] }, doc! { "a": [1] }, NO, NO),
+            (
+                "a.0",
+                doc! { "a": [[1, 2]] },
+                doc! { "a": [[2, 1]] },
+                NO,
+                NO,
+            ),
+            (
+                "a.0",
+                doc! { "a": [[1, 2]] },
+                doc! { "a": [[1.0, 2]] },
+                YES,
+                YES,
+            ),
+            (
+                "a.1",
+                doc! { "a": [0, [2]] },
+                doc! { "a": { "1": [2] } },
+                YES,
+                YES,
+            ),
+            (
+                "a.1",
+                doc! { "a": [0, [2]] },
+                doc! { "a": { "1": [[2]] } },
+                NO,
+                NO,
+            ),
+            (
+                "a.1",
+                doc! { "a": [0, []] },
+                doc! { "a": { "1": [] } },
+                YES,
+                YES,
+            ),
+            // ...and null for an array holding one, if something is missing.
+            ("a.0", doc! {}, doc! { "a": [[null]] }, NO, NO),
+            ("a.0", doc! {}, doc! { "a": [[1, null], 1] }, YES, YES),
+            ("a.0", doc! {}, doc! { "a": [[1], 1] }, BUILD, YES),
+            ("a.0", doc! {}, doc! { "a": [[[null]], 1] }, BUILD, YES),
+            // An empty array beside something missing clashes with a null
+            // value, not with a missing field.
+            ("a.0", doc! { "a": [null] }, doc! { "a": [[], 1] }, YES, YES),
+            ("a.0", doc! {}, doc! { "a": [[], 1] }, BUILD, YES),
+            ("a.0", doc! { "a": [null] }, doc! { "a": [[]] }, NO, NO),
+            (
+                "a.b",
+                doc! { "a": [{ "b": null }] },
+                doc! { "a": [{ "b": [] }, 5] },
+                YES,
+                YES,
+            ),
+            // Both null and partly missing.
+            (
+                "a.0",
+                doc! { "a": [null, 1] },
+                doc! { "a": [1, 1] },
+                YES,
+                YES,
+            ),
+            (
+                "a.0",
+                doc! { "a": [null] },
+                doc! { "a": [1, 1] },
+                BUILD,
+                YES,
+            ),
+            // An element taken by position needn't have the field too.
+            ("a.0.b", doc! {}, doc! { "a": [{ "b": 1 }] }, NO, NO),
+            ("a.1", doc! { "a": 0 }, doc! { "a": 0 }, YES, YES),
+        ];
+        for (path, a, b, ab, ba) in cases {
+            assert_eq!(clash(&[path], a.clone(), b.clone()), ab, "{path}: {a}, {b}");
+            assert_eq!(clash(&[path], b.clone(), a.clone()), ba, "{path}: {b}, {a}");
+        }
+    }
+
+    #[test]
+    fn claims_of_compound_indexes() {
+        const YES: (bool, bool) = (true, true);
+        const BUILD: (bool, bool) = (false, true);
+        let partly = doc! { "a": [{ "b": 1 }, 5] };
+        let lacking = doc! { "a": [{ "b": 1 }, {}] };
+        for p in [&partly, &lacking] {
+            // In the first field, as in a single-field index.
+            for paths in [["a.b", "x"], ["a.b", "z.b"]] {
+                assert_eq!(clash(&paths, doc! {}, p.clone()), BUILD, "{paths:?}");
+                assert_eq!(clash(&paths, p.clone(), doc! {}), YES, "{paths:?}");
+            }
+            // The same in another field after a value, but after a null it
+            // is null, whichever comes first.
+            for paths in [["x", "a.b"], ["z.b", "a.b"]] {
+                assert_eq!(clash(&paths, doc! {}, p.clone()), YES, "{paths:?}");
+                assert_eq!(clash(&paths, p.clone(), doc! {}), YES, "{paths:?}");
+            }
+            let mut after = p.clone();
+            after.insert("x", 1);
+            let paths = ["x", "a.b"];
+            assert_eq!(clash(&paths, doc! { "x": 1 }, after.clone()), BUILD);
+            assert_eq!(clash(&paths, after, doc! { "x": 1 }), YES);
+            // The other fields must clash too.
+            let mut other = p.clone();
+            other.insert("x", 1);
+            assert_eq!(clash(&["a.b", "x"], doc! {}, other.clone()), (false, false));
+            assert_eq!(clash(&["a.b", "x"], other, doc! {}), (false, false));
+        }
+        // With two paths into `a`, an element that isn't a document isn't
+        // missing anything.
+        assert_eq!(clash(&["a.c", "a.b"], doc! {}, partly), (false, false));
+        assert_eq!(clash(&["a.c", "a.b"], doc! {}, lacking), YES);
     }
 
     fn sorted_pairs(mut v: Vec<Vec<Option<Value>>>) -> Vec<Vec<Option<Value>>> {

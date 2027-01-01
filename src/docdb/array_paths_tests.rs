@@ -11,7 +11,7 @@ use crate::command::{self, Command, Connection, Context};
 use crate::sort::SortSpec;
 use crate::test_values::Rng;
 
-const PATHS: &[&str] = &["a", "a.b", "a.0", "a.b.c", "a.0.b", "a.b.0", "a.c"];
+const PATHS: &[&str] = &["a", "a.b", "a.0", "a.b.c", "a.0.b", "a.b.0", "a.1", "a.c"];
 
 /// A small value: scalars with ties, arrays and documents over `b`, `c`
 /// and `0`.
@@ -25,7 +25,7 @@ fn value(r: &mut Rng, depth: u32) -> Bson {
     match r.below(kinds).min(8) {
         0 => Bson::Null,
         1..=3 => Bson::Int32(r.pick(&[0, 1, 2])),
-        4 => Bson::Double(r.pick(&[1.0, 1.5])),
+        4 => Bson::Double(r.pick(&[1.0, 1.5, f64::NAN])),
         5 => Bson::String(r.pick(&["x", "y"]).into()),
         6 | 7 => Bson::Array((0..r.below(4)).map(|_| value(r, depth + 1)).collect()),
         _ => {
@@ -41,7 +41,8 @@ fn value(r: &mut Rng, depth: u32) -> Bson {
 }
 
 fn operand(r: &mut Rng) -> Bson {
-    match r.below(6) {
+    match r.below(7) {
+        6 => Bson::Double(f64::NAN),
         0 => Bson::Null,
         1 => Bson::Array(vec![]),
         2 => Bson::Array(vec![Bson::Int32(1)]),
@@ -52,7 +53,11 @@ fn operand(r: &mut Rng) -> Bson {
 
 fn condition(r: &mut Rng) -> Bson {
     let v = operand(r);
-    match r.below(12) {
+    match r.below(13) {
+        12 => {
+            let op = r.pick(&["$gt", "$gte", "$lt", "$lte"]);
+            Bson::Document(doc! { op: f64::NAN })
+        }
         // Bounds no one key can meet, which different values can.
         10 => Bson::Document(doc! { "$gt": 1, "$lt": 1 }),
         11 => Bson::Document(doc! { "$gte": 2, "$lte": 0 }),

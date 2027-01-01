@@ -68,6 +68,13 @@ pub enum IndexError {
         path: DocumentPath,
         element_type: ElementType,
     },
+    /// An index an earlier version built, in a format this one doesn't keep
+    /// up or read. Creating the same index again rebuilds it.
+    #[error(
+        "index '{name}' was built by an earlier version and can't be used: create it again, with \
+         the same name, key and options, to rebuild it, or drop it"
+    )]
+    OutdatedFormat { index: IndexId, name: String },
     /// An index spec that can't be created.
     #[error("invalid index spec: {0}")]
     InvalidSpec(String),
