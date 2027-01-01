@@ -9,7 +9,7 @@ name: release-atomic
 #   images are pushed by digest only, with no tag at all.
 #   The macOS binary is signed and notarized with Quill in `sign-macos`.
 # Phase 2 (publish): only if everything passed, atomically push the candidate
-#   commit and tag to master, then create the GitHub Release and promote the
+#   commit and tag to master (for an alpha, just the tag), then create the GitHub Release and promote the
 #   already-built image digest to the version tags and sign it.
 #
 # Git, GitHub Releases and registries share no transaction, so phase 2 is split
@@ -19,13 +19,22 @@ name: release-atomic
 # With `dry_run` (the default) the workflow stops after phase 1: `publish-git`
 # and everything downstream of it are skipped, so no git ref or release is
 # created. Images are still pushed, by digest only. Dry runs may be dispatched
-# from any branch; real releases must come from master.
+# from any branch; real releases must come from master or docdb:
+#
+#   master  stable versions (`1.2.3`).
+#   docdb   alphas only (`1.2.3-alpha.1`), numbered ahead of the newest stable
+#           release. Only the tag is pushed: the version bump and changelog
+#           stay off docdb, where they would conflict with every later merge
+#           from master. The GitHub Release is marked as a prerelease, and
+#           neither the `latest` image tag nor the Homebrew cask moves.
+#
+# The run uses the copy of this file on the branch it is dispatched from.
 
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version, without the v prefix (e.g. 1.2.3)"
+        description: "Release version, without the v prefix (e.g. 1.2.3, or 1.2.3-alpha.1 from docdb)"
         required: true
         type: string
       dry_run:
@@ -53,15 +62,21 @@ jobs:
       version: ${{ steps.candidate.outputs.version }}
       base: ${{ steps.candidate.outputs.base }}
       sha: ${{ steps.candidate.outputs.sha }}
+      prerelease: ${{ steps.candidate.outputs.prerelease }}
     steps:
-      - name: Require master (unless dry run)
+      - name: Require master or docdb (unless dry run)
         env:
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
-          if [ "${DRY_RUN}" != "true" ] && [ "${GITHUB_REF}" != "refs/heads/master" ]; then
-            echo "::error::Releases must be dispatched from master (got ${GITHUB_REF})"
-            exit 1
-          fi
+          case "${GITHUB_REF}" in
+            refs/heads/master | refs/heads/docdb) ;;
+            *)
+              if [ "${DRY_RUN}" != "true" ]; then
+                echo "::error::Releases must be dispatched from master or docdb (got ${GITHUB_REF})"
+                exit 1
+              fi
+              ;;
+          esac
       - uses: useblacksmith/checkout@v1
         with:
           fetch-depth: 0 # full history and tags, for git-cliff
@@ -84,19 +99,44 @@ jobs:
         run: |
           set -euo pipefail
 
-          if ! [[ "${VERSION}" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-            echo "::error::version must look like 1.2.3 (no v prefix, no suffix); got '${VERSION}'"
+          num='(0|[1-9][0-9]*)'
+          if [[ "${VERSION}" =~ ^${num}\.${num}\.${num}$ ]]; then
+            prerelease=false
+          elif [[ "${VERSION}" =~ ^${num}\.${num}\.${num}-alpha\.${num}$ ]]; then
+            prerelease=true
+          else
+            echo "::error::version must look like 1.2.3 or 1.2.3-alpha.1 (no v prefix); got '${VERSION}'"
             exit 1
           fi
+          # Dry runs are held to this too, so they predict the real release.
+          case "${GITHUB_REF}:${prerelease}" in
+            refs/heads/master:true)
+              echo "::error::master only releases stable versions; got '${VERSION}'"
+              exit 1
+              ;;
+            refs/heads/docdb:false)
+              echo "::error::docdb only releases alphas (e.g. 1.2.3-alpha.1); got '${VERSION}'"
+              exit 1
+              ;;
+          esac
           if git rev-parse -q --verify "refs/tags/v${VERSION}" >/dev/null; then
             echo "::error::tag v${VERSION} already exists"
             exit 1
           fi
           current="$(cargo metadata --no-deps --format-version 1 --locked \
             | jq -r '.packages[] | select(.name == "invar") | .version')"
-          highest="$(printf '%s\n%s\n' "${current}" "${VERSION}" | sort -V | tail -n1)"
-          if [ "${VERSION}" = "${current}" ] || [ "${highest}" != "${VERSION}" ]; then
-            echo "::error::version ${VERSION} must be greater than the current Cargo.toml version ${current}"
+          floor="${current}"
+          if [ "${prerelease}" = "true" ]; then
+            # Cargo.toml here can lag master, so count every stable tag as well.
+            floor="$({ echo "${current}"; git tag --list 'v*' | sed -nE 's/^v([0-9]+\.[0-9]+\.[0-9]+)$/\1/p'; } \
+              | sort -V | tail -n1)"
+          fi
+          # Compare without the alpha suffix: 1.2.3-alpha.1 comes before 1.2.3,
+          # so an alpha of an already released version is refused.
+          core="${VERSION%%-*}"
+          highest="$(printf '%s\n%s\n' "${floor}" "${core}" | sort -V | tail -n1)"
+          if [ "${core}" = "${floor}" ] || [ "${highest}" != "${core}" ]; then
+            echo "::error::version ${VERSION} must be greater than the current version ${floor}"
             exit 1
           fi
 
@@ -133,6 +173,7 @@ jobs:
             echo "version=${VERSION}"
             echo "base=${BASE}"
             echo "sha=${SHA}"
+            echo "prerelease=${prerelease}"
           } >> "$GITHUB_OUTPUT"
           cat candidate/RELEASE_NOTES.md
       - name: Upload candidate
@@ -420,6 +461,7 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
           BASE: ${{ needs.prepare.outputs.base }}
           SHA: ${{ needs.prepare.outputs.sha }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
         run: |
           set -euo pipefail
           git fetch "${RUNNER_TEMP}/candidate/candidate.bundle" \
@@ -436,6 +478,12 @@ jobs:
           if [ -n "${remote_tag}" ]; then
             echo "::error::v${VERSION} already exists on the remote at ${remote_tag}, not ${SHA}"
             exit 1
+          fi
+
+          # An alpha publishes its tag only, so no branch has to hold still.
+          if [ "${PRERELEASE}" = "true" ]; then
+            git push origin "refs/tags/v${VERSION}"
+            exit 0
           fi
 
           # Strict concurrency check: master must still be exactly where the
@@ -478,6 +526,7 @@ jobs:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.prepare.outputs.version }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
         run: |
           set -euo pipefail
           (cd dist && sha256sum invar_*.tar.gz > checksums.txt && cat checksums.txt)
@@ -486,6 +535,7 @@ jobs:
           else
             gh release create "v${VERSION}" \
               --verify-tag \
+              --prerelease="${PRERELEASE}" \
               --title "v${VERSION}" \
               --notes-file candidate/RELEASE_NOTES.md \
               dist/*
@@ -502,6 +552,7 @@ jobs:
     env:
       DIGEST: ${{ needs.image.outputs.digest }}
       VERSION: ${{ needs.prepare.outputs.version }}
+      PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
     steps:
       - name: Login to GHCR
         uses: docker/login-action@v4
@@ -523,10 +574,12 @@ jobs:
           set -euo pipefail
           test -n "${DIGEST}"
           for image in "${IMAGE_GHCR}" "${IMAGE_HUB}"; do
-            docker buildx imagetools create \
-              --tag "${image}:v${VERSION}" \
-              --tag "${image}:latest" \
-              "${image}@${DIGEST}"
+            tags=(--tag "${image}:v${VERSION}")
+            # `latest` follows stable releases only.
+            if [ "${PRERELEASE}" = "false" ]; then
+              tags+=(--tag "${image}:latest")
+            fi
+            docker buildx imagetools create "${tags[@]}" "${image}@${DIGEST}"
           done
           # Signatures attach to the digest, shared by both registries.
           cosign sign --yes \
@@ -538,8 +591,10 @@ jobs:
   # exact archives the GitHub Release uploads (same artifacts), not rebuilt.
   # The version and every platform's sha256 change together, since they share
   # one `version`. Idempotent: no commit if the cask is already up to date.
+  # Skipped for alphas: the cask follows stable releases.
   update-homebrew:
     needs: [prepare, github-release]
+    if: ${{ needs.prepare.outputs.prerelease == 'false' }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     steps:
       - uses: useblacksmith/checkout@v1
