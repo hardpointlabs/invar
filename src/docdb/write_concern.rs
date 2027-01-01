@@ -15,6 +15,11 @@
 //! the strongest promise there is. When `w` and `j` ask for different things,
 //! the stronger wins.
 //!
+//! DocumentDB accepts any write concern, malformed ones too, and never reports
+//! one as unmet (`mongo/papertrail/experiments/DocumentDB`, `write_concern.ts`).
+//! Here a malformed one is an error: the client may have been asking for
+//! durability.
+//!
 //! # Waiting
 //!
 //! The write has been applied by the time the wait starts, and other clients
