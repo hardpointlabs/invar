@@ -67,7 +67,12 @@ fn map_slate_error(err: SlateError) -> Error {
 /// beyond this threshold
 const FREE_SPACE_HIGH_WATERMARK: f64 = 0.8;
 
-/// Returns 80% of the free bytes available on the filesystem containing `path`.
+/// Returns 80% of the space the cache can use on the filesystem containing
+/// `path`: the free bytes, plus the bytes the cache's own files already take
+/// up there. Counting its own files keeps the capacity the same across
+/// restarts. Counting only free space, a cache that had filled up would be
+/// sized at 80% of the ~20% left on the next start, and Foyer only recovers
+/// the blocks that fit the new capacity.
 /// Calls `statvfs(2)` on the path itself, or its parent if the path doesn't exist yet.
 fn disk_capacity_bytes(path: &Path) -> Result<usize, Error> {
     let stat_path = if path.exists() {
@@ -77,10 +82,26 @@ fn disk_capacity_bytes(path: &Path) -> Result<usize, Error> {
             .map(|p| p.to_path_buf())
             .unwrap_or_else(|| PathBuf::from("/"))
     };
-    let size = rustix::fs::statvfs(&stat_path)
+    let free = rustix::fs::statvfs(&stat_path)
         .map(|stat| stat.f_bavail.saturating_mul(stat.f_frsize))
         .expect("unable to call statvfs");
-    Ok((size as f64 * FREE_SPACE_HIGH_WATERMARK) as usize)
+    let usable = free.saturating_add(allocated_bytes(path));
+    Ok((usable as f64 * FREE_SPACE_HIGH_WATERMARK) as usize)
+}
+
+/// Bytes allocated on disk to the files directly in `dir` (0 if it doesn't
+/// exist). Foyer's partition files are sparse until written, so this counts
+/// allocated blocks, not file lengths.
+fn allocated_bytes(dir: &Path) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .filter_map(|e| e.ok()?.metadata().ok())
+        .filter(|m| m.is_file())
+        .map(|m| m.blocks().saturating_mul(512))
+        .fold(0, u64::saturating_add)
 }
 
 async fn build_foyer_cache(
@@ -1806,6 +1827,26 @@ mod tests {
             .await
             .expect("close should stop the compactor")
             .expect("close");
+    }
+
+    #[test]
+    fn cache_capacity_counts_the_caches_own_files_as_usable() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let before = disk_capacity_bytes(dir.path()).expect("capacity");
+        // Stand-in for a filled cache: 64 MiB actually written to disk.
+        let mut file = std::fs::File::create(dir.path().join("foyer-storage-direct-fs-00000000"))
+            .expect("create");
+        let chunk = vec![1u8; 1 << 20];
+        for _ in 0..64 {
+            std::io::Write::write_all(&mut file, &chunk).expect("write");
+        }
+        file.sync_all().expect("sync");
+        assert!(allocated_bytes(dir.path()) >= 64 << 20);
+        let after = disk_capacity_bytes(dir.path()).expect("capacity");
+        // Free space fell by 64 MiB but the capacity didn't: allow 8 MiB of
+        // drift for whatever else is writing to this filesystem.
+        let drift = before.abs_diff(after);
+        assert!(drift < 8 << 20, "capacity moved by {drift} bytes");
     }
 
     #[tokio::test]
