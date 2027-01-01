@@ -1,4 +1,32 @@
 
+# [1.1.11](https://github.com/hardpointlabs/invar/compare/v1.1.10...v1.1.11) (2027-01-01)
+
+### Bug Fixes
+
+* **kv:** Keep the block cache's capacity stable across restarts ([f2b48de](https://github.com/hardpointlabs/invar/commit/f2b48de49954442817f07f0e842e242775283527))
+
+
+### Features
+
+* Run compaction in a separate process ([d19eabf](https://github.com/hardpointlabs/invar/commit/d19eabf88b2264165d267cc8f4aa50e066978c29))
+
+
+### Performance Improvements
+
+* **kv:** Start the SlateDB compactor after the store opens ([45ed080](https://github.com/hardpointlabs/invar/commit/45ed08009797210984d67d250ec17b15d0e0f0d8))
+
+
+### Rfc
+
+* **document:** Expand unique index design ([a3b57e5](https://github.com/hardpointlabs/invar/commit/a3b57e52cbb191417c1ed4ec927be2aff88343e0))
+* **document:** Set out null and missing options for unique indexes ([ac4794f](https://github.com/hardpointlabs/invar/commit/ac4794fafc42ed536fd2befb4057330f6d941aee))
+* **document:** Treat null as an indexed value in unique indexes ([c846980](https://github.com/hardpointlabs/invar/commit/c8469809f446a71548e470e4180a8ea9d3d2a3e5))
+* **document:** Add missing_as_null index option ([b38ec6b](https://github.com/hardpointlabs/invar/commit/b38ec6b61efa4d9c044f2406decd8ac6866e08a2))
+* **document:** Structured duplicate-key and create_index results ([e6d7f95](https://github.com/hardpointlabs/invar/commit/e6d7f95d8e5ba706bf2daa6aa1f4de1b95a0e76d))
+* **document:** Renumber the document storage crate to RFC 0007 ([a2c6fff](https://github.com/hardpointlabs/invar/commit/a2c6fff39e200dd564826b76c71faba75372e83b))
+* **document:** Note what docdb has changed since in RFC 0007 ([a1ded6a](https://github.com/hardpointlabs/invar/commit/a1ded6a1554bbd13b3a58397af09b6313e0a0c99))
+
+
 # [1.1.10](https://github.com/hardpointlabs/invar/compare/v1.1.9...v1.1.10) (2026-12-31)
 
 ### Bug Fixes
