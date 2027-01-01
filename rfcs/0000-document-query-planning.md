@@ -6,7 +6,7 @@ Authors:
 
 * Chris Mowforth
 
-Addendum to: "A document storage crate" (PR #154, `rfcs/0004-document-storage-crate.md` on that branch).
+Addendum to: "A document storage crate" (RFC 0007, `rfcs/0007-document-storage-crate.md`).
 Builds on: the ordered indexes of #185, the index key order fixes of #186, and the `kv` iterator contract
 and filter/encoding agreement tests of #187.
 

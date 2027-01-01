@@ -6,7 +6,7 @@ Authors:
 
 * Chris Mowforth
 
-Addendum to: "A document storage crate" (PR #154, `rfcs/0004-document-storage-crate.md` on that branch).
+Addendum to: "A document storage crate" (RFC 0007, `rfcs/0007-document-storage-crate.md`).
 Needed by: "docdb: a minimal `aggregate` and `distinct`" (`rfcs/0000-docdb-aggregate-distinct.md`), for
 `$first`.
 

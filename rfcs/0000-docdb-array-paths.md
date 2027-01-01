@@ -8,8 +8,8 @@ Authors:
 
 Builds on: "Query planning: access paths in `document`, planning in `docdb`"
 (`rfcs/0000-document-query-planning.md`), whose section "Dotted paths through arrays" deferred this work
-and set its one constraint; and "A document storage crate" (PR #154, `rfcs/0004-document-storage-crate.md`
-on that branch), whose path resolver, `Implicit` array traversal and multikey extraction this fills in.
+and set its one constraint; and "A document storage crate" (RFC 0007, `rfcs/0007-document-storage-crate.md`),
+whose path resolver, `Implicit` array traversal and multikey extraction this fills in.
 Amends: "docdb: a minimal `aggregate` and `distinct`" (`rfcs/0000-docdb-aggregate-distinct.md`), whose
 expressions and `distinct` stop departing from DocumentDB on paths through arrays (G09, D05 there).
 
@@ -32,7 +32,7 @@ This RFC makes docdb read paths through arrays as DocumentDB does:
   follows the index keys, so an index-provided sort always agrees with the in-memory one.
 * **Indexes** accept paths through arrays and become multikey. A compound index may have several fields
   through the same array (`{"a.b": 1, "a.c": 1}`), keyed as the cross product of their values. A compound
-  index whose fields resolve through two different arrays in one document is still rejected, as RFC 0004
+  index whose fields resolve through two different arrays in one document is still rejected, as RFC 0007
   decided.
 * **Projection** accepts dotted paths, applied to each document element.
 * **`$set` and `$unset`** accept numeric segments as array positions.
@@ -141,7 +141,7 @@ A compound index may have **several fields through the same array**. `{"a.b": 1,
 2)` and `(2, 1)`. It holds the pairs from different elements too, because filters don't tie the two paths
 to one element (F20), and DocumentDB's index answers that filter the same way (I13). A compound index fails
 a write if **two of its fields meet different arrays**, such as `{"a.b": 1, x: 1}` over `{a: [{b: 1}], x:
-[1, 2]}`. That rule is RFC 0004's. DocumentDB accepts these indexes too (I14, I15).
+[1, 2]}`. That rule is RFC 0007's. DocumentDB accepts these indexes too (I14, I15).
 
 ## Projection
 
@@ -189,7 +189,7 @@ arrays in one document. Each is rejected with an error, as today.
 
 ## The resolver
 
-`document::path` gains the resolver that RFC 0004 placed there, for the `Implicit` traversal that dotted
+`document::path` gains the resolver that RFC 0007 placed there, for the `Implicit` traversal that dotted
 notation needs. Paths stay field steps only: `Segment::Field` holds every dotted segment, numeric ones
 included. The resolver gives canonical-index names their second meaning when they meet an array.
 `Segment::Index`, `Wildcard` and `Descend` (explicit positions, JSONPath) are still for later.
@@ -212,7 +212,7 @@ the compound index rule below. A visitor means no allocation on the common path.
 canonical index is `0` or digits without a leading zero that fit in `usize`. Longer digit strings are field
 names only.
 
-The resolver doesn't yet record provenance (RFC 0004's `ConcretePath` per match). Nothing in this RFC
+The resolver doesn't yet record provenance (RFC 0007's `ConcretePath` per match). Nothing in this RFC
 needs it: it is for tying conditions to one element (`$elemMatch`), positional updates and correlated
 compound keys. It is added with the first of those.
 
@@ -266,7 +266,7 @@ nor does `Positional`.
   such field met. At most one field may have met an array outside them. Otherwise the write fails with
   `IndexError::ParallelArrays`. So `a.b` with `a.c` is accepted where `a` is the only array on either path.
   It is also accepted where `b` is an array too, because only `a.b` met an extra array. It is rejected
-  where both `b` and `c` are arrays, or for `a.b` with `x`. RFC 0004 rejected every document in which
+  where both `b` and `c` are arrays, or for `a.b` with `x`. RFC 0007 rejected every document in which
   two fields met arrays; this relaxes that rule for fields that share their arrays.
 * `IndexError::ArrayInPath` goes away.
 
@@ -453,10 +453,10 @@ message (`BadValue`) for compound indexes. Inserts and updates that a unique ind
 * **Sort as DocumentDB's in-memory sort.** DocumentDB's own index-provided sort disagrees with it (O03 vs
   I17), so no single rule matches both. Taking the index keys keeps docdb's two paths identical.
 * **Compound indexes through one array: the cross product** (the maintainer's decision, as DocumentDB
-  does). Rejecting them, as RFC 0004 did, makes a common index shape unusable on array data. Correlated keys
+  does). Rejecting them, as RFC 0007 did, makes a common index shape unusable on array data. Correlated keys
   would be smaller, but would lose documents the filter matches (see Index extraction).
 * **Compound indexes through two arrays: rejected.** DocumentDB accepts them. A document's entries would
-  grow with the product of unrelated arrays' lengths. RFC 0004 rejected them, and the maintainer
+  grow with the product of unrelated arrays' lengths. RFC 0007 rejected them, and the maintainer
   confirmed that.
 * **Keep refusing paths through arrays everywhere.** Correct, but filters today don't refuse; they answer
   differently. Making them refuse would break any client whose data has such arrays, and leave the shape
@@ -490,7 +490,7 @@ observations are kept apart.
   are rejected, and over one array are allowed; the resolver is shared only by what an index read must
   agree with (filters, sort, `distinct`, extraction); the behaviour changes for existing data are
   accepted. Error codes stay `BadValue`, by the aggregate RFC's decision.
-* **Prior RFCs**: RFC 0004 (the resolver's place, `Implicit` traversal, `ParallelArrays`); the query
+* **Prior RFCs**: RFC 0007 (the resolver's place, `Implicit` traversal, `ParallelArrays`); the query
   planning RFC (one shared rule for everything an index answers).
 * **Departures from DocumentDB**, for review with this RFC:
   * **Sort**: a `null` or scalar element beside documents doesn't make the document sort as `null`
