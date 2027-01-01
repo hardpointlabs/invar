@@ -25,6 +25,7 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"]}
 [dev-dependencies]
 bson = "3.1"
 document = { path = "src/document" }
+mongodb = { version = "3.11", default-features = false, features = ["compat-3-3-0", "bson-3", "rustls-tls"] }
 proptest = "1.12.0"
 tempfile = "3"
 
