@@ -244,7 +244,7 @@ mod tests {
             },
             multikey: vec![false, true],
             state: IndexState::Building,
-            format: 1,
+            format: crate::index::encoding::FORMAT,
         };
         assert_eq!(
             IndexDefinition::decode(7, &def.encode().unwrap()).unwrap(),

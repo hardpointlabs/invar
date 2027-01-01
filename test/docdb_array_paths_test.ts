@@ -267,6 +267,131 @@ test("unique indexes through arrays (U)", async (db) => {
   assertEquals(await insert("u2", { _id: 6, a: 5 }), DUPLICATE_KEY, "U16");
 });
 
+test("unique indexes on positions (U)", async (db) => {
+  // DocumentDB 1.2.0's answers to each pair, inserted in this order into an
+  // empty collection (results/2027-01-01-pg17-1.2.0-divergences).
+  const cases: [Doc, Doc, Doc, boolean][] = [
+    // An array taken by position is a value of its own, not its elements.
+    [{ "a.0": 1 }, { a: [[1, 2]] }, { a: [[2, 1]] }, true],
+    [{ "a.0": 1 }, { a: [[1, 2]] }, { a: [1] }, true],
+    [{ "a.0": 1 }, { a: [[1, 2]] }, { a: [[1.0, 2]] }, false],
+    [{ "a.1": 1 }, { a: [0, [2]] }, { a: { "1": [2] } }, false],
+    // No element there: null.
+    [{ "a.1": 1 }, { a: 0 }, { a: 0 }, false],
+    [{ "a.1": 1 }, {}, { a: [1] }, false],
+    // Elements that give the path nothing are null only to what comes later.
+    [{ "a.0": 1 }, {}, { a: [1, 5] }, true],
+    [{ "a.0": 1 }, { a: [1, 5] }, {}, false],
+    [{ "a.0": 1 }, { a: [1, 5] }, { a: [2, 5] }, false],
+    [{ "a.0": 1 }, { a: [1] }, {}, true],
+    [{ "a.0.b": 1 }, {}, { a: [{ b: 1 }] }, true],
+    [{ "a.0.b": 1 }, { a: [{ b: 1 }] }, {}, true],
+    [{ "x": 1, "a.0": 1 }, { x: 1 }, { x: 1, a: [1, 5] }, true],
+    [{ "x": 1, "a.0": 1 }, { x: 1, a: [1, 5] }, { x: 1 }, false],
+    // An empty array isn't null.
+    [{ a: 1 }, {}, { a: [] }, true],
+    [{ a: 1 }, { a: [] }, { a: [] }, false],
+    [{ a: 1 }, { a: [] }, { a: [[]] }, true],
+  ];
+  for (const [i, [key, first, second, accepted]] of cases.entries()) {
+    const coll = `u${i}`;
+    const what = `${JSON.stringify(key)}: ${JSON.stringify(first)}, ${JSON.stringify(second)}`;
+    await db.command({ createIndexes: coll, indexes: [{ key, name: "k", unique: true }] });
+    const documents = [{ _id: 1, ...first }, { _id: 2, ...second }];
+    const reply = await db.command({ insert: coll, documents });
+    assertEquals(reply.writeErrors?.[0]?.code ?? null, accepted ? null : DUPLICATE_KEY, what);
+    // Either way the first document can be rewritten.
+    const q = { _id: 1 };
+    const update = await db.command({ update: coll, updates: [{ q, u: { $set: { y: 1 } } }] });
+    assertEquals([update.n, update.writeErrors], [1, undefined], what);
+    await db.command({ delete: coll, deletes: [{ q, limit: 1 }] });
+    const freed = await db.command({ insert: coll, documents: [{ _id: 3, ...first }] });
+    if (!accepted) assertEquals(freed.n, 1, `${what}: the first's keys are free again`);
+  }
+
+  // A build refuses what either order of inserts would.
+  await db.collection<Doc>("built").insertMany([{ _id: 1 }, { _id: 2, a: [1, 5] }]);
+  const err = await db.command({
+    createIndexes: "built",
+    indexes: [{ key: { "a.0": 1 }, name: "a0", unique: true }],
+  }).catch((e) => e);
+  assertEquals(err.code, DUPLICATE_KEY);
+});
+
+test("arrays taken by position match and count whole", async (db) => {
+  const docs = [
+    { _id: 1, a: [[1, 2], 3] },
+    { _id: 2, a: [1, 2] },
+    { _id: 3, a: { "0": [1, 2] } },
+    { _id: 4, a: [[null]] },
+    { _id: 5, a: [[{ b: 1 }]] },
+    { _id: 6, a: [[]] },
+    { _id: 7 },
+  ];
+  await db.collection<Doc>("w").insertMany(docs);
+  await db.collection<Doc>("wi").insertMany(docs);
+  await db.command({ createIndexes: "wi", indexes: [{ key: { "a.0": 1 }, name: "a0" }] });
+  INDEXES.wi = ["a0"];
+  const cases: [Doc, number[]][] = [
+    [{ "a.0": 1 }, [2, 3]],
+    [{ "a.0": { $gt: 0 } }, [2, 3]],
+    [{ "a.0": [1, 2] }, [1, 3]],
+    [{ "a.0": { $in: [[1, 2], 2] } }, [1, 3]],
+    [{ "a.0": [] }, [6]],
+    [{ "a.0": null }, [7]],
+    [{ "a.0": { $ne: 1 } }, [1, 4, 5, 6, 7]],
+    [{ "a.0": { $exists: true } }, [1, 2, 3, 4, 5, 6]],
+    [{ "a.0.b": 1 }, [5]],
+  ];
+  for (const [filter, expected] of cases) await check(db, JSON.stringify(filter), filter, expected, "w");
+  const { values } = await db.command({ distinct: "w", key: "a.0" });
+  assertEquals(values, [1, 2]);
+  // They sort with the nulls.
+  for (const coll of ["w", "wi"]) {
+    assertEquals(await ids(db, { find: coll, sort: { "a.0": 1, _id: 1 } }), [1, 4, 5, 6, 7, 2, 3], coll);
+    assertEquals(await ids(db, { find: coll, sort: { "a.0": -1, _id: 1 } }), [3, 2, 1, 4, 5, 6, 7], coll);
+  }
+});
+
+test("an empty array sorts as null", async (db) => {
+  const docs = [{ _id: 1, x: [] }, { _id: 2 }, { _id: 3, x: null }, { _id: 4, x: [] }, { _id: 5, x: 1 }, {
+    _id: 6,
+    x: [[]],
+  }];
+  await db.collection<Doc>("n").insertMany(docs);
+  const sorts = async () => {
+    assertEquals(await ids(db, { find: "n", sort: { x: 1, _id: 1 } }), [1, 2, 3, 4, 5, 6]);
+    assertEquals(await ids(db, { find: "n", sort: { x: -1, _id: 1 } }), [6, 5, 1, 2, 3, 4]);
+    assertEquals(await ids(db, { find: "n", filter: { x: [] }, sort: { _id: 1 } }), [1, 4, 6]);
+    assertEquals(await ids(db, { find: "n", filter: { x: null }, sort: { _id: 1 } }), [2, 3]);
+  };
+  await sorts();
+  await db.command({ createIndexes: "n", indexes: [{ key: { x: 1 }, name: "x" }] });
+  await sorts();
+  assertEquals(await ids(db, { find: "n", sort: { x: 1 }, hint: "x" }), [1, 2, 3, 4, 5, 6]);
+});
+
+test("NaN is only in ranges bound by NaN", async (db) => {
+  const docs = [{ _id: 1, x: NaN }, { _id: 2, x: 1 }, { _id: 3, x: -Infinity }, { _id: 4, x: [NaN, 1] }, { _id: 5 }];
+  await db.collection<Doc>("f").insertMany(docs);
+  await db.collection<Doc>("fi").insertMany(docs);
+  await db.command({ createIndexes: "fi", indexes: [{ key: { x: 1 }, name: "x" }] });
+  INDEXES.fi = ["x"];
+  const cases: [Doc, number[]][] = [
+    [{ $lt: 5 }, [2, 3, 4]],
+    [{ $lte: Infinity }, [2, 3, 4]],
+    [{ $gt: -Infinity }, [2, 4]],
+    [{ $gte: NaN }, [1, 4]],
+    [{ $lte: NaN }, [1, 4]],
+    [{ $gt: NaN }, []],
+    [{ $lt: NaN }, []],
+    [{ $eq: NaN }, [1, 4]],
+    [{ $gte: NaN, $lt: 5 }, [4]],
+    [{ $not: { $lt: 5 } }, [1, 5]],
+  ];
+  for (const [x, expected] of cases) await check(db, `x: ${Object.keys(x)}`, { x }, expected, "f");
+});
+
 test("sort through arrays (O, I09, I17)", async (db) => {
   await seed(db);
   const sorted = (coll: string, sort: Doc, hint?: Doc) =>

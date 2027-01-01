@@ -16,6 +16,9 @@
 //! too; a non-unique one would change nothing compared there, and each takes DocumentDB seconds to
 //! create. Invar is expected to create every non-unique index it is given.
 //!
+//! A second test looks at unique indexes alone: a case is one unique index, and many small groups of
+//! documents, each inserted into the emptied collection, comparing which are refused.
+//!
 //! # What is compared
 //!
 //! * Documents exactly, as canonical extended JSON (so types, field order, `-0.0` and NaN count).
@@ -37,6 +40,9 @@
 //! * I14, I15: an index or document docdb refuses because two indexed fields meet different arrays,
 //!   where DocumentDB accepts it, is undone on DocumentDB (the index dropped, the documents deleted)
 //!   and the case carries on.
+//! * Compound unique indexes are compared only by the second test, which keeps to where DocumentDB's
+//!   answers are settled (`document`'s `index::extract`): one field on a path into `a`, and one on
+//!   `x`, which no document leaves out or sets to null.
 //! * Range operands are scalars: docdb refuses documents and arrays there (`docdb::filter`).
 //! * No decimal128 values: docdb refuses to sort or group on them (aggregate RFC).
 //!
@@ -46,7 +52,7 @@
 //! `mongodb://tester:tester-pw@127.0.0.1:10260/?directConnection=true&authMechanism=SCRAM-SHA-256&tls=false`
 //! for the container in `mongo/papertrail/experiments/DocumentDB/README.md`. Once it is set, an
 //! unreachable server is a failure, so CI can't silently skip the test. It uses (and drops) the
-//! database `invar_differential` there. Invar is this package's binary, started with the memory
+//! databases `invar_differential` and `invar_differential_unique` there. Invar is this package's binary, started with the memory
 //! backend.
 //!
 //! The number of cases is controlled by `PROPTEST_CASES`. A failing case is shrunk and saved as
@@ -70,6 +76,7 @@ use proptest::sample::select;
 use proptest::test_runner::{FileFailurePersistence, TestCaseError, TestRunner};
 
 const DB: &str = "invar_differential";
+const UNIQUE_DB: &str = "invar_differential_unique";
 const COLLECTION: &str = "c";
 
 /// Top-level fields of the generated documents.
@@ -147,7 +154,51 @@ fn index() -> impl Strategy<Value = Index> {
         .prop_map(|(mut fields, unique)| {
             let mut seen = BTreeSet::new();
             fields.retain(|(path, _)| seen.insert(*path));
+            let unique = unique && fields.len() == 1;
             Index { fields, unique }
+        })
+}
+
+/// A unique index and groups of documents to insert, each into the emptied collection.
+#[derive(Clone, Debug)]
+struct UniqueCase {
+    index: Index,
+    groups: Vec<Vec<Document>>,
+}
+
+fn unique_cases() -> impl Strategy<Value = UniqueCase> {
+    let direction = || select(vec![1, -1]);
+    let document = (prop::option::weighted(0.9, value()), 1..3);
+    (
+        select(PATHS).prop_filter("a path into a", |p| !p.starts_with('x')),
+        direction(),
+        // `x`'s direction, and whether it comes first.
+        prop::option::weighted(0.4, (direction(), any::<bool>())),
+        prop::collection::vec(prop::collection::vec(document, 2..4), 1..40),
+    )
+        .prop_map(|(path, direction, x, groups)| {
+            let mut fields = vec![(path, direction)];
+            if let Some((direction, first)) = x {
+                fields.insert(if first { 0 } else { 1 }, ("x", direction));
+            }
+            let groups = groups
+                .into_iter()
+                .map(|group| {
+                    let document = |(i, (a, n)): (usize, (Option<Bson>, i32))| {
+                        let mut d = doc! { "_id": i as i32, "x": n };
+                        d.extend(a.map(|a| ("a".to_owned(), a)));
+                        d
+                    };
+                    group.into_iter().enumerate().map(document).collect()
+                })
+                .collect();
+            UniqueCase {
+                index: Index {
+                    fields,
+                    unique: true,
+                },
+                groups,
+            }
         })
 }
 
@@ -825,6 +876,48 @@ async fn run_case(pair: &Pair, case: &Case) -> Result<Vec<Step>, String> {
     Ok(steps)
 }
 
+/// Runs `case` on both servers. The first group they don't agree on is an error, as is a failure to
+/// talk to a server.
+async fn run_unique_case(pair: &Pair, case: &UniqueCase) -> Result<(), String> {
+    let index = index_spec(&case.index, 0);
+    for db in [&pair.invar, &pair.documentdb] {
+        run(db, doc! { "drop": COLLECTION }).await.ok();
+        run(
+            db,
+            doc! { "createIndexes": COLLECTION, "indexes": [index.clone()] },
+        )
+        .await
+        .map_err(|e| format!("createIndexes failed: {e:?}"))?;
+    }
+    for group in &case.groups {
+        for db in [&pair.invar, &pair.documentdb] {
+            run(
+                db,
+                doc! { "delete": COLLECTION, "deletes": [{ "q": {}, "limit": 0 }] },
+            )
+            .await
+            .map_err(|e| format!("delete failed: {e:?}"))?;
+        }
+        let cmd = doc! { "insert": COLLECTION, "documents": group.clone(), "ordered": false };
+        let ours = run(&pair.invar, cmd.clone()).await;
+        if parallel_arrays(&ours) {
+            continue; // I15
+        }
+        let theirs = run(&pair.documentdb, cmd).await;
+        let notes = [messages(&ours), messages(&theirs)].concat();
+        let [ours, theirs] = [ours, theirs].map(|r| r.map(|r| write_reply(&r)));
+        if ours != theirs {
+            return Err(format!(
+                "Invar and DocumentDB disagree, with the unique index {}:\n    insert {}\n        \
+                 invar:      {ours:?}\n        documentdb: {theirs:?}\n        errors:     {notes:?}\n",
+                ejson(&Bson::Document(index)),
+                ejson_list(group),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Whether docdb refused a write or index because two indexed fields meet different arrays.
 fn parallel_arrays(reply: &Result<Document, (i32, String)>) -> bool {
     const MESSAGE: &str = "meet different arrays";
@@ -947,6 +1040,25 @@ fn check(rt: &tokio::runtime::Runtime, pair: &Pair, case: &Case) -> Result<(), T
 /// Every generated read gives DocumentDB's answer, however Invar answers it.
 #[test]
 fn reads_match_documentdb() {
+    run_cases(DB, cases(), check);
+}
+
+/// A unique index refuses the documents DocumentDB's does.
+#[test]
+fn unique_indexes_match_documentdb() {
+    run_cases(UNIQUE_DB, unique_cases(), |rt, pair, case| {
+        rt.block_on(run_unique_case(pair, case))
+            .map_err(|e| TestCaseError::fail(format!("{e}; see {}", pair.log.display())))
+    });
+}
+
+/// Runs `check` on generated cases, with both servers' database `db` (dropped afterwards). Does
+/// nothing without a DocumentDB to compare with.
+fn run_cases<C: fmt::Debug>(
+    db: &str,
+    cases: impl Strategy<Value = C>,
+    check: impl Fn(&tokio::runtime::Runtime, &Pair, &C) -> Result<(), TestCaseError>,
+) {
     let Ok(uri) = std::env::var("INVAR_DOCUMENTDB_URI") else {
         eprintln!("skipping: set INVAR_DOCUMENTDB_URI to compare with DocumentDB");
         return;
@@ -958,7 +1070,7 @@ fn reads_match_documentdb() {
     let (process, port) = start_invar();
     let log = process.log.clone();
     let pair = rt.block_on(async {
-        let documentdb = client(&uri).await.database(DB);
+        let documentdb = client(&uri).await.database(db);
         // A container that has just started may accept connections before it can authenticate.
         let deadline = Instant::now() + Duration::from_secs(120);
         while let Err(e) = documentdb.run_command(doc! { "ping": 1 }).await {
@@ -973,7 +1085,7 @@ fn reads_match_documentdb() {
             "mongodb://127.0.0.1:{port}/?directConnection=true"
         ))
         .await
-        .database(DB);
+        .database(db);
         Pair {
             invar,
             documentdb,
@@ -989,7 +1101,7 @@ fn reads_match_documentdb() {
         ))),
         ..ProptestConfig::default()
     });
-    let result = runner.run(&cases(), |case| check(&rt, &pair.borrow(), &case));
+    let result = runner.run(&cases, |case| check(&rt, &pair.borrow(), &case));
     let documentdb = pair.borrow().documentdb.clone();
     rt.block_on(async { documentdb.drop().await.ok() });
     if let Err(e) = result {

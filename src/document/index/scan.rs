@@ -2,7 +2,7 @@
 //! at, in the index's order (query planning RFC, "Index scan").
 //!
 //! For each entry in range order the scan reads the owning document's id
-//! (the key's suffix for a non-unique index, the value for a unique one),
+//! (the key's suffix),
 //! fetches the document, and yields it only if the entry's key is the first
 //! of the document's current keys within the bounds that the scan meets.
 //! That one check does two jobs:
@@ -35,9 +35,9 @@ use kv::kv::{Error as KvError, KeyValueIterator, Tx};
 use crate::collection::{Collection, Stored};
 use crate::error::Error;
 use crate::index::bounds::{IndexBounds, KeyRanges};
+use crate::index::check_format;
 use crate::index::definition::{Direction, IndexDefinition, IndexId, IndexState};
 use crate::index::encoding::encoded_len;
-use crate::index::owner_of;
 use crate::model::DocumentId;
 
 /// A place in an index's order: an entry's key and its document's id.
@@ -127,7 +127,8 @@ pub struct IndexScan<'a> {
 
 impl Collection {
     /// Scans index `spec.index` within `spec.bounds`, in `tx`'s snapshot.
-    /// [`Error::IndexNotReady`] unless the index is `Ready` there.
+    /// [`Error::IndexNotReady`] unless the index is `Ready` there, and
+    /// [`crate::IndexError::OutdatedFormat`] if an earlier version built it.
     pub async fn index_scan<'a>(
         &'a self,
         tx: &'a dyn Tx,
@@ -144,13 +145,12 @@ impl Collection {
         if def.state != IndexState::Ready {
             return Err(Error::IndexNotReady(spec.index));
         }
+        check_format(&def)?;
         let ranges = KeyRanges::new(&def, &spec.bounds)?;
         let prefix = self.keyspace().index_entries_prefix(def.id);
         let resume = spec.resume_after.map(|p| {
             let mut key = p.key;
-            if !def.options.unique {
-                key.extend_from_slice(p.id.as_bytes());
-            }
+            key.extend_from_slice(p.id.as_bytes());
             if spec.direction == ScanDirection::Forward {
                 // The smallest key after the entry's.
                 key.push(0);
@@ -204,12 +204,8 @@ impl IndexScan<'_> {
             let item = iter.item().expect("iterator has an item after next()");
             self.counters.keys_examined += 1;
             let rest = &item.key()[self.prefix.len()..];
-            let (key, id) = if self.def.options.unique {
-                (rest.to_vec(), owner_of(item.value())?)
-            } else {
-                let len = key_len(&self.def, rest)?;
-                (rest[..len].to_vec(), DocumentId::from(&rest[len..]))
-            };
+            let (key, id) = rest.split_at(key_len(&self.def, rest)?);
+            let (key, id) = (key.to_vec(), DocumentId::from(id));
             let stored = match self.collection.get(self.tx, &id).await {
                 Ok(Some(stored)) => stored,
                 Ok(None) | Err(Error::WrongType) => {
@@ -298,7 +294,7 @@ impl IndexScan<'_> {
     }
 }
 
-/// The length of the key at the start of a non-unique entry key: its fields'
+/// The length of the key at the start of an entry key: its fields'
 /// encodings, the rest being the document id.
 fn key_len(def: &IndexDefinition, bytes: &[u8]) -> Result<usize, Error> {
     let mut len = 0;
@@ -450,7 +446,8 @@ mod tests {
             )
             .await;
             let (hits, counters) = scan(store, idx, vec![FieldBounds::all()], None).await;
-            // a sorts by its smallest element; c's empty array comes first.
+            // a sorts by its smallest element; c's empty array, as null, comes
+            // first.
             assert_eq!(names(&hits), ["c", "a", "b", "d"], "{name}");
             assert_eq!(counters.duplicates_skipped, 3, "{name}");
             // Within bounds, a comes at 4, its first key there.

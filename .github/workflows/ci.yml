@@ -164,8 +164,8 @@ jobs:
           cargo test --no-fail-fast --test list_differential --test stream_differential
 
   documentdb_differential:
-    # Compares docdb's reads with Microsoft's DocumentDB on generated collections,
-    # indexes and queries (tests/docdb_differential.rs). Runs after the build and
+    # Compares docdb's reads and unique indexes with Microsoft's DocumentDB on
+    # generated collections, indexes and queries (tests/docdb_differential.rs). Runs after the build and
     # tests pass. INVAR_DOCUMENTDB_URI makes an unreachable server a failure here.
     # The image is pinned by digest; the gateway's configuration is patched to
     # listen on localhost, as mongo/papertrail/experiments/DocumentDB/README.md

@@ -15,8 +15,8 @@
 //! * A path sorts by the values an index would key it by
 //!   ([`document::path::key_values`], read through arrays as filters read
 //!   it): the smallest when ascending and the largest when descending. An
-//!   array at the end of the path counts by its elements, and an empty one
-//!   sorts below `null`. A path that is missing, or finds nothing, sorts as
+//!   array at the end of the path counts by its elements. An empty one, or
+//!   one taken by its position in another, sorts as `null`. A path that is missing, or finds nothing, sorts as
 //!   `null`.
 //! * Documents compare field by field (type, then name, then value), arrays
 //!   element by element; the shorter of two otherwise equal ones is first.
@@ -99,10 +99,9 @@ impl SortSpec {
 pub struct SortKey(Vec<Bson>);
 
 /// The smallest (or largest) of the path's key values, by sort order, with
-/// `null` for the missing key and `Undefined` for the empty array's.
+/// `null` for a path that is missing or has no elements to sort by.
 fn extreme<'a>(doc: &'a Document, path: &FieldPath, smallest: bool) -> &'a Bson {
     const NULL: &Bson = &Bson::Null;
-    const EMPTY_ARRAY: &Bson = &Bson::Undefined;
     let mut best: Option<&Bson> = None;
     key_values(
         doc,
@@ -110,8 +109,7 @@ fn extreme<'a>(doc: &'a Document, path: &FieldPath, smallest: bool) -> &'a Bson 
         |key| {
             let item = match key {
                 KeyValue::Value(v) => v,
-                KeyValue::EmptyArray => EMPTY_ARRAY,
-                KeyValue::Missing => NULL,
+                KeyValue::Null | KeyValue::Missing => NULL,
             };
             best = Some(match best {
                 Some(b) => {
@@ -141,8 +139,7 @@ fn contains_decimal(v: &Bson) -> bool {
     }
 }
 
-/// Position of a value's type in the sort order. `Undefined` (an empty array's
-/// key here) sorts below null.
+/// Position of a value's type in the sort order.
 fn rank(v: &Bson) -> u8 {
     match v {
         Bson::MinKey => 0,
@@ -340,9 +337,9 @@ mod tests {
             doc! {"_id": 4},
             doc! {"_id": 5, "v": [9, 0]},
         ];
-        // Smallest elements 1, 3, 0; largest 5, 3, 9. Empty is below null.
+        // Smallest elements 1, 3, 0; largest 5, 3, 9. Empty is null.
         assert_eq!(sorted(&spec(doc! {"v": 1}), &docs), [3, 4, 5, 1, 2]);
-        assert_eq!(sorted(&spec(doc! {"v": -1}), &docs), [5, 1, 2, 4, 3]);
+        assert_eq!(sorted(&spec(doc! {"v": -1}), &docs), [5, 1, 2, 3, 4]);
     }
 
     #[test]
@@ -354,12 +351,12 @@ mod tests {
             doc! {"_id": 3, "a": [{"b": 5}, {"c": 1}]},
             // Finds nothing: sorts as null.
             doc! {"_id": 4, "a": [1, 2]},
-            // An empty array at the end, below null.
+            // An empty array at the end: null too.
             doc! {"_id": 5, "a": [{"b": []}]},
             doc! {"_id": 6, "a": [{"b": 7}, 8]},
         ];
-        // Least keys 1, 0, null, null, [], 7; greatest 2, 4, 5, null, [], 7.
-        assert_eq!(sorted(&spec(doc! {"a.b": 1}), &docs), [5, 3, 4, 2, 1, 6]);
+        // Least keys 1, 0, null, null, null, 7; greatest 2, 4, 5, null, null, 7.
+        assert_eq!(sorted(&spec(doc! {"a.b": 1}), &docs), [3, 4, 5, 2, 1, 6]);
         assert_eq!(sorted(&spec(doc! {"a.b": -1}), &docs), [6, 3, 2, 1, 4, 5]);
         // A numeric step reads a position and the elements' field.
         let docs = [
@@ -368,6 +365,16 @@ mod tests {
         ];
         assert_eq!(sorted(&spec(doc! {"a.0": 1}), &docs), [1, 2]);
         assert_eq!(sorted(&spec(doc! {"a.0": -1}), &docs), [1, 2]);
+        // An array taken by position sorts as null, not by its elements; one
+        // a field holds does.
+        let docs = [
+            doc! {"_id": 1, "a": [1]},
+            doc! {"_id": 2, "a": [[0, 9]]},
+            doc! {"_id": 3},
+            doc! {"_id": 4, "a": {"0": [2]}},
+        ];
+        assert_eq!(sorted(&spec(doc! {"a.0": 1}), &docs), [2, 3, 1, 4]);
+        assert_eq!(sorted(&spec(doc! {"a.0": -1}), &docs), [4, 1, 2, 3]);
     }
 
     #[test]

@@ -8,6 +8,7 @@
 //! I ++ 00                                 -> collection record  (format, options, next_index_id)
 //! I ++ 01 ++ <index id: u32 BE>           -> index definition
 //! I ++ 02 ++ <index id: u32 BE> ++ <key>  -> index entry
+//! I ++ 03 ++ <index id: u32 BE> ++ <claim> -> unique index claim
 //! ```
 
 use crate::model::DocumentId;
@@ -15,6 +16,7 @@ use crate::model::DocumentId;
 const COLLECTION_RECORD: u8 = 0x00;
 const INDEX_DEFINITION: u8 = 0x01;
 const INDEX_ENTRY: u8 = 0x02;
+const INDEX_CLAIM: u8 = 0x03;
 
 /// The pair of physical key prefixes a collection is bound to, plus the
 /// metadata byte stamped on every record entry.
@@ -22,7 +24,7 @@ const INDEX_ENTRY: u8 = 0x02;
 pub struct Keyspace {
     /// `R`: a record's key is this prefix followed by the document id.
     pub records: Vec<u8>,
-    /// `I`: the collection record, index definitions and index entries.
+    /// `I`: the collection record, index definitions, entries and claims.
     pub internal: Vec<u8>,
     /// Metadata byte on every record entry, so a host that shares the record
     /// prefix with other value types can tell records apart.
@@ -57,6 +59,12 @@ impl Keyspace {
     /// with. An entry key is this prefix followed by the encoded index key.
     pub fn index_entries_prefix(&self, index: u32) -> Vec<u8> {
         self.internal_key(INDEX_ENTRY, &index.to_be_bytes())
+    }
+
+    /// `I ++ 03 ++ <index id>`: the prefix every claim of one unique index
+    /// starts with.
+    pub fn index_claims_prefix(&self, index: u32) -> Vec<u8> {
+        self.internal_key(INDEX_CLAIM, &index.to_be_bytes())
     }
 
     fn internal_key(&self, kind: u8, rest: &[u8]) -> Vec<u8> {
@@ -99,6 +107,10 @@ mod tests {
         assert_eq!(
             ks.index_entries_prefix(258),
             b"+0:\x02\x00\x00\x01\x02".to_vec()
+        );
+        assert_eq!(
+            ks.index_claims_prefix(258),
+            b"+0:\x03\x00\x00\x01\x02".to_vec()
         );
         assert!(ks
             .index_definition_key(9)

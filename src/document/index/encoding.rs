@@ -1,4 +1,4 @@
-//! Index key encoding, format version 1: order-preserving bytes for values.
+//! Index key encoding, format version 2: order-preserving bytes for values.
 //!
 //! Each value is `tag ++ payload`, self-delimiting (no encoding is a proper
 //! prefix of another), so the encodings of a compound key's fields can be
@@ -6,13 +6,12 @@
 //! encodings bytewise orders the values:
 //!
 //! ```text
-//! empty array entry < missing < null < numbers < strings < documents
+//! missing < null < numbers < strings < documents
 //!   < arrays < binary < ObjectIds < booleans < datetimes < timestamps
 //! ```
 //!
 //! | Type | Tag | Payload |
 //! |---|---|---|
-//! | empty array entry | `01` | none |
 //! | missing | `02` | none |
 //! | null | `03` | none |
 //! | number (`Int32`, `Int64`, `Double`) | `10` | 8 bytes: the value as a double, order-preserving (sign bit flipped for positives, every bit for negatives); then 8 bytes: the exact integer minus that double, as a sign-flipped `i64`. `-0` is `0`; NaN is 16 zero bytes and sorts first |
@@ -36,13 +35,27 @@
 //! one is a prefix of the other, the shorter is first. Binary data orders by
 //! length, then subtype, then bytes.
 //!
-//! The **empty array entry** is not the encoding of a value: it is the entry
-//! a field holding an empty array contributes to an index (see
-//! [`encode_empty_array`]), and it sorts below everything, so that a
-//! multikey index read in key order, each document kept at its first entry,
-//! puts a document whose array is empty first. An empty array *inside* a
-//! value (an element of an array, a field of a document) is encoded as an
-//! array: `40 00`.
+//! A field holding an empty array is keyed as `null` (see `extract`), so it
+//! has no encoding here. An empty array *inside* a value (an element of an
+//! array, a field of a document) is encoded as an array: `40 00`.
+//!
+//! # Claims
+//!
+//! The claims of a unique index (see the [index module](crate::index)) are
+//! looked up, never read in order. They use the encodings above, never
+//! complemented, and three of their own:
+//!
+//! | Claim | Tag | Payload |
+//! |---|---|---|
+//! | an empty array, whole | `01` | none |
+//! | any other array, whole | `04` | as for an array |
+//! | partly missing | `05` | none |
+//! | a `null` value, or partly missing | `06` | none |
+//!
+//! `extract` says what the last two are for.
+//!
+//! Format 1 kept no claims apart from the entries, and had an entry of its
+//! own (`01`) for a field holding an empty array.
 //!
 //! Other types (decimal128, regular expressions, JavaScript, min and max key,
 //! the deprecated types) are [`Unsupported`]: writing them to an index fails
@@ -55,14 +68,21 @@ use bson::spec::ElementType;
 use bson::Bson;
 
 /// The entry encoding version recorded in each index definition.
-pub const FORMAT: u16 = 1;
+pub const FORMAT: u16 = 2;
 
 pub(crate) mod tag {
     /// Ends a document or array. Lower than every tag.
     pub const END: u8 = 0x00;
+    /// Claims only.
     pub const EMPTY_ARRAY: u8 = 0x01;
     pub const MISSING: u8 = 0x02;
     pub const NULL: u8 = 0x03;
+    /// Claims only.
+    pub const WHOLE_ARRAY: u8 = 0x04;
+    /// Claims only.
+    pub const PARTLY_MISSING: u8 = 0x05;
+    /// Claims only.
+    pub const NULL_OR_PARTLY_MISSING: u8 = 0x06;
     pub const NUMBER: u8 = 0x10;
     pub const STRING: u8 = 0x20;
     pub const DOCUMENT: u8 = 0x30;
@@ -78,9 +98,14 @@ pub(crate) mod tag {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unsupported(pub ElementType);
 
-/// Appends the entry of a field holding an empty array.
-pub fn encode_empty_array(out: &mut Vec<u8>) {
-    out.push(tag::EMPTY_ARRAY);
+/// Appends the claim of the array `v`, whole.
+pub(crate) fn encode_whole_array(v: &Bson, out: &mut Vec<u8>) -> Result<(), Unsupported> {
+    if matches!(v, Bson::Array(items) if items.is_empty()) {
+        out.push(tag::EMPTY_ARRAY);
+        return Ok(());
+    }
+    out.push(tag::WHOLE_ARRAY);
+    encode_payload(v, out)
 }
 
 /// Appends the encoding of a missing value.
@@ -154,8 +179,8 @@ fn encode_payload(v: &Bson, out: &mut Vec<u8>) -> Result<(), Unsupported> {
 
 /// The length of the encoding at the start of `bytes` (its bitwise
 /// complement if `complemented`: a descending field), or `None` if `bytes`
-/// doesn't start with a whole encoding. Covers the empty array entry and
-/// missing too.
+/// doesn't start with a whole encoding. Covers missing too, but no claims of
+/// their own.
 pub fn encoded_len(bytes: &[u8], complemented: bool) -> Option<usize> {
     let mut r = Reader {
         bytes,
@@ -164,7 +189,7 @@ pub fn encoded_len(bytes: &[u8], complemented: bool) -> Option<usize> {
     };
     let t = r.byte()?;
     match t {
-        tag::EMPTY_ARRAY | tag::MISSING => Some(1),
+        tag::MISSING => Some(1),
         _ => {
             r.payload(t)?;
             Some(r.pos)
@@ -585,8 +610,8 @@ mod tests {
             assert_eq!(encoded_len(&enc(&v)[..len - 1], false), None, "{v:?}");
         }
         let mut entry = vec![];
-        encode_empty_array(&mut entry);
         encode_missing(&mut entry);
+        entry.extend_from_slice(&enc(&Bson::Null));
         assert_eq!(encoded_len(&entry, false), Some(1));
         assert_eq!(encoded_len(&entry[1..], false), Some(1));
     }
@@ -646,16 +671,17 @@ mod tests {
     }
 
     #[test]
-    fn empty_array_entry_and_missing_sort_first_and_unsupported_types_fail() {
-        let mut empty = vec![];
-        encode_empty_array(&mut empty);
+    fn missing_sorts_first_whole_arrays_are_distinct_and_unsupported_types_fail() {
         let mut missing = vec![];
         encode_missing(&mut missing);
-        assert!(empty < missing);
         assert!(missing < enc(&Bson::Null));
         assert!(missing < enc(&Bson::Double(f64::NAN)));
-        // An empty array as a value is an array, unlike the entry.
-        assert_ne!(empty, enc(&Bson::Array(vec![])));
+        // An array claimed whole isn't an array that is an element.
+        for v in [Bson::Array(vec![]), Bson::Array(vec![Bson::Null])] {
+            let mut whole = vec![];
+            encode_whole_array(&v, &mut whole).unwrap();
+            assert_ne!(whole, enc(&v));
+        }
         assert!(enc(&Bson::String("".into())) < enc(&Bson::Array(vec![])));
         for v in [
             Bson::MinKey,

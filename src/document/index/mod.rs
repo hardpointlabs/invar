@@ -4,34 +4,46 @@
 //!
 //! ```text
 //! I ++ 01 ++ <idx>                          -> definition (see [`definition`])
-//! non-unique: I ++ 02 ++ <idx> ++ <key> ++ <doc id>  -> 00
-//! unique:     I ++ 02 ++ <idx> ++ <key>              -> 01 ++ <doc id>
+//! I ++ 02 ++ <idx> ++ <key> ++ <doc id>     -> 00
+//! unique: I ++ 03 ++ <idx> ++ <claim>       -> 01 ++ <doc id>
 //! ```
 //!
-//! `<key>` is the document's key for the index (see [`extract`] and
-//! [`encoding`]). The first byte of an entry value says how to read the rest:
-//! `00` nothing follows, `01` the owning document's id follows.
+//! The entries (`02`) are what reads scan: `<key>` is a key of the document
+//! for the index (see [`extract`] and [`encoding`]). A unique index also has
+//! claims (`03`), what it refuses duplicates of. They are apart because the
+//! two differ: a document matches `null` and sorts with it where it may not
+//! clash with another that does. The first byte of a value says how to read
+//! the rest: `00` nothing follows, `01` the owning document's id follows.
+//!
+//! An index of another [`encoding::FORMAT`] is neither maintained nor read
+//! ([`IndexError::OutdatedFormat`]): writes to the collection fail until it
+//! is created again, which rebuilds it, or dropped.
 //!
 //! # Maintenance
 //!
 //! Every document write (insert, put, delete) runs [`plan`] inside the
 //! host's transaction, for every `Ready` index: with `old` and `new` the
 //! document before and after, it adds the entries of keys in `new` but not
-//! `old`, and removes those in `old` but not `new`. A unique index:
+//! `old`, and removes those in `old` but not `new`. A unique index does the
+//! same with claims:
 //!
-//! * **adds** key `k` by reading its entry: absent, it is written; owned by
+//! * it **adds** claim `k` by reading it: absent, it is written; owned by
 //!   this document, it is left; owned by another document `O` that is live
-//!   and still extracts `k`, the write fails with
-//!   [`IndexError::DuplicateKey`]; otherwise the entry is stale and is taken
-//!   over;
-//! * **removes** `k` only if this document owns its entry.
+//!   and still makes `k`, the write fails with
+//!   [`IndexError::DuplicateKey`]; otherwise it is stale and is taken over;
+//! * it **removes** `k` only if this document owns it.
 //!
 //! All checks, across all indexes, run before anything is written, so a
 //! failed write leaves nothing in the transaction. Two transactions that
-//! would both leave a document owning `k` both write `k`'s entry, so `kv`
-//! lets only one commit.
+//! would both leave a document owning `k` both write `k`, so `kv` lets only
+//! one commit.
 //!
-//! Entries may be stale (point at a document that no longer has the key) but
+//! One claim can also clash with a different one (`null` with an existing
+//! partly missing, see [`extract`]), which is checked by reading that one.
+//! If a concurrent transaction writes it, both may commit: the outcome is
+//! that of the `null` coming first, which is allowed.
+//!
+//! Entries and claims may be stale (point at a document that no longer has the key) but
 //! are never missing for a live document.
 
 pub mod bounds;
@@ -39,8 +51,6 @@ pub mod definition;
 pub mod encoding;
 mod extract;
 pub mod scan;
-
-use std::collections::BTreeMap;
 
 use kv::kv::{Entry, Error as KvError, KeyValueStore, Tx, TxIsolation};
 
@@ -60,11 +70,11 @@ use crate::keyspace::Keyspace;
 use crate::model::{Document, DocumentId};
 use crate::path::Segment;
 use crate::record;
-use extract::extract;
+use extract::{extract, Extracted};
 
 /// Entry value format: nothing follows.
 const ENTRY_EMPTY: u8 = 0x00;
-/// Entry value format: the owning document's id follows.
+/// Claim value format: the owning document's id follows.
 const ENTRY_OWNER: u8 = 0x01;
 
 /// Documents per backfill transaction.
@@ -123,11 +133,25 @@ pub(crate) async fn maintain(
         .into_iter()
         .filter(|d| d.state == IndexState::Ready)
         .collect();
+    for def in &defs {
+        check_format(def)?;
+    }
     if defs.is_empty() {
         return Ok(());
     }
     let writes = plan(collection, tx, &defs, id, old, new).await?;
     apply(tx, writes)
+}
+
+/// Fails for an index whose entries this version doesn't keep up or read.
+fn check_format(def: &IndexDefinition) -> Result<(), IndexError> {
+    if def.format == encoding::FORMAT {
+        return Ok(());
+    }
+    Err(IndexError::OutdatedFormat {
+        index: def.id,
+        name: def.name.clone(),
+    })
 }
 
 fn apply(tx: &dyn Tx, writes: Vec<Write>) -> Result<(), Error> {
@@ -140,14 +164,11 @@ fn apply(tx: &dyn Tx, writes: Vec<Write>) -> Result<(), Error> {
     Ok(())
 }
 
-/// The entry key for `key` in index `def`: with the document id appended
-/// for a non-unique index.
+/// The entry key for document `id`'s key `key` in index `def`.
 fn entry_key(keyspace: &Keyspace, def: &IndexDefinition, key: &[u8], id: &DocumentId) -> Vec<u8> {
     let mut out = keyspace.index_entries_prefix(def.id);
     out.extend_from_slice(key);
-    if !def.options.unique {
-        out.extend_from_slice(id.as_bytes());
-    }
+    out.extend_from_slice(id.as_bytes());
     out
 }
 
@@ -158,12 +179,12 @@ fn owner_value(id: &DocumentId) -> Vec<u8> {
     value
 }
 
-/// The document a unique entry names as its owner.
+/// The document a claim names as its owner.
 fn owner_of(value: &[u8]) -> Result<DocumentId, Error> {
     match value.split_first() {
         Some((&ENTRY_OWNER, id)) => Ok(DocumentId::from(id)),
         _ => Err(Error::Corrupt {
-            reason: "unique index entry without an owner".into(),
+            reason: "unique index claim without an owner".into(),
         }),
     }
 }
@@ -174,6 +195,41 @@ async fn get(tx: &dyn Tx, key: &[u8]) -> Result<Option<Vec<u8>>, Error> {
         Err(KvError::KeyNotFound) => Ok(None),
         Err(e) => Err(e.into()),
     }
+}
+
+/// Who holds `claim` in the unique index `def`, as document `id` sees it.
+async fn claimed(
+    collection: &Collection,
+    tx: &dyn Tx,
+    def: &IndexDefinition,
+    claim: &[u8],
+    id: &DocumentId,
+) -> Result<Claimed, Error> {
+    let key = claim_key(collection.keyspace(), def, claim);
+    let Some(value) = get(tx, &key).await? else {
+        return Ok(Claimed::Free);
+    };
+    let owner = owner_of(&value)?;
+    if &owner == id {
+        return Ok(Claimed::Own);
+    }
+    Ok(match collection.get(tx, &owner).await? {
+        Some(stored) if extract(def, &stored.doc)?.claims.contains_key(claim) => Claimed::By(owner),
+        _ => Claimed::Free,
+    })
+}
+
+enum Claimed {
+    /// By no live document (a stale claim can be taken over).
+    Free,
+    Own,
+    By(DocumentId),
+}
+
+fn claim_key(keyspace: &Keyspace, def: &IndexDefinition, claim: &[u8]) -> Vec<u8> {
+    let mut out = keyspace.index_claims_prefix(def.id);
+    out.extend_from_slice(claim);
+    out
 }
 
 /// Works out the index changes for a write of `id` from `old` to `new`, and
@@ -189,17 +245,15 @@ async fn plan(
     let keyspace = collection.keyspace();
     let mut writes = vec![];
     for def in defs {
-        let old_keys = match old {
-            Some(doc) => extract(def, doc)?.keys,
-            None => BTreeMap::new(),
+        let old = match old {
+            Some(doc) => extract(def, doc)?,
+            None => Extracted::default(),
         };
-        let (new_keys, multikey) = match new {
-            Some(doc) => {
-                let x = extract(def, doc)?;
-                (x.keys, x.multikey)
-            }
-            None => (BTreeMap::new(), vec![]),
+        let new = match new {
+            Some(doc) => extract(def, doc)?,
+            None => Extracted::default(),
         };
+        let multikey = &new.multikey;
 
         if multikey
             .iter()
@@ -214,7 +268,7 @@ async fn plan(
                 None => def.clone(),
             };
             let before = current.multikey.clone();
-            for (flag, new) in current.multikey.iter_mut().zip(&multikey) {
+            for (flag, new) in current.multikey.iter_mut().zip(multikey) {
                 *flag |= *new;
             }
             if current.multikey != before {
@@ -222,60 +276,48 @@ async fn plan(
             }
         }
 
-        for (key, values) in &new_keys {
-            if old_keys.contains_key(key) {
-                continue;
-            }
+        for key in new.keys.keys().filter(|k| !old.keys.contains_key(*k)) {
             let entry = entry_key(keyspace, def, key, id);
-            if !def.options.unique {
-                writes.push(Write::Set(entry, vec![ENTRY_EMPTY]));
+            writes.push(Write::Set(entry, vec![ENTRY_EMPTY]));
+        }
+        for key in old.keys.keys().filter(|k| !new.keys.contains_key(*k)) {
+            writes.push(Write::Delete(entry_key(keyspace, def, key, id)));
+        }
+
+        for (claim, values) in &new.claims {
+            if old.claims.contains_key(claim) {
                 continue;
             }
-            match get(tx, &entry).await? {
-                None => writes.push(Write::Set(entry, owner_value(id))),
-                Some(value) => {
-                    let owner = owner_of(&value)?;
-                    if &owner == id {
-                        continue;
-                    }
-                    let owner_has_key = match collection.get(tx, &owner).await? {
-                        Some(stored) => extract(def, &stored.doc)?.keys.contains_key(key),
-                        None => false,
-                    };
-                    if owner_has_key {
-                        return Err(IndexError::DuplicateKey {
-                            index: def.id,
-                            name: def.name.clone(),
-                            values: def
-                                .fields
-                                .iter()
-                                .map(|f| f.path.clone())
-                                .zip(values.iter().cloned())
-                                .collect(),
-                            existing: owner,
-                        }
-                        .into());
-                    }
-                    // Stale: take it over.
-                    writes.push(Write::Set(entry, owner_value(id)));
+            let duplicate = |existing| IndexError::DuplicateKey {
+                index: def.id,
+                name: def.name.clone(),
+                values: def
+                    .fields
+                    .iter()
+                    .map(|f| f.path.clone())
+                    .zip(values.iter().cloned())
+                    .collect(),
+                existing,
+            };
+            match claimed(collection, tx, def, claim, id).await? {
+                Claimed::By(other) => return Err(duplicate(other).into()),
+                Claimed::Own => {}
+                Claimed::Free => {
+                    writes.push(Write::Set(claim_key(keyspace, def, claim), owner_value(id)))
+                }
+            }
+            if let Some(with) = new.also_clashes.get(claim) {
+                if let Claimed::By(other) = claimed(collection, tx, def, with, id).await? {
+                    return Err(duplicate(other).into());
                 }
             }
         }
-
-        for key in old_keys.keys() {
-            if new_keys.contains_key(key) {
-                continue;
-            }
-            let entry = entry_key(keyspace, def, key, id);
-            if !def.options.unique {
-                writes.push(Write::Delete(entry));
-                continue;
-            }
-            // Only this document's own entry: another document may have
-            // taken the key over.
-            if let Some(value) = get(tx, &entry).await? {
+        for claim in old.claims.keys().filter(|c| !new.claims.contains_key(*c)) {
+            // Only this document's own: another may have taken it over.
+            let key = claim_key(keyspace, def, claim);
+            if let Some(value) = get(tx, &key).await? {
                 if &owner_of(&value)? == id {
-                    writes.push(Write::Delete(entry));
+                    writes.push(Write::Delete(key));
                 }
             }
         }
@@ -292,7 +334,8 @@ async fn plan(
 /// First removes any index a dead build or drop left behind (anything not
 /// `Ready`). Then compares the spec with the `Ready` indexes by name and by
 /// key: an identical one is [`CreateIndex::AlreadyExists`], a partial match
-/// [`CreateIndex::Clash`], and neither writes anything.
+/// [`CreateIndex::Clash`], and neither writes anything. An identical one of
+/// another [`encoding::FORMAT`] is removed, and built again.
 ///
 /// If the build fails (a [`IndexError::DuplicateKey`] between two existing
 /// documents, say), the index is removed and the error returned.
@@ -328,7 +371,10 @@ pub(crate) async fn create(
         (Some(n), Some(k))
             if n.id == k.id && n.kind == definition::ORDERED && n.options == spec.options =>
         {
-            return Ok(CreateIndex::AlreadyExists(n.id))
+            if n.format == encoding::FORMAT {
+                return Ok(CreateIndex::AlreadyExists(n.id));
+            }
+            remove(store, keyspace, n.id).await?;
         }
         _ => {
             return Ok(CreateIndex::Clash {
@@ -523,20 +569,23 @@ async fn remove(store: &dyn KeyValueStore, keyspace: &Keyspace, id: IndexId) -> 
     }
 }
 
-/// Deletes an index's entries and definition in `tx`. Returns whether it
+/// Deletes an index's entries, claims and definition in `tx`. Returns whether it
 /// had a definition.
 pub(crate) async fn delete(tx: &dyn Tx, keyspace: &Keyspace, id: IndexId) -> Result<bool, Error> {
-    let mut iter = tx
-        .new_prefix_iterator(&keyspace.index_entries_prefix(id))
-        .await?;
     let mut keys = vec![];
-    while iter.next().await {
-        keys.push(iter.item().expect("item after next()").key().to_vec());
-    }
-    let failed = iter.err().cloned();
-    iter.close().await?;
-    if let Some(e) = failed {
-        return Err(e.into());
+    for prefix in [
+        keyspace.index_entries_prefix(id),
+        keyspace.index_claims_prefix(id),
+    ] {
+        let mut iter = tx.new_prefix_iterator(&prefix).await?;
+        while iter.next().await {
+            keys.push(iter.item().expect("item after next()").key().to_vec());
+        }
+        let failed = iter.err().cloned();
+        iter.close().await?;
+        if let Some(e) = failed {
+            return Err(e.into());
+        }
     }
     for key in &keys {
         tx.delete(key)?;
@@ -676,7 +725,15 @@ pub(crate) mod tests {
 
     /// Every entry of index `idx`: key bytes (after the prefix) and value.
     async fn entries(store: &dyn KeyValueStore, idx: IndexId) -> Vec<(Vec<u8>, Vec<u8>)> {
-        let prefix = collection().keyspace().index_entries_prefix(idx);
+        under(store, collection().keyspace().index_entries_prefix(idx)).await
+    }
+
+    /// As [`entries`], of a unique index's claims.
+    async fn claims(store: &dyn KeyValueStore, idx: IndexId) -> Vec<(Vec<u8>, Vec<u8>)> {
+        under(store, collection().keyspace().index_claims_prefix(idx)).await
+    }
+
+    async fn under(store: &dyn KeyValueStore, prefix: Vec<u8>) -> Vec<(Vec<u8>, Vec<u8>)> {
         let tx = store.begin(false, TxIsolation::Snapshot).await.unwrap();
         let mut iter = tx.new_prefix_iterator(&prefix).await.unwrap();
         let mut out = vec![];
@@ -689,9 +746,9 @@ pub(crate) mod tests {
         out
     }
 
-    /// The owners of a unique index's entries, in key order.
+    /// The owners of a unique index's claims, in key order.
     async fn owners(store: &dyn KeyValueStore, idx: IndexId) -> Vec<DocumentId> {
-        entries(store, idx)
+        claims(store, idx)
             .await
             .iter()
             .map(|(_, v)| owner_of(v).unwrap())
@@ -774,10 +831,10 @@ pub(crate) mod tests {
             let c = collection();
             let idx = created(&c, store, spec("u", &["k"], true)).await;
             insert(store, "a", doc! {"k": 1}).await.unwrap();
-            // Make a's entry stale: a no longer has the key, but the entry
-            // still names it (as a crash between versions might leave it).
-            let (key, value) = entries(store, idx).await.remove(0);
-            let entry = [c.keyspace().index_entries_prefix(idx), key].concat();
+            // Make a's claim stale: a no longer makes it, but it still names
+            // a (as a crash between versions might leave it).
+            let (key, value) = claims(store, idx).await.remove(0);
+            let entry = [c.keyspace().index_claims_prefix(idx), key].concat();
             put(store, "a", doc! {"k": 2}).await.unwrap();
             {
                 let entry = entry.clone();
@@ -787,14 +844,14 @@ pub(crate) mod tests {
                 .await
                 .unwrap();
             }
-            // b takes the stale entry over.
+            // b takes the stale claim over.
             insert(store, "b", doc! {"k": 1}).await.unwrap();
             assert_eq!(owners(store, idx).await, vec![id("b"), id("a")], "{name}");
-            // A document that never owned it can't remove b's entry.
+            // A document that never owned it can't remove b's claim.
             delete(store, "a").await.unwrap();
             assert_eq!(owners(store, idx).await, vec![id("b")], "{name}");
-            // A stale entry pointing at a deleted document is taken over too.
             delete(store, "b").await.unwrap();
+            assert!(claims(store, idx).await.is_empty(), "{name}");
             assert!(entries(store, idx).await.is_empty(), "{name}");
         }
     }
@@ -988,6 +1045,7 @@ pub(crate) mod tests {
             assert!(is_dup(r.map(|_| ()), "a"), "{name}");
             assert!(definitions(store).await.is_empty(), "{name}");
             assert!(entries(store, 1).await.is_empty(), "{name}");
+            assert!(claims(store, 1).await.is_empty(), "{name}");
             // Writes are unaffected; the id isn't reused.
             insert(store, "d", doc! {"k": 1}).await.unwrap();
             delete(store, "c").await.unwrap();
@@ -1036,6 +1094,106 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn partly_missing_documents_clash_with_later_nulls_and_in_builds() {
+        let partly = doc! {"a": [{"b": 1}, 5]};
+        for (name, store, _dir) in stores().await {
+            let store = &*store;
+            let c = collection();
+            let idx = created(&c, store, spec("u", &["a.b"], true)).await;
+            insert(store, "null", doc! {}).await.unwrap();
+            // Accepted after the null, not before it.
+            insert(store, "partly", partly.clone()).await.unwrap();
+            assert!(is_dup(
+                insert(store, "again", doc! {"a": [{"b": 2}, 5]}).await,
+                "partly"
+            ));
+            // Each can still be written with the claims it has.
+            put(store, "null", doc! {"x": 1}).await.unwrap();
+            let mut more = partly.clone();
+            more.insert("x", 1);
+            put(store, "partly", more).await.unwrap();
+            delete(store, "null").await.unwrap();
+            assert!(
+                is_dup(insert(store, "null", doc! {}).await, "partly"),
+                "{name}"
+            );
+            put(store, "partly", doc! {"a": {"b": 1}}).await.unwrap();
+            insert(store, "null", doc! {}).await.unwrap();
+            assert_eq!(claims(store, idx).await.len(), 2, "{name}");
+
+            // A build refuses the pair in either order.
+            put(store, "partly", partly.clone()).await.unwrap();
+            let build = |n: &str| spec(n, &["a.b"], true);
+            let gates = CatalogGates::new();
+            let gate = gates.write(c.keyspace()).await;
+            let tx = store.begin(true, TxIsolation::Snapshot).await.unwrap();
+            c.drop_index(&*tx, &gate, idx).await.unwrap();
+            tx.commit().await.unwrap();
+            drop(gate);
+            let r = create(&c, store, build("u2")).await;
+            assert!(is_dup(r.map(|_| ()), "null"), "{name}");
+            delete(store, "null").await.unwrap();
+            insert(store, "z", doc! {}).await.unwrap();
+            let r = create(&c, store, build("u3")).await;
+            assert!(is_dup(r.map(|_| ()), "partly"), "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_index_of_another_format_is_refused_until_rebuilt() {
+        for (name, store, _dir) in stores().await {
+            let store = &*store;
+            let c = collection();
+            let idx = created(&c, store, spec("u", &["k"], true)).await;
+            insert(store, "a", doc! {"k": 1}).await.unwrap();
+            let mut def = definitions(store).await.remove(0);
+            def.format = 1;
+            let key = c.keyspace().index_definition_key(idx);
+            let value = def.encode().unwrap();
+            write(store, move |tx| {
+                Box::pin(async move { Ok(tx.set(Entry::new(key, value))?) })
+            })
+            .await
+            .unwrap();
+            let outdated = |r: Result<(), Error>| {
+                matches!(r, Err(Error::Index(IndexError::OutdatedFormat { .. })))
+            };
+            assert!(outdated(insert(store, "b", doc! {"k": 2}).await), "{name}");
+            assert!(outdated(delete(store, "a").await), "{name}");
+            let tx = store.begin(false, TxIsolation::Snapshot).await.unwrap();
+            let scan = c
+                .index_scan(
+                    &*tx,
+                    IndexScanSpec {
+                        index: idx,
+                        bounds: IndexBounds::all(1),
+                        resume_after: None,
+                        direction: ScanDirection::Forward,
+                    },
+                )
+                .await;
+            assert!(outdated(scan.map(|_| ())), "{name}");
+            // The documents are still there.
+            assert!(c.get(&*tx, &id("a")).await.unwrap().is_some(), "{name}");
+            tx.discard();
+            // A different index of that name is still a clash.
+            assert!(matches!(
+                create(&c, store, spec("u", &["j"], true)).await.unwrap(),
+                CreateIndex::Clash { .. }
+            ));
+            // The same one is rebuilt.
+            let rebuilt = created(&c, store, spec("u", &["k"], true)).await;
+            assert!(rebuilt > idx, "{name}");
+            assert!(entries(store, idx).await.is_empty(), "{name}");
+            assert!(
+                is_dup(insert(store, "b", doc! {"k": 1}).await, "a"),
+                "{name}"
+            );
+            insert(store, "b", doc! {"k": 2}).await.unwrap();
+        }
+    }
+
+    #[tokio::test]
     async fn drop_index_removes_entries_and_definition() {
         for (name, store, _dir) in stores().await {
             let store = &*store;
@@ -1051,7 +1209,9 @@ pub(crate) mod tests {
             tx.commit().await.unwrap();
             drop(gate);
             assert!(entries(store, idx).await.is_empty(), "{name}");
+            assert!(claims(store, idx).await.is_empty(), "{name}");
             assert_eq!(entries(store, kept).await.len(), 1, "{name}");
+            assert_eq!(claims(store, kept).await.len(), 1, "{name}");
             let defs = definitions(store).await;
             assert_eq!(
                 defs.iter().map(|d| d.id).collect::<Vec<_>>(),

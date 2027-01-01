@@ -10,7 +10,7 @@
 //! # Shape
 //!
 //! Fields before the last bounded one must hold only points (one value
-//! each, or the empty array entry), and fields after it must be
+//! each), and fields after it must be
 //! [`FieldBounds::all`]. The key ranges are then the cross product of the
 //! leading fields' points with the last bounded field's intervals. Other
 //! bounds are [`Error::UnsupportedBounds`].
@@ -115,9 +115,6 @@ pub enum Endpoint {
     StartOf(TypeClass),
     /// Above every value of the class.
     EndOf(TypeClass),
-    /// The entry of a field holding an empty array (which sorts below every
-    /// value). Inclusive.
-    EmptyArray,
     /// Below everything.
     Min,
     /// Above everything.
@@ -146,14 +143,6 @@ impl Interval {
         }
     }
 
-    /// Just the entry of a field holding an empty array.
-    pub fn empty_array() -> Self {
-        Self {
-            start: Endpoint::EmptyArray,
-            end: Endpoint::EmptyArray,
-        }
-    }
-
     /// Every key.
     pub fn all() -> Self {
         Self {
@@ -162,10 +151,9 @@ impl Interval {
         }
     }
 
-    /// Whether this is one value, or the empty array entry.
+    /// Whether this is one value.
     pub fn is_point(&self) -> Result<bool, Error> {
         Ok(match (&self.start, &self.end) {
-            (Endpoint::EmptyArray, Endpoint::EmptyArray) => true,
             (
                 Endpoint::Value {
                     value: a,
@@ -304,8 +292,6 @@ impl Position {
             }
             Endpoint::StartOf(class) => (vec![class.tag()], Side::Before),
             Endpoint::EndOf(class) => (vec![class.tag()], Side::After),
-            Endpoint::EmptyArray if lower => (vec![tag::EMPTY_ARRAY], Side::Before),
-            Endpoint::EmptyArray => (vec![tag::EMPTY_ARRAY], Side::After),
             Endpoint::Min => (vec![], Side::Before),
             Endpoint::Max => (vec![], Side::After),
         };
@@ -498,7 +484,6 @@ impl std::fmt::Display for Endpoint {
             Endpoint::Value { value, .. } => write!(f, "{value}"),
             Endpoint::StartOf(c) => write!(f, "start of {}", c.name()),
             Endpoint::EndOf(c) => write!(f, "end of {}", c.name()),
-            Endpoint::EmptyArray => f.write_str("empty array"),
             Endpoint::Min => f.write_str("MinKey"),
             Endpoint::Max => f.write_str("MaxKey"),
         }
@@ -548,7 +533,7 @@ mod tests {
             },
             multikey: vec![false; fields.len()],
             state: IndexState::Ready,
-            format: 1,
+            format: crate::index::encoding::FORMAT,
         }
     }
 
@@ -596,20 +581,19 @@ mod tests {
     }
 
     #[test]
-    fn ranges_within_a_class_points_and_the_empty_array_entry() {
+    fn ranges_within_a_class_and_points() {
         for dir in [Direction::Asc, Direction::Desc] {
             let d = def(&[("a", dir)]);
             let one = |i: Interval| matching(&d, vec![FieldBounds::new(vec![i])], &docs());
             assert_eq!(one(gt(5)), [3, 4, 9], "{dir:?}");
             assert_eq!(one(lte(5)), [1, 2, 9], "{dir:?}");
             assert_eq!(one(Interval::point(Bson::Double(5.0))), [2], "{dir:?}");
-            // Missing is keyed as null.
-            assert_eq!(one(Interval::point(Bson::Null)), [6, 7], "{dir:?}");
-            assert_eq!(one(Interval::empty_array()), [8], "{dir:?}");
+            // Missing and an empty array are keyed as null.
+            assert_eq!(one(Interval::point(Bson::Null)), [6, 7, 8], "{dir:?}");
             assert_eq!(
                 one(Interval::point(Bson::Array(vec![]))),
                 [10],
-                "an element that is [] is not the empty array entry ({dir:?})"
+                "an element that is [] is not an empty array ({dir:?})"
             );
             assert_eq!(
                 one(range(
@@ -632,7 +616,7 @@ mod tests {
                     vec![FieldBounds::new(vec![gt(9), Interval::point(Bson::Null)])],
                     &docs()
                 ),
-                [4, 6, 7, 9],
+                [4, 6, 7, 8, 9],
                 "{dir:?}"
             );
             assert_eq!(
