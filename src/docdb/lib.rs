@@ -20,6 +20,8 @@
 //! * [`projection`]: which fields a read returns.
 //! * [`update`]: how an update changes a document.
 //! * [`cursor`]: server-side cursors.
+//! * [`transaction`]: transactions over several commands.
+//! * [`write_concern`]: when a write is acknowledged.
 //! * [`namespace`]: how databases, collections and `_id`s map to keys.
 //! * [`listener`]: the Tokio TCP listener and its shutdown handling.
 //! * [`oid`]: generating and parsing ObjectIds.
@@ -45,7 +47,9 @@ pub mod projection;
 pub mod sort;
 #[cfg(test)]
 mod test_values;
+pub mod transaction;
 pub mod update;
 pub mod wire;
+pub mod write_concern;
 
 pub use listener::DocDbListener;

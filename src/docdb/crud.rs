@@ -49,6 +49,14 @@
 //! Every write command holds its collection's read gate
 //! ([`Context::gates`]) for its whole run, reruns included, so no index is
 //! built or dropped under it.
+//!
+//! # In a client's transaction
+//!
+//! The same commands run in a transaction the client opened (see
+//! [`crate::transaction`]) by way of [`CommandTx`], whose `commit` and
+//! `discard` then do nothing: the transaction ends when the client, or an
+//! error, ends it. The gates are the transaction's to hold, and nothing is
+//! rerun.
 
 use std::collections::{HashSet, VecDeque};
 
@@ -57,7 +65,7 @@ use document::path::{resolve, Found};
 use document::{
     Collection, DocumentId, EntryPosition, IndexScan, IndexScanSpec, Scan, ScanSpec, Stored,
 };
-use kv::kv::{Tx, TxIsolation};
+use kv::kv::Tx;
 
 use crate::command::{Command, Context, MAX_WRITE_BATCH_SIZE};
 use crate::cursor::{CursorSource, CursorState, Passed, ReadCursor, Resume};
@@ -68,6 +76,7 @@ use crate::namespace::{encode_id, prepare_insert, Namespace};
 use crate::plan::{self, Access, Branch, Hint, IndexPlan, Plan};
 use crate::projection::{project_all, Projection};
 use crate::sort::{compare_values, SortSpec};
+use crate::transaction::{write_gate, CommandTx, Transaction};
 use crate::update::Update;
 use crate::wire::MAX_BSON_OBJECT_SIZE;
 
@@ -194,15 +203,19 @@ pub(crate) async fn plan_read(
 }
 
 pub async fn find(ctx: &Context, cmd: Command<'_>) -> Result<Document, CommandError> {
-    run_find(ctx, FindCommand::parse(cmd)?).await
+    run_find(ctx, cmd.transaction, FindCommand::parse(cmd)?).await
 }
 
 /// Runs a parsed `find` (or an `aggregate` that is one): its first batch,
 /// and a cursor if more may follow.
-pub(crate) async fn run_find(ctx: &Context, find: FindCommand) -> Result<Document, CommandError> {
+pub(crate) async fn run_find(
+    ctx: &Context,
+    transaction: Option<&Transaction>,
+    find: FindCommand,
+) -> Result<Document, CommandError> {
     let ns = find.ns.clone();
     let collection = ctx.collection(&ns);
-    let tx = ctx.store.begin(false, TxIsolation::Snapshot).await?;
+    let tx = CommandTx::begin(ctx, transaction, false).await?;
     let read = async {
         let Some(plan) = plan_find(&*tx, &collection, &find).await? else {
             return Ok(None);
@@ -268,6 +281,7 @@ pub(crate) async fn run_find(ctx: &Context, find: FindCommand) -> Result<Documen
                     source: CursorSource::Sorted(buffer),
                     remaining: None,
                     projection,
+                    transaction: transaction.map(Transaction::id),
                 })
             };
             return Ok(cursor_reply(id, &ns, "firstBatch", docs));
@@ -290,6 +304,7 @@ pub(crate) async fn run_find(ctx: &Context, find: FindCommand) -> Result<Documen
                 })),
                 remaining,
                 projection,
+                transaction: transaction.map(Transaction::id),
             })
         }
         _ => 0,
@@ -323,7 +338,7 @@ pub async fn distinct(ctx: &Context, cmd: Command<'_>) -> Result<Document, Comma
     let hint = body.get("hint").map(Hint::parse).transpose()?;
 
     let collection = ctx.collection(&ns);
-    let tx = ctx.store.begin(false, TxIsolation::Snapshot).await?;
+    let tx = CommandTx::begin(ctx, cmd.transaction, false).await?;
     let read = async {
         let mut values = vec![];
         let Some(plan) = plan_read(&*tx, &collection, &filter, None, hint.as_ref()).await? else {
@@ -408,12 +423,15 @@ pub async fn get_more(ctx: &Context, cmd: Command<'_>) -> Result<Document, Comma
     let collection_name = string_field(body, "collection")?;
     let batch_size = non_negative(body, "batchSize")?.filter(|n| *n > 0);
 
-    let mut state = ctx.cursors.take(id).ok_or_else(|| {
-        CommandError::new(
-            ErrorCode::CursorNotFound,
-            format!("cursor id {id} not found"),
-        )
-    })?;
+    let mut state = ctx
+        .cursors
+        .take(id, cmd.transaction.map(Transaction::id))
+        .ok_or_else(|| {
+            CommandError::new(
+                ErrorCode::CursorNotFound,
+                format!("cursor id {id} not found"),
+            )
+        })?;
     if state.ns.db != cmd.db || state.ns.collection != collection_name {
         let ns = state.ns.full_name();
         ctx.cursors.restore(id, state);
@@ -429,7 +447,7 @@ pub async fn get_more(ctx: &Context, cmd: Command<'_>) -> Result<Document, Comma
     if let Some(cursor) = cursor {
         let collection = ctx.collection(&state.ns);
         let read = async {
-            let tx = ctx.store.begin(false, TxIsolation::Snapshot).await?;
+            let tx = CommandTx::begin(ctx, cmd.transaction, false).await?;
             let next = read_next(&*tx, &collection, &state, cursor, batch_size).await;
             tx.discard();
             next
@@ -663,10 +681,10 @@ pub async fn insert(ctx: &Context, cmd: Command<'_>) -> Result<Document, Command
         .collect();
 
     let collection = ctx.collection(&ns);
-    let _gate = ctx.gates.read(collection.keyspace()).await;
+    let _gate = write_gate(ctx, cmd.transaction, collection.keyspace()).await?;
     let mut attempt = 0;
     loop {
-        let tx = ctx.store.begin(true, TxIsolation::Snapshot).await?;
+        let tx = CommandTx::begin(ctx, cmd.transaction, true).await?;
         // Inserting creates the collection, so it exists even once emptied.
         let written = match collection.create(&*tx).await {
             Ok(_) => insert_all(&*tx, &collection, &ns, &prepared, ordered).await,
@@ -740,10 +758,10 @@ pub async fn delete(ctx: &Context, cmd: Command<'_>) -> Result<Document, Command
         .collect();
 
     let collection = ctx.collection(&ns);
-    let _gate = ctx.gates.read(collection.keyspace()).await;
+    let _gate = write_gate(ctx, cmd.transaction, collection.keyspace()).await?;
     let mut attempt = 0;
     loop {
-        let tx = ctx.store.begin(true, TxIsolation::Snapshot).await?;
+        let tx = CommandTx::begin(ctx, cmd.transaction, true).await?;
         let deleted = delete_all(&*tx, &collection, &ns, &statements, ordered).await;
         let (n, errors) = match deleted {
             Ok(deleted) => deleted,
@@ -887,16 +905,27 @@ pub async fn update(ctx: &Context, cmd: Command<'_>) -> Result<Document, Command
         .collect();
 
     let collection = ctx.collection(&ns);
-    let _gate = ctx.gates.read(collection.keyspace()).await;
+    let _gate = write_gate(ctx, cmd.transaction, collection.keyspace()).await?;
     let mut attempt = 0;
     loop {
-        let tx = ctx.store.begin(true, TxIsolation::Snapshot).await?;
+        let tx = CommandTx::begin(ctx, cmd.transaction, true).await?;
         let outcome = match update_all(&*tx, &collection, &ns, &statements, ordered).await {
             Ok(Ok(outcome)) => outcome,
             Ok(Err(Partial { index, error })) => {
                 // Statement `index` failed part-way: rerun without it. Each
                 // rerun fails one more statement, so this ends.
                 tx.discard();
+                if cmd.transaction.is_some() {
+                    // A client's transaction can't be rerun from here, nor
+                    // the part undone: the error aborts it, so nothing of
+                    // the command stays.
+                    return Ok(doc! {
+                        "n": 0,
+                        "nModified": 0,
+                        "writeErrors": [error],
+                        "ok": 1,
+                    });
+                }
                 statements[index] = Err(error);
                 continue;
             }
@@ -1234,10 +1263,10 @@ pub async fn find_and_modify(ctx: &Context, cmd: Command<'_>) -> Result<Document
     };
 
     let collection = ctx.collection(&ns);
-    let _gate = ctx.gates.read(collection.keyspace()).await;
+    let _gate = write_gate(ctx, cmd.transaction, collection.keyspace()).await?;
     let mut attempt = 0;
     loop {
-        let tx = ctx.store.begin(true, TxIsolation::Snapshot).await?;
+        let tx = CommandTx::begin(ctx, cmd.transaction, true).await?;
         let modified = modify_one(
             &*tx,
             &collection,
@@ -2090,6 +2119,7 @@ mod sort_tests {
             db: "d",
             body: &body,
             sequences: &[],
+            transaction: None,
         };
         command::run(ctx, &mut conn, cmd).await
     }
@@ -2213,6 +2243,7 @@ mod plan_tests {
             db: "d",
             body: &body,
             sequences: &[],
+            transaction: None,
         };
         command::run(ctx, &mut conn, cmd).await
     }

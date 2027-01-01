@@ -8,6 +8,9 @@
 //! ```
 //!
 //! Drivers read `code` only as a BSON int32, so it is always written as one.
+//! An error in a transaction may also carry `errorLabels`, an array of
+//! strings, which tell the driver what it may retry (see
+//! [`crate::transaction`]).
 
 use bson::{doc, Document};
 
@@ -19,6 +22,10 @@ pub enum ErrorCode {
     BadValue,
     /// A command field of the wrong BSON type.
     TypeMismatch,
+    /// Something this server doesn't do as it is set up.
+    IllegalOperation,
+    /// A transaction waited too long for a collection's gate.
+    LockTimeout,
     NamespaceNotFound,
     /// A sort needed more memory than it is allowed.
     QueryExceededMemoryLimitNoDiskUseAllowed,
@@ -26,6 +33,16 @@ pub enum ErrorCode {
     CommandNotFound,
     /// The store is closing.
     ShutdownInProgress,
+    /// A write lost a conflict to a concurrent one, and wasn't applied.
+    WriteConflict,
+    /// A transaction number older than the session's latest.
+    TransactionTooOld,
+    /// The transaction isn't open: it never started, or it was aborted.
+    NoSuchTransaction,
+    /// The transaction can't be aborted: it has committed.
+    TransactionCommitted,
+    /// A command that can't run in a transaction.
+    OperationNotSupportedInTransaction,
     /// A write's outcome couldn't be confirmed in time; it may or may not
     /// have been applied.
     ExceededTimeLimit,
@@ -42,12 +59,19 @@ impl ErrorCode {
             ErrorCode::InternalError => 1,
             ErrorCode::BadValue => 2,
             ErrorCode::TypeMismatch => 14,
+            ErrorCode::IllegalOperation => 20,
+            ErrorCode::LockTimeout => 24,
             ErrorCode::NamespaceNotFound => 26,
             ErrorCode::QueryExceededMemoryLimitNoDiskUseAllowed => 292,
             ErrorCode::CursorNotFound => 43,
             ErrorCode::CommandNotFound => 59,
             ErrorCode::ShutdownInProgress => 91,
+            ErrorCode::WriteConflict => 112,
+            ErrorCode::TransactionTooOld => 225,
+            ErrorCode::NoSuchTransaction => 251,
+            ErrorCode::TransactionCommitted => 256,
             ErrorCode::ExceededTimeLimit => 262,
+            ErrorCode::OperationNotSupportedInTransaction => 263,
             ErrorCode::NotWritablePrimary => 10107,
             ErrorCode::DuplicateKey => 11000,
         }
@@ -58,6 +82,8 @@ impl ErrorCode {
             ErrorCode::InternalError => "InternalError",
             ErrorCode::BadValue => "BadValue",
             ErrorCode::TypeMismatch => "TypeMismatch",
+            ErrorCode::IllegalOperation => "IllegalOperation",
+            ErrorCode::LockTimeout => "LockTimeout",
             ErrorCode::NamespaceNotFound => "NamespaceNotFound",
             ErrorCode::QueryExceededMemoryLimitNoDiskUseAllowed => {
                 "QueryExceededMemoryLimitNoDiskUseAllowed"
@@ -65,9 +91,34 @@ impl ErrorCode {
             ErrorCode::CursorNotFound => "CursorNotFound",
             ErrorCode::CommandNotFound => "CommandNotFound",
             ErrorCode::ShutdownInProgress => "ShutdownInProgress",
+            ErrorCode::WriteConflict => "WriteConflict",
+            ErrorCode::TransactionTooOld => "TransactionTooOld",
+            ErrorCode::NoSuchTransaction => "NoSuchTransaction",
+            ErrorCode::TransactionCommitted => "TransactionCommitted",
+            ErrorCode::OperationNotSupportedInTransaction => "OperationNotSupportedInTransaction",
             ErrorCode::ExceededTimeLimit => "ExceededTimeLimit",
             ErrorCode::NotWritablePrimary => "NotWritablePrimary",
             ErrorCode::DuplicateKey => "DuplicateKey",
+        }
+    }
+}
+
+/// What a driver may do about an error in a transaction
+/// (`mongo/papertrail/research/06-error-response-structure.md`, 2.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorLabel {
+    /// Nothing was applied: the whole transaction can be run again.
+    TransientTransaction,
+    /// The transaction may or may not have committed: the commit can be sent
+    /// again, but the transaction must not be run again.
+    UnknownCommitResult,
+}
+
+impl ErrorLabel {
+    pub fn name(self) -> &'static str {
+        match self {
+            ErrorLabel::TransientTransaction => "TransientTransactionError",
+            ErrorLabel::UnknownCommitResult => "UnknownTransactionCommitResult",
         }
     }
 }
@@ -79,6 +130,7 @@ impl ErrorCode {
 pub struct CommandError {
     pub code: ErrorCode,
     pub message: String,
+    pub label: Option<ErrorLabel>,
 }
 
 impl CommandError {
@@ -86,17 +138,27 @@ impl CommandError {
         Self {
             code,
             message: message.into(),
+            label: None,
         }
+    }
+
+    pub fn with_label(mut self, label: ErrorLabel) -> Self {
+        self.label = Some(label);
+        self
     }
 
     /// The `ok: 0` reply document.
     pub fn to_document(&self) -> Document {
-        doc! {
+        let mut reply = doc! {
             "ok": 0,
             "errmsg": &self.message,
             "code": self.code.code(),
             "codeName": self.code.name(),
+        };
+        if let Some(label) = self.label {
+            reply.insert("errorLabels", [label.name()]);
         }
+        reply
     }
 }
 
@@ -107,7 +169,8 @@ impl From<kv::kv::Error> for CommandError {
             Kv::Fenced => ErrorCode::NotWritablePrimary,
             Kv::DbClosed => ErrorCode::ShutdownInProgress,
             Kv::Timeout => ErrorCode::ExceededTimeLimit,
-            Kv::Conflict | Kv::KeyNotFound | Kv::Undefined => ErrorCode::InternalError,
+            Kv::Conflict => ErrorCode::WriteConflict,
+            Kv::KeyNotFound | Kv::Undefined => ErrorCode::InternalError,
         };
         CommandError::new(code, e.to_string())
     }

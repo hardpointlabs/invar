@@ -10,12 +10,17 @@
 //! * if write X was acknowledged before write Y was sent, and Y survived,
 //!   then X survived: the survivors are a prefix of the writes, in every
 //!   order the client could observe, with no hole;
-//! * at `AckLevel::Durable`, every acknowledged write survived;
+//! * at `AckLevel::Durable`, or if the client asked for it with its write
+//!   concern, every acknowledged write survived;
 //! * insertion numbers: none is 0 or repeats, each client's increase with
 //!   the order it inserted in, the counter's high-water mark is above them
 //!   all, and a new insert takes a number above them all.
 //!
 //! With one client that means the survivors are exactly writes `0..k`.
+//!
+//! Transactions are crashed too: a client that lost the reply to its commit
+//! sends it again to the next process, whose answer must say whether the
+//! transaction's writes are there, all of them or none.
 //!
 //! Every case sets `document.insertion.block_size` small, so that the
 //! insertion number counter reserves a block every few inserts.
@@ -52,6 +57,9 @@ const COLLECTION: &str = "c";
 const BLOCK_SIZE: &str = "document.insertion.block_size=return(5)";
 /// Each client's `_id`s start at `client * ID_STRIDE`.
 const ID_STRIDE: i64 = 1_000_000;
+/// What acknowledges a write: the store's level, or for "journaled" a
+/// buffered store and `writeConcern: {j: true}`.
+const ACK_LEVELS: [&str; 3] = ["buffered", "durable", "journaled"];
 
 #[derive(Clone, Copy, Debug)]
 enum Backend {
@@ -124,7 +132,11 @@ fn start_child(backend: Backend, ack: &str, dir: &Path, failpoints: &str) -> (Ch
         .env(CHILD, format!("{} {ack} {}", backend.name(), dir.display()))
         .env("FAILPOINTS", failpoints)
         // Durable acknowledgements wait for a WAL flush; keep them short.
-        .env("SLATEDB_FLUSH_INTERVAL", "5ms")
+        // Those a write concern asks for must not depend on it.
+        .env(
+            "SLATEDB_FLUSH_INTERVAL",
+            if ack == "journaled" { "60s" } else { "5ms" },
+        )
         .env("RUST_LOG", "error")
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -198,10 +210,12 @@ struct Write_ {
 /// `acks` counts the acknowledgements, across clients.
 fn write_until_crash(
     port: u16,
+    ack: &str,
     clients: i64,
     per_client: i64,
     acks: Arc<AtomicU64>,
 ) -> BTreeMap<i64, Write_> {
+    let journaled = ack == "journaled";
     let clock = Arc::new(AtomicU64::new(0));
     // Every client connects before any writes, so none finds the child gone.
     let connected: Vec<_> = (0..clients).map(|_| Client::connect(port)).collect();
@@ -226,10 +240,14 @@ fn write_until_crash(
                     let reply = client.command(&doc! {
                         "insert": COLLECTION,
                         "documents": [{ "_id": id, "seq": seq }],
+                        "writeConcern": { "j": journaled },
                         "$db": DB,
                     });
                     match reply {
-                        Ok(r) if matches!(r.get_i32("n"), Ok(1)) => {
+                        Ok(r)
+                            if matches!(r.get_i32("n"), Ok(1))
+                                && !r.contains_key("writeConcernError") =>
+                        {
                             let acked_at = clock.fetch_add(1, Ordering::SeqCst);
                             writes.get_mut(&id).unwrap().acked_at = Some(acked_at);
                             acks.fetch_add(1, Ordering::SeqCst);
@@ -340,7 +358,7 @@ fn crash_once(backend: Backend, ack: &str, crash: &Crash, clients: i64, per_clie
         }
         Crash::At(_) => None,
     };
-    let writes = write_until_crash(port, clients, per_client, acks);
+    let writes = write_until_crash(port, ack, clients, per_client, acks);
     done.store(true, Ordering::SeqCst);
     if let Some(killer) = killer {
         killer.join().unwrap();
@@ -387,7 +405,7 @@ fn crash_once(backend: Backend, ack: &str, crash: &Crash, clients: i64, per_clie
             }
         }
     }
-    if ack == "durable" {
+    if ack != "buffered" {
         for (id, w) in &writes {
             if w.acked_at.is_some() {
                 assert!(
@@ -465,7 +483,7 @@ fn cases() -> Vec<Crash> {
 }
 
 fn run(backend: Backend, extra: &[Crash]) {
-    for ack in ["buffered", "durable"] {
+    for ack in ACK_LEVELS {
         for crash in cases().iter().chain(extra) {
             crash_once(backend, ack, crash, 1, 60);
             crash_once(backend, ack, crash, 4, 30);
@@ -495,4 +513,132 @@ fn slatedb_loses_only_the_most_recent_writes() {
         ),
     ];
     run(Backend::Slate, &wal);
+}
+
+/// Adds the fields of transaction `number` to a command.
+fn in_transaction(mut body: Document, number: i64) -> Document {
+    let id = bson::Binary {
+        subtype: bson::spec::BinarySubtype::Uuid,
+        bytes: vec![7; 16],
+    };
+    body.insert("lsid", doc! { "id": id });
+    body.insert("txnNumber", number);
+    body.insert("autocommit", false);
+    body
+}
+
+/// The `_id`s in one of the transactions' collections.
+fn ids(client: &mut Client, collection: &str) -> BTreeSet<i64> {
+    let reply = client
+        .command(&doc! { "find": collection, "$db": DB })
+        .unwrap();
+    let cursor = reply.get_document("cursor").unwrap();
+    assert_eq!(cursor.get_i64("id").unwrap(), 0, "one batch holds them all");
+    let docs = cursor.get_array("firstBatch").unwrap();
+    docs.iter()
+        .map(|d| d.as_document().unwrap().get_i64("_id").unwrap())
+        .collect()
+}
+
+/// One crash of a client that runs transactions, each inserting one document
+/// into each of two collections. Then the commit without a reply is sent
+/// again to a new process on the same store.
+fn crash_transactions(backend: Backend, ack: &str, crash: &str) {
+    let what = format!("{} ack={ack} {crash}", backend.name());
+    let dir = tempfile::tempdir().unwrap();
+    let (mut child, port) = start_child(backend, ack, dir.path(), &format!("{BLOCK_SIZE};{crash}"));
+    let mut client = Client::connect(port);
+    let mut acked = BTreeSet::new();
+    let mut pending = None;
+    'transactions: for number in 1..=40i64 {
+        for (collection, start) in [("a", true), ("b", false)] {
+            let mut insert = in_transaction(
+                doc! { "insert": collection, "documents": [{ "_id": number }], "$db": DB },
+                number,
+            );
+            if start {
+                insert.insert("startTransaction", true);
+            }
+            match client.command(&insert) {
+                Ok(reply) => assert_eq!(reply.get_i32("n").ok(), Some(1), "{what}: {reply}"),
+                Err(_) => break 'transactions,
+            }
+        }
+        let commit = in_transaction(
+            doc! { "commitTransaction": 1, "writeConcern": { "j": ack == "journaled" }, "$db": "admin" },
+            number,
+        );
+        match client.command(&commit) {
+            Ok(reply) => {
+                assert_eq!(reply.get_i32("ok").ok(), Some(1), "{what}: {reply}");
+                acked.insert(number);
+            }
+            Err(_) => {
+                pending = Some((number, commit));
+                break;
+            }
+        }
+    }
+    let _ = child.kill();
+    child.wait().unwrap();
+
+    let (mut child, port) = start_child(backend, ack, dir.path(), BLOCK_SIZE);
+    let mut client = Client::connect(port);
+    let answer = pending.map(|(number, commit)| {
+        // Asked twice, it says the same.
+        let replies = [(); 2].map(|()| client.command(&commit).unwrap());
+        assert_eq!(replies[0].get("code"), replies[1].get("code"), "{what}");
+        let reply = &replies[0];
+        let committed = reply.get_i32("ok").unwrap() == 1;
+        if !committed {
+            assert_eq!(reply.get_i32("code").ok(), Some(251), "{what}: {reply}");
+            let labels = reply.get_array("errorLabels").unwrap();
+            assert_eq!(labels[0].as_str(), Some("TransientTransactionError"));
+        }
+        (number, committed)
+    });
+    let (a, b) = (ids(&mut client, "a"), ids(&mut client, "b"));
+    let _ = child.kill();
+    child.wait().unwrap();
+
+    eprintln!("{what}: acknowledged {}, last {answer:?}", acked.len());
+    assert_eq!(a, b, "{what}: a transaction was applied in part");
+    if let Some((number, committed)) = answer {
+        assert_eq!(a.contains(&number), committed, "{what}: a wrong answer");
+        if crash.starts_with("docdb.transaction.after_commit") && ack == "durable" {
+            assert!(committed, "{what}: a durable commit was lost");
+        }
+    }
+    let last = a.last().copied().unwrap_or(0);
+    assert_eq!(a, (1..=last).collect(), "{what}: a hole");
+    if ack != "buffered" {
+        assert!(acked.is_subset(&a), "{what}: a durable commit was lost");
+    }
+}
+
+fn run_transactions(backend: Backend) {
+    if std::env::var(CHILD).is_ok() {
+        return;
+    }
+    for ack in ACK_LEVELS {
+        for point in [
+            "kv.commit.before",
+            "kv.commit.after",
+            "docdb.transaction.after_commit",
+        ] {
+            for hits in [0, 3, 20] {
+                crash_transactions(backend, ack, &format!("{point}={hits}*off->return"));
+            }
+        }
+    }
+}
+
+#[test]
+fn fjall_answers_a_repeated_commit_after_a_crash() {
+    run_transactions(Backend::Fjall);
+}
+
+#[test]
+fn slatedb_answers_a_repeated_commit_after_a_crash() {
+    run_transactions(Backend::Slate);
 }

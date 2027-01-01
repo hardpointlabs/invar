@@ -37,6 +37,7 @@ Experiments:
 | `create_buildinfo.ts` | What `create` does with a collection that exists, invalid names and each option, and what `buildInfo` replies and the driver sends for it. |
 | `array_paths.ts` | What a dotted path does where it meets an array, in filters, numeric segments, sort, projection, `distinct`, aggregation expressions, multikey and unique indexes, and `$set`/`$unset`. |
 | `inc.ts` | What the `$inc` update operator does: the sum's type, overflow, missing and non-numeric fields, amounts that aren't numbers, paths, conflicts, and `findAndModify`. |
+| `write_concern.ts` | Which `writeConcern` values are accepted or refused, on writes, on other commands and on `commitTransaction`, and whether any gets a `writeConcernError`. |
 
 ## Running DocumentDB
 

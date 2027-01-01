@@ -10,7 +10,8 @@
 //! Cancelling [`DocDbListener::shutdown_token`] stops accepting connections.
 //! Each open connection finishes the command it is running, if any, sends
 //! its reply and closes; idle connections close straight away. The listener
-//! waits a bounded time for connections to finish, then returns.
+//! waits a bounded time for connections to finish, then returns. Clients'
+//! open transactions are aborted.
 
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -26,10 +27,14 @@ use tokio_util::sync::CancellationToken;
 
 use crate::command::{self, Command, Connection, Context};
 use crate::error::{CommandError, ErrorCode};
+use crate::transaction::{self, Transactions};
 use crate::wire::{Body, Message, Reply, ReplyKind, WireCodec, WireError};
 
 /// How long shutdown waits for connections to finish their current command.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How often transactions past their lifetime are looked for.
+const EXPIRE_INTERVAL: Duration = Duration::from_secs(1);
 
 static NEXT_REQUEST_ID: AtomicI32 = AtomicI32::new(1);
 static NEXT_CONNECTION_ID: AtomicI32 = AtomicI32::new(1);
@@ -44,6 +49,7 @@ pub struct DocDbListener {
     addr: SocketAddr,
     store: Arc<dyn KeyValueStore>,
     conflict_retry_count: usize,
+    transaction_lifetime: Duration,
     shutdown: CancellationToken,
 }
 
@@ -59,6 +65,7 @@ impl DocDbListener {
             addr,
             store,
             conflict_retry_count: Self::DEFAULT_CONFLICT_RETRY_COUNT,
+            transaction_lifetime: transaction::DEFAULT_LIFETIME,
             shutdown: CancellationToken::new(),
         }
     }
@@ -67,6 +74,13 @@ impl DocDbListener {
     /// conflict before the client gets an error.
     pub fn with_conflict_retry_count(mut self, count: usize) -> Self {
         self.conflict_retry_count = count;
+        self
+    }
+
+    /// Sets how long a client's transaction may stay open before it is
+    /// aborted, [`transaction::DEFAULT_LIFETIME`] unless set.
+    pub fn with_transaction_lifetime(mut self, lifetime: Duration) -> Self {
+        self.transaction_lifetime = lifetime;
         self
     }
 
@@ -84,8 +98,12 @@ impl DocDbListener {
 
     /// Serves on an already-bound listener until the shutdown token fires.
     pub async fn serve_on(self, listener: TcpListener) -> std::io::Result<()> {
-        let ctx = Arc::new(Context::new(self.store.clone(), self.conflict_retry_count));
+        let mut ctx = Context::new(self.store.clone(), self.conflict_retry_count);
+        ctx.transactions = Transactions::new(self.transaction_lifetime);
+        let ctx = Arc::new(ctx);
         let mut conns = JoinSet::new();
+        let mut expire = tokio::time::interval(EXPIRE_INTERVAL);
+        expire.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
                 _ = self.shutdown.cancelled() => break,
@@ -109,6 +127,7 @@ impl DocDbListener {
                     Err(e) => tracing::warn!(error = %e, "docdb accept failed"),
                 },
                 Some(_) = conns.join_next(), if !conns.is_empty() => {}
+                _ = expire.tick() => ctx.transactions.expire(&ctx.cursors),
             }
         }
         drop(listener);
@@ -176,6 +195,7 @@ async fn respond(
                         db,
                         body: &op.body,
                         sequences: &op.sequences,
+                        transaction: None,
                     };
                     command::run(ctx, conn, cmd).await
                 }
@@ -208,6 +228,7 @@ async fn respond(
                 db,
                 body: &query.query,
                 sequences: &[],
+                transaction: None,
             };
             let doc = command::run(ctx, conn, cmd).await;
             Ok(Some(reply(ReplyKind::Reply, doc)))
