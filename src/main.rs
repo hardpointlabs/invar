@@ -395,6 +395,17 @@ struct Cli {
     )]
     shutdown_timeout: Duration,
 
+    /// How long after the store opens its compactor starts (e.g. "5s", "0s").
+    /// A process that exits sooner, such as a short-lived job, never starts
+    /// compaction. Slate backend only
+    #[arg(
+        long,
+        env = "INVAR_COMPACTOR_START_DELAY",
+        default_value = "5s",
+        value_parser = humantime::parse_duration
+    )]
+    compactor_start_delay: Duration,
+
     /// Start as a read-only follower instead of a writer (RFC 0004): open the
     /// store read-only, serve no clients and report not ready until promoted
     /// with `POST /promote` on the admin listener. Slate backend only
@@ -477,6 +488,7 @@ async fn main() {
                     .expect("bucket is required for the SlateDB backend"),
                 cache_path: cli.cache_path.clone(),
                 cache_mem_limit: cli.cache_mem_limit.unwrap_or(16),
+                compactor_start_delay: cli.compactor_start_delay,
             };
             let db = if cli.follower {
                 let mut follower = SlateFollower::open(opts)
