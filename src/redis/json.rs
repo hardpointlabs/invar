@@ -24,7 +24,7 @@ use crate::common::op::{err_resp, DbError, DbOp, DbResult, QueuedOp, WireOp};
 use crate::common::session::Session;
 use crate::common::ValueType;
 use crate::resp::RespValue;
-use smallvec::{smallvec, SmallVec};
+use smallvec::SmallVec;
 
 /// The metadata byte stamped on every JSON document entry.
 const TYPE_JSON: u8 = ValueType::Json as u8;
@@ -1039,7 +1039,7 @@ pub(crate) fn set(
         is_mutating: true,
         allowed_in_tx: true,
         abort_in_tx: false,
-        keys: Some(smallvec![key_str]),
+        keys: Some(SmallVec::from([key_str])),
     }
 }
 
@@ -1609,7 +1609,7 @@ impl DbOp for StrLenOp {
 /// `JSON.MGET key [key ...] path`.
 pub fn mget(session: &Session, keys: Vec<Vec<u8>>, path: String) -> QueuedOp {
     let keys: Vec<Vec<u8>> = keys.into_iter().map(|k| session.public_key(&k)).collect();
-    let sv_keys: SmallVec<[String; 2]> = keys
+    let sv_keys: SmallVec<String, 2> = keys
         .iter()
         .map(|k| String::from_utf8_lossy(k).into_owned())
         .collect();

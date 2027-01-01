@@ -50,7 +50,7 @@ use crate::common::session::Session;
 use crate::common::ValueType;
 use crate::pattern::{GlobPattern, PatternMatcher};
 use crate::resp::RespValue;
-use smallvec::{smallvec, SmallVec};
+use smallvec::SmallVec;
 
 /// Metadata type byte stamped on every set entry (sentinel and members),
 /// matching `ValueType::Set`.
@@ -384,10 +384,10 @@ pub fn smove(session: &Session, src: &[u8], dst: &[u8], member: &[u8]) -> Queued
         is_mutating: true,
         allowed_in_tx: true,
         abort_in_tx: false,
-        keys: Some(smallvec![
+        keys: Some(SmallVec::from([
             String::from_utf8_lossy(&session.public_key(src)).into_owned(),
             String::from_utf8_lossy(&session.public_key(dst)).into_owned()
-        ]),
+        ])),
     }
 }
 
@@ -438,7 +438,7 @@ pub fn sdiffstore(session: &Session, dest: &[u8], keys: &[Bytes]) -> QueuedOp {
         allowed_in_tx: true,
         abort_in_tx: false,
         keys: Some({
-            let mut ks = SmallVec::<[String; 2]>::new();
+            let mut ks = SmallVec::<String, 2>::new();
             ks.push(String::from_utf8_lossy(&session.public_key(dest)).into_owned());
             ks.extend(
                 keys.iter()
@@ -459,7 +459,7 @@ pub fn sinterstore(session: &Session, dest: &[u8], keys: &[Bytes]) -> QueuedOp {
         allowed_in_tx: true,
         abort_in_tx: false,
         keys: Some({
-            let mut ks = SmallVec::<[String; 2]>::new();
+            let mut ks = SmallVec::<String, 2>::new();
             ks.push(String::from_utf8_lossy(&session.public_key(dest)).into_owned());
             ks.extend(
                 keys.iter()
@@ -480,7 +480,7 @@ pub fn sunionstore(session: &Session, dest: &[u8], keys: &[Bytes]) -> QueuedOp {
         allowed_in_tx: true,
         abort_in_tx: false,
         keys: Some({
-            let mut ks = SmallVec::<[String; 2]>::new();
+            let mut ks = SmallVec::<String, 2>::new();
             ks.push(String::from_utf8_lossy(&session.public_key(dest)).into_owned());
             ks.extend(
                 keys.iter()

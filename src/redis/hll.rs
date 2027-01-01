@@ -357,7 +357,7 @@ pub fn pfmerge(session: &Session, dest: &[u8], sources: &[Bytes]) -> QueuedOp {
         allowed_in_tx: true,
         abort_in_tx: false,
         keys: Some({
-            let mut ks = SmallVec::<[String; 2]>::new();
+            let mut ks = SmallVec::<String, 2>::new();
             ks.push(String::from_utf8_lossy(&session.public_key(dest)).into_owned());
             ks.extend(
                 sources
