@@ -319,8 +319,7 @@ mod tests {
         );
     }
 
-    // Scripts call commands through `block_in_place`.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test]
     async fn a_script_counts_every_call_it_makes() {
         let mut s = test_session();
         let (reply, stats) = analyze(

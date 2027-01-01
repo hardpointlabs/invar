@@ -590,7 +590,10 @@ test("unsupported updates are rejected, not ignored", async (db) => {
   await c.insertOne({ _id: 1, n: 1 });
   for (
     const u of [
-      { $inc: { n: 1 } },
+      { $mul: { n: 1 } },
+      { $inc: { n: "1" } },
+      { $inc: { n: 1 }, $set: { n: 2 } },
+      { $inc: { _id: 1 } },
       { $set: { n: 2 }, other: 1 },
       [{ $set: { n: 2 } }],
       { $set: { n: 2, "n.x": 1 } },
@@ -608,6 +611,25 @@ test("unsupported updates are rejected, not ignored", async (db) => {
     assertEquals(reply.writeErrors?.[0]?.code, 2, JSON.stringify(option));
   }
   assertEquals(await c.findOne({}), { _id: 1, n: 1 });
+});
+
+test("updateOne and updateMany with $inc", async (db) => {
+  const c = db.collection<Doc>("c");
+  await c.insertMany([{ _id: 1, n: 1 }, { _id: 2, n: Long.fromNumber(5) }, { _id: 3 }, { _id: 4, n: "x" }]);
+  const many = await c.updateMany({ _id: { $lte: 3 } }, { $inc: { n: 2, "a.b": -1 } });
+  assertEquals([many.matchedCount, many.modifiedCount], [3, 3]);
+  // Adding nothing changes nothing.
+  const zero = await c.updateOne({ _id: 1 }, { $inc: { n: 0 } });
+  assertEquals([zero.matchedCount, zero.modifiedCount], [1, 0]);
+  // One document that can't be incremented fails the statement, changing none.
+  const reply = await db.command({ update: "c", updates: [{ q: {}, u: { $inc: { n: 1 } }, multi: true }] });
+  assertEquals([reply.n, reply.writeErrors?.[0]?.code], [0, 2]);
+  assertEquals(await c.find({}, { sort: { _id: 1 } }).toArray(), [
+    { _id: 1, n: 3, a: { b: -1 } },
+    { _id: 2, n: 7, a: { b: -1 } },
+    { _id: 3, n: 2, a: { b: -1 } },
+    { _id: 4, n: "x" },
+  ]);
 });
 
 // ---- findAndModify ----
@@ -664,7 +686,9 @@ test("findAndModify rejects what it can't do", async (db) => {
       { query: {} },
       { query: {}, remove: true, update: { a: 1 } },
       { query: {}, remove: true, new: true },
-      { query: {}, update: { $inc: { a: 1 } } },
+      { query: {}, update: { $mul: { a: 1 } } },
+      { query: {}, update: { $inc: { a: "1" } } },
+      { query: {}, update: { $inc: { a: 1 } }, upsert: true },
       { query: {}, update: { $set: { a: 1 } }, upsert: true },
       { query: {}, update: [{ $set: { a: 1 } }] },
       { query: {}, update: { a: 1 }, collation: { locale: "en" } },
@@ -697,4 +721,25 @@ test("concurrent token claims with findOneAndUpdate: exactly one wins", async (d
     assertEquals(winners.length, 1, `round ${round}`);
     assertEquals((await tokens.findOne({ segment: round }))!.owner, winners[0]!.owner);
   }
+});
+
+test("concurrent $inc with findOneAndUpdate: every increment counts once", async (db) => {
+  // A counter bumped as plume bumps its own: by an int64, reading the new document back.
+  const counters = db.collection<Doc>("counters");
+  await counters.insertOne({ _id: "counters", transactions: Long.fromNumber(0) });
+  const seen: number[] = [];
+  for (let round = 0; round < 10; round++) {
+    const results = await Promise.all(
+      Array.from({ length: 5 }, () =>
+        counters.findOneAndUpdate(
+          { _id: "counters" },
+          { $inc: { transactions: Long.fromNumber(1) } },
+          { returnDocument: "after" },
+        )),
+    );
+    seen.push(...results.map((r) => Number(r!.transactions)));
+  }
+  assertEquals(seen.sort((a, b) => a - b), Array.from({ length: 50 }, (_, i) => i + 1));
+  const stored = await counters.findOne({ _id: "counters" }, { promoteLongs: false });
+  assertEquals(stored!.transactions, Long.fromNumber(50));
 });

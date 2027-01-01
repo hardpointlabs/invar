@@ -1,10 +1,13 @@
 //! Redis keyspace commands: `EXISTS`, `MGET`, `MOVE`, `RENAME`, `RENAMENX`,
-//! `EXPIRE`, `TTL`, `PTTL`, `TYPE`, `DEL`/`UNLINK`, and `SCAN`.
+//! `EXPIRE`, `EXPIREAT`/`PEXPIREAT`, `TTL`, `PTTL`, `TYPE`, `DEL`/`UNLINK`,
+//! and `SCAN`.
 //!
 //! Port of the Go `redis/keys` package. Most commands operate on the public
 //! key of whatever value type happens to be stored there and deliberately do
-//! **not** inspect the metadata byte (so `MGET` on a list key returns its raw
-//! stored bytes), mirroring Go. `DEL`/`UNLINK` are the exception: real Redis
+//! **not** inspect the metadata byte, mirroring Go. `MGET` is an exception:
+//! as in Redis, it replies nil for a key that doesn't hold a string, rather
+//! than leaking a compound value's internal sentinel bytes. `DEL`/`UNLINK` are
+//! another: real Redis
 //! frees the internal node keys of compound values when a key is removed, so
 //! `DEL` also clears the field/member/score index entries owned by a set,
 //! hash, or sorted set (see [`clear_compound_entries`]). `SCAN` iterates the
@@ -117,11 +120,14 @@ pub fn rename_nx(session: &Session, old_key: &[u8], new_key: &[u8]) -> QueuedOp 
 }
 
 /// `EXPIRE key seconds` — sets a TTL in seconds on a key, returning 1 if the
-/// key exists and 0 otherwise.
+/// key exists and 0 otherwise. A TTL that is not positive deletes the key (and
+/// the elements of a compound value, as `DEL` does). The command parser
+/// rejects times whose expiry would overflow.
 pub fn expire(session: &Session, key: &[u8], seconds: i64) -> QueuedOp {
     QueuedOp {
         db_op: Box::new(ExpireOp {
             key: session.public_key(key),
+            legacy_prefix: session.private_key(key),
             seconds,
         }),
         wire_op: Box::new(IntWire),
@@ -133,12 +139,58 @@ pub fn expire(session: &Session, key: &[u8], seconds: i64) -> QueuedOp {
 }
 
 /// `PEXPIRE key milliseconds` — sets a TTL in milliseconds on a key, returning
-/// 1 if the key exists and 0 otherwise.
+/// 1 if the key exists and 0 otherwise. A TTL that is not positive deletes the
+/// key, as with [`expire`].
 pub fn pexpire(session: &Session, key: &[u8], milliseconds: i64) -> QueuedOp {
     QueuedOp {
         db_op: Box::new(PExpireOp {
             key: session.public_key(key),
+            legacy_prefix: session.private_key(key),
             milliseconds,
+        }),
+        wire_op: Box::new(IntWire),
+        is_mutating: true,
+        allowed_in_tx: true,
+        abort_in_tx: false,
+        keys: Some(session.key_sv(key)),
+    }
+}
+
+/// The `NX`/`XX`/`GT`/`LT` conditions of `EXPIREAT` and `PEXPIREAT`. `XX`
+/// may be combined with `GT` or `LT`; the command parser rejects the other
+/// combinations.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ExpireConditions {
+    /// Set the expiry only when the key has none.
+    pub nx: bool,
+    /// Set the expiry only when the key already has one.
+    pub xx: bool,
+    /// Set the expiry only when it is later than the current one. A key
+    /// without an expiry counts as expiring never, so `GT` never sets one.
+    pub gt: bool,
+    /// Set the expiry only when it is earlier than the current one. A key
+    /// without an expiry counts as expiring never, so `LT` always sets one.
+    pub lt: bool,
+}
+
+/// `EXPIREAT key unix-time-seconds [NX|XX|GT|LT]` and `PEXPIREAT key
+/// unix-time-milliseconds [NX|XX|GT|LT]` — sets the key to expire at an
+/// absolute Unix time, given here in milliseconds. Returns 1 if the expiry
+/// was set and 0 if the key is missing or a condition was not met. A time
+/// that is not in the future deletes the key (and the elements of a compound
+/// value, as `DEL` does) and returns 1.
+pub fn expire_at(
+    session: &Session,
+    key: &[u8],
+    unix_millis: i64,
+    conditions: ExpireConditions,
+) -> QueuedOp {
+    QueuedOp {
+        db_op: Box::new(ExpireAtOp {
+            key: session.public_key(key),
+            legacy_prefix: session.private_key(key),
+            unix_millis,
+            conditions,
         }),
         wire_op: Box::new(IntWire),
         is_mutating: true,
@@ -402,8 +454,11 @@ impl DbOp for MGetOp {
             let mut values = Vec::with_capacity(keys.len());
             for key in &keys {
                 match tx.get(key).await {
-                    Ok(item) => values.push(Some(item.value().to_vec())),
-                    Err(KvError::KeyNotFound) => values.push(None),
+                    // Redis replies nil for a key holding another type.
+                    Ok(item) if item.metadata() == ValueType::String as u8 => {
+                        values.push(Some(item.value().to_vec()))
+                    }
+                    Ok(_) | Err(KvError::KeyNotFound) => values.push(None),
                     Err(e) => return Err(e.into()),
                 }
             }
@@ -582,15 +637,14 @@ impl DbOp for RenameNXOp {
 
 struct ExpireOp {
     key: Vec<u8>,
+    legacy_prefix: Vec<u8>,
     seconds: i64,
 }
 
 impl DbOp for ExpireOp {
     fn run<'a>(&'a self, tx: &'a dyn Tx) -> BoxFuture<'a, Result<DbResult, DbError>> {
-        let key = self.key.clone();
-        let seconds = self.seconds;
         Box::pin(async move {
-            let item = match tx.get(&key).await {
+            let item = match tx.get(&self.key).await {
                 Ok(item) => item,
                 Err(KvError::KeyNotFound) => {
                     let result: DbResult = Box::new(0i64);
@@ -598,14 +652,17 @@ impl DbOp for ExpireOp {
                 }
                 Err(e) => return Err(e.into()),
             };
-            let ttl = u64::try_from(seconds)
-                .ok()
-                .map(std::time::Duration::from_secs)
-                .unwrap_or(std::time::Duration::ZERO);
-            let entry = Entry::new(key, item.value().to_vec())
-                .metadata(item.metadata())
-                .ttl(ttl);
-            tx.set(entry)?;
+            if self.seconds <= 0 {
+                // Already due. A zero TTL would mean "never expires" to the
+                // store, so the key goes, as with `DEL`.
+                delete_value(tx, &self.key, &item, &self.legacy_prefix).await?;
+            } else {
+                let ttl = std::time::Duration::from_secs(self.seconds as u64);
+                let entry = Entry::new(self.key.clone(), item.value().to_vec())
+                    .metadata(item.metadata())
+                    .ttl(ttl);
+                tx.set(entry)?;
+            }
             let result: DbResult = Box::new(1i64);
             Ok(result)
         })
@@ -614,15 +671,14 @@ impl DbOp for ExpireOp {
 
 struct PExpireOp {
     key: Vec<u8>,
+    legacy_prefix: Vec<u8>,
     milliseconds: i64,
 }
 
 impl DbOp for PExpireOp {
     fn run<'a>(&'a self, tx: &'a dyn Tx) -> BoxFuture<'a, Result<DbResult, DbError>> {
-        let key = self.key.clone();
-        let milliseconds = self.milliseconds;
         Box::pin(async move {
-            let item = match tx.get(&key).await {
+            let item = match tx.get(&self.key).await {
                 Ok(item) => item,
                 Err(KvError::KeyNotFound) => {
                     let result: DbResult = Box::new(0i64);
@@ -630,14 +686,64 @@ impl DbOp for PExpireOp {
                 }
                 Err(e) => return Err(e.into()),
             };
-            let ttl = u64::try_from(milliseconds)
-                .ok()
-                .map(std::time::Duration::from_millis)
-                .unwrap_or(std::time::Duration::ZERO);
-            let entry = Entry::new(key, item.value().to_vec())
-                .metadata(item.metadata())
-                .ttl(ttl);
-            tx.set(entry)?;
+            if self.milliseconds <= 0 {
+                // Already due. A zero TTL would mean "never expires" to the
+                // store, so the key goes, as with `DEL`.
+                delete_value(tx, &self.key, &item, &self.legacy_prefix).await?;
+            } else {
+                let ttl = std::time::Duration::from_millis(self.milliseconds as u64);
+                let entry = Entry::new(self.key.clone(), item.value().to_vec())
+                    .metadata(item.metadata())
+                    .ttl(ttl);
+                tx.set(entry)?;
+            }
+            let result: DbResult = Box::new(1i64);
+            Ok(result)
+        })
+    }
+}
+
+struct ExpireAtOp {
+    key: Vec<u8>,
+    legacy_prefix: Vec<u8>,
+    unix_millis: i64,
+    conditions: ExpireConditions,
+}
+
+impl DbOp for ExpireAtOp {
+    fn run<'a>(&'a self, tx: &'a dyn Tx) -> BoxFuture<'a, Result<DbResult, DbError>> {
+        Box::pin(async move {
+            let item = match tx.get(&self.key).await {
+                Ok(item) => item,
+                Err(KvError::KeyNotFound) => {
+                    let result: DbResult = Box::new(0i64);
+                    return Ok(result);
+                }
+                Err(e) => return Err(e.into()),
+            };
+            let at = self.unix_millis;
+            let current = item.expires_at();
+            let ExpireConditions { nx, xx, gt, lt } = self.conditions;
+            let unmet = (nx && current.is_some())
+                || (xx && current.is_none())
+                || (gt && current.is_none_or(|current| at <= current))
+                || (lt && current.is_some_and(|current| at >= current));
+            if unmet {
+                let result: DbResult = Box::new(0i64);
+                return Ok(result);
+            }
+            let now = tx.now_millis();
+            if at <= now {
+                // Already past: the key goes, as with `DEL`. A zero TTL
+                // would mean "never expires" to the store.
+                delete_value(tx, &self.key, &item, &self.legacy_prefix).await?;
+            } else {
+                let ttl = std::time::Duration::from_millis((at - now) as u64);
+                let entry = Entry::new(self.key.clone(), item.value().to_vec())
+                    .metadata(item.metadata())
+                    .ttl(ttl);
+                tx.set(entry)?;
+            }
             let result: DbResult = Box::new(1i64);
             Ok(result)
         })
@@ -660,7 +766,8 @@ impl DbOp for PersistOp {
                 }
                 Err(e) => return Err(e.into()),
             };
-            if item.ttl().is_some_and(|ttl| ttl.is_zero()) {
+            if item.ttl().is_none() {
+                // No expiry to remove: the key is left alone.
                 let result: DbResult = Box::new(0i64);
                 return Ok(result);
             }
@@ -761,9 +868,7 @@ impl DbOp for DelOp {
                     Err(e) => return Err(e.into()),
                     Ok(item) => item,
                 };
-                let prefix = prefix_of(&item, legacy_prefix)?;
-                clear_compound_entries(tx, &prefix, item.metadata()).await?;
-                tx.delete(public_key)?;
+                delete_value(tx, public_key, &item, legacy_prefix).await?;
                 count += 1;
             }
             let result: DbResult = Box::new(count);
@@ -857,6 +962,21 @@ pub(crate) async fn move_elements(
     {
         move_prefix(tx, &from, &to).await?;
     }
+    Ok(())
+}
+
+/// Deletes the value `item` read from `public_key`, with the element entries
+/// of a compound value, as `DEL` does. `legacy_prefix` is the key's
+/// name-derived element prefix (`Session::private_key`).
+pub(crate) async fn delete_value(
+    tx: &dyn Tx,
+    public_key: &[u8],
+    item: &Item,
+    legacy_prefix: &[u8],
+) -> Result<(), DbError> {
+    let prefix = prefix_of(item, legacy_prefix)?;
+    clear_compound_entries(tx, &prefix, item.metadata()).await?;
+    tx.delete(public_key)?;
     Ok(())
 }
 
@@ -1548,11 +1668,11 @@ mod tests {
 
     #[tokio::test]
     async fn keys_skips_expired_keys() {
-        let session = test_session();
+        let (session, clock) = crate::testutil::test_session_with_clock();
         seed_string(&session, b"live", b"v").await;
         seed_string(&session, b"gone", b"v").await;
         exec(&session, pexpire(&session, b"gone", 5)).await;
-        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+        clock.advance(std::time::Duration::from_millis(10));
         assert_eq!(key_names(&session, b"*").await, ["live"]);
     }
 

@@ -4,7 +4,7 @@ resolver = "2"
 
 [package]
 name = "invar"
-version = "1.1.9"
+version = "1.1.10"
 edition = "2021"
 
 [features]
@@ -17,7 +17,7 @@ docdb = { path = "src/docdb" }
 kv = { path = "src/kv" }
 redis = { path = "src/redis" }
 humantime = "2"
-metrics-exporter-prometheus = "0.18"
+metrics-exporter-prometheus = "0.19"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "io-util", "time", "sync", "signal"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"]}

@@ -221,6 +221,48 @@
     "setup": [["SET", "gskey1", "newvalue"]]
   },
   {
+    "name": "GETSET on a hash",
+    "command": ["GETSET", "gs_wt_hash", "new"],
+    "expected": "WRONGTYPE",
+    "type": "error",
+    "version": "1.0.0",
+    "description": "GETSET on a key that isn't a string is an error",
+    "setup": [["DEL", "gs_wt_hash"], ["HSET", "gs_wt_hash", "f", "v"]]
+  },
+  {
+    "name": "TYPE after GETSET on a hash",
+    "command": ["TYPE", "gs_wt_hash"],
+    "expected": "hash",
+    "type": "simple_string",
+    "version": "1.0.0",
+    "description": "The failed GETSET left the hash in place"
+  },
+  {
+    "name": "HGET after GETSET on a hash",
+    "command": ["HGET", "gs_wt_hash", "f"],
+    "expected": "v",
+    "type": "bulk_string",
+    "version": "2.0.0",
+    "description": "The hash's fields are intact"
+  },
+  {
+    "name": "GETSET on a list",
+    "command": ["GETSET", "gs_wt_list", "new"],
+    "expected": "WRONGTYPE",
+    "type": "error",
+    "version": "1.0.0",
+    "description": "GETSET on a list is an error",
+    "setup": [["DEL", "gs_wt_list"], ["RPUSH", "gs_wt_list", "a", "b"]]
+  },
+  {
+    "name": "LRANGE after GETSET on a list",
+    "command": ["LRANGE", "gs_wt_list", "0", "-1"],
+    "expected": ["a", "b"],
+    "type": "array",
+    "version": "1.0.0",
+    "description": "The list is intact"
+  },
+  {
     "name": "STRLEN",
     "command": ["STRLEN", "testkey1"],
     "expected": 10,
@@ -254,6 +296,23 @@
     "version": "1.0.0",
     "description": "Get multiple keys",
     "setup": [["SET", "key1", "value1"], ["SET", "key2", "value2"]]
+  },
+  {
+    "name": "MGET on keys that aren't strings",
+    "command": ["MGET", "mg_wt_h", "mg_wt_l", "mg_wt_s", "mg_wt_z", "mg_wt_x", "mg_wt_str"],
+    "expected": [null, null, null, null, null, "v"],
+    "type": "array",
+    "version": "1.0.0",
+    "description": "MGET replies nil for a hash, list, set, sorted set or stream",
+    "setup": [
+      ["DEL", "mg_wt_h", "mg_wt_l", "mg_wt_s", "mg_wt_z", "mg_wt_x", "mg_wt_str"],
+      ["HSET", "mg_wt_h", "f", "v"],
+      ["RPUSH", "mg_wt_l", "a", "b"],
+      ["SADD", "mg_wt_s", "m"],
+      ["ZADD", "mg_wt_z", "1", "m"],
+      ["XADD", "mg_wt_x", "*", "f", "v"],
+      ["SET", "mg_wt_str", "v"]
+    ]
   },
   {
     "name": "GETDEL",
@@ -324,6 +383,41 @@
     "description": "Flush all databases"
   },
   {
+    "name": "PERSIST without a TTL",
+    "command": ["PERSIST", "persist:none"],
+    "expected": 0,
+    "type": "integer",
+    "version": "2.2.0",
+    "description": "PERSIST on a key without a TTL replies 0 and leaves it alone",
+    "setup": [["SET", "persist:none", "v"]]
+  },
+  {
+    "name": "PERSIST with a TTL",
+    "command": ["PERSIST", "persist:ttl"],
+    "expected": 1,
+    "type": "integer",
+    "version": "2.2.0",
+    "description": "PERSIST removes a TTL and replies 1",
+    "setup": [["SET", "persist:ttl", "v"], ["EXPIRE", "persist:ttl", "100"]]
+  },
+  {
+    "name": "PERSIST removes the TTL",
+    "command": ["TTL", "persist:ttl2"],
+    "expected": -1,
+    "type": "integer",
+    "version": "2.2.0",
+    "description": "The key has no TTL after PERSIST",
+    "setup": [["SET", "persist:ttl2", "v"], ["EXPIRE", "persist:ttl2", "100"], ["PERSIST", "persist:ttl2"]]
+  },
+  {
+    "name": "PERSIST missing key",
+    "command": ["PERSIST", "persist:missing"],
+    "expected": 0,
+    "type": "integer",
+    "version": "2.2.0",
+    "description": "PERSIST on a missing key replies 0"
+  },
+  {
     "name": "EXPIRE",
     "command": ["EXPIRE", "exptest", "10"],
     "expected": 1,
@@ -331,6 +425,443 @@
     "version": "1.0.0",
     "description": "Set key expiration",
     "setup": [["SET", "exptest", "value"]]
+  },
+  {
+    "name": "PEXPIREAT future",
+    "command": ["PEXPIREAT", "pxat:k", "4102444800000"],
+    "expected": 1,
+    "type": "integer",
+    "version": "2.6.0",
+    "description": "Sets an absolute expiry in milliseconds",
+    "setup": [["SET", "pxat:k", "v"]]
+  },
+  {
+    "name": "PEXPIREAT sets a TTL",
+    "command": ["PTTL", "pxat:ttl"],
+    "expected": "> 0",
+    "type": "integer_gt",
+    "version": "2.6.0",
+    "description": "The key has a TTL after PEXPIREAT",
+    "setup": [["SET", "pxat:ttl", "v"], ["PEXPIREAT", "pxat:ttl", "4102444800000"]]
+  },
+  {
+    "name": "EXPIREAT sets a TTL",
+    "command": ["TTL", "xat:ttl"],
+    "expected": "> 0",
+    "type": "integer_gt",
+    "version": "1.2.0",
+    "description": "The key has a TTL after EXPIREAT",
+    "setup": [["SET", "xat:ttl", "v"], ["EXPIREAT", "xat:ttl", "4102444800"]]
+  },
+  {
+    "name": "PEXPIREAT missing key",
+    "command": ["PEXPIREAT", "pxat:missing", "4102444800000"],
+    "expected": 0,
+    "type": "integer",
+    "version": "2.6.0",
+    "description": "A missing key gets no expiry"
+  },
+  {
+    "name": "EXPIREAT in the past",
+    "command": ["EXPIREAT", "xat:past", "1"],
+    "expected": 1,
+    "type": "integer",
+    "version": "1.2.0",
+    "description": "A timestamp in the past deletes the key and returns 1",
+    "setup": [["SET", "xat:past", "v"]]
+  },
+  {
+    "name": "EXPIREAT in the past deletes the key",
+    "command": ["EXISTS", "xat:past2"],
+    "expected": 0,
+    "type": "integer",
+    "version": "1.2.0",
+    "description": "The key is gone after a timestamp in the past",
+    "setup": [["SET", "xat:past2", "v"], ["EXPIREAT", "xat:past2", "1"]]
+  },
+  {
+    "name": "PEXPIREAT in the past deletes a hash's fields",
+    "command": ["HGETALL", "pxat:hash"],
+    "expected": ["c", "3"],
+    "type": "array",
+    "expected_resp3": {"$map": [["c", "3"]]},
+    "type_resp3": "resp3",
+    "version": "2.6.0",
+    "description": "The fields of a hash deleted by PEXPIREAT do not come back",
+    "setup": [["DEL", "pxat:hash"], ["HSET", "pxat:hash", "a", "1", "b", "2"], ["PEXPIREAT", "pxat:hash", "1"], ["HSET", "pxat:hash", "c", "3"]]
+  },
+  {
+    "name": "PEXPIREAT NX without expiry",
+    "command": ["PEXPIREAT", "pxat:nx", "4102444800000", "NX"],
+    "expected": 1,
+    "type": "integer",
+    "version": "7.0.0",
+    "description": "NX sets an expiry on a key without one",
+    "setup": [["SET", "pxat:nx", "v"]]
+  },
+  {
+    "name": "PEXPIREAT NX with expiry",
+    "command": ["PEXPIREAT", "pxat:nx2", "4102444800000", "NX"],
+    "expected": 0,
+    "type": "integer",
+    "version": "7.0.0",
+    "description": "NX leaves an existing expiry alone",
+    "setup": [["SET", "pxat:nx2", "v"], ["PEXPIREAT", "pxat:nx2", "4102444800000"]]
+  },
+  {
+    "name": "PEXPIREAT XX without expiry",
+    "command": ["PEXPIREAT", "pxat:xx", "4102444800000", "XX"],
+    "expected": 0,
+    "type": "integer",
+    "version": "7.0.0",
+    "description": "XX needs an existing expiry",
+    "setup": [["SET", "pxat:xx", "v"]]
+  },
+  {
+    "name": "PEXPIREAT GT without expiry",
+    "command": ["PEXPIREAT", "pxat:gt", "4102444800000", "GT"],
+    "expected": 0,
+    "type": "integer",
+    "version": "7.0.0",
+    "description": "GT treats a key without an expiry as never expiring",
+    "setup": [["SET", "pxat:gt", "v"]]
+  },
+  {
+    "name": "PEXPIREAT GT later",
+    "command": ["PEXPIREAT", "pxat:gt2", "4102444900000", "GT"],
+    "expected": 1,
+    "type": "integer",
+    "version": "7.0.0",
+    "description": "GT sets a later expiry",
+    "setup": [["SET", "pxat:gt2", "v"], ["PEXPIREAT", "pxat:gt2", "4102444800000"]]
+  },
+  {
+    "name": "PEXPIREAT GT equal",
+    "command": ["PEXPIREAT", "pxat:gt3", "4102444800000", "GT"],
+    "expected": 0,
+    "type": "integer",
+    "version": "7.0.0",
+    "description": "GT does not set an equal expiry",
+    "setup": [["SET", "pxat:gt3", "v"], ["PEXPIREAT", "pxat:gt3", "4102444800000"]]
+  },
+  {
+    "name": "PEXPIREAT LT without expiry",
+    "command": ["PEXPIREAT", "pxat:lt", "4102444800000", "LT"],
+    "expected": 1,
+    "type": "integer",
+    "version": "7.0.0",
+    "description": "LT treats a key without an expiry as never expiring",
+    "setup": [["SET", "pxat:lt", "v"]]
+  },
+  {
+    "name": "PEXPIREAT LT later",
+    "command": ["PEXPIREAT", "pxat:lt2", "4102444900000", "LT"],
+    "expected": 0,
+    "type": "integer",
+    "version": "7.0.0",
+    "description": "LT does not set a later expiry",
+    "setup": [["SET", "pxat:lt2", "v"], ["PEXPIREAT", "pxat:lt2", "4102444800000"]]
+  },
+  {
+    "name": "PEXPIREAT XX LT earlier",
+    "command": ["PEXPIREAT", "pxat:xxlt", "4102444700000", "XX", "LT"],
+    "expected": 1,
+    "type": "integer",
+    "version": "7.0.0",
+    "description": "XX combines with LT",
+    "setup": [["SET", "pxat:xxlt", "v"], ["PEXPIREAT", "pxat:xxlt", "4102444800000"]]
+  },
+  {
+    "name": "PEXPIREAT GT in the past keeps the key",
+    "command": ["EXISTS", "pxat:gtpast"],
+    "expected": 1,
+    "type": "integer",
+    "version": "7.0.0",
+    "description": "A condition that fails does not delete the key",
+    "setup": [["SET", "pxat:gtpast", "v"], ["PEXPIREAT", "pxat:gtpast", "1", "GT"]]
+  },
+  {
+    "name": "PEXPIREAT NX with GT",
+    "command": ["PEXPIREAT", "pxat:err", "4102444800000", "NX", "GT"],
+    "expected": "ERR NX and XX, GT or LT options at the same time are not compatible",
+    "type": "error",
+    "version": "7.0.0",
+    "description": "NX cannot be combined with XX, GT or LT"
+  },
+  {
+    "name": "PEXPIREAT GT with LT",
+    "command": ["PEXPIREAT", "pxat:err", "4102444800000", "GT", "LT"],
+    "expected": "ERR GT and LT options at the same time are not compatible",
+    "type": "error",
+    "version": "7.0.0",
+    "description": "GT cannot be combined with LT"
+  },
+  {
+    "name": "PEXPIREAT unknown option",
+    "command": ["PEXPIREAT", "pxat:err", "4102444800000", "BOGUS"],
+    "expected": "ERR Unsupported option BOGUS",
+    "type": "error",
+    "version": "7.0.0",
+    "description": "Unknown options are rejected"
+  },
+  {
+    "name": "PEXPIREAT non-integer",
+    "command": ["PEXPIREAT", "pxat:err", "soon"],
+    "expected": "ERR value is not an integer or out of range",
+    "type": "error",
+    "version": "2.6.0",
+    "description": "The timestamp must be an integer"
+  },
+  {
+    "name": "EXPIREAT overflow",
+    "command": ["EXPIREAT", "xat:err", "9223372036854775807"],
+    "expected": "ERR invalid expire time in 'expireat' command",
+    "type": "error",
+    "version": "1.2.0",
+    "description": "A seconds timestamp that overflows in milliseconds is rejected"
+  },
+  {
+    "name": "EXPIREAT wrong arity",
+    "command": ["EXPIREAT", "xat:err"],
+    "expected": "ERR wrong number of arguments for 'expireat' command",
+    "type": "error",
+    "version": "1.2.0",
+    "description": "EXPIREAT needs a key and a timestamp"
+  },
+  {
+    "name": "EXPIRE 0",
+    "command": ["EXPIRE", "due:a", "0"],
+    "expected": 1,
+    "type": "integer",
+    "version": "1.0.0",
+    "description": "A TTL that is not positive deletes the key and returns 1 (#264)",
+    "setup": [["SET", "due:a", "v"]]
+  },
+  {
+    "name": "EXPIRE 0 deletes the key",
+    "command": ["EXISTS", "due:b"],
+    "expected": 0,
+    "type": "integer",
+    "version": "1.0.0",
+    "description": "The key is gone after EXPIRE 0 (#264)",
+    "setup": [["SET", "due:b", "v"], ["EXPIRE", "due:b", "0"]]
+  },
+  {
+    "name": "EXPIRE 0 deletes a key with a TTL",
+    "command": ["EXISTS", "due:c"],
+    "expected": 0,
+    "type": "integer",
+    "version": "1.0.0",
+    "description": "EXPIRE 0 deletes the key rather than clearing its TTL (#264)",
+    "setup": [["SET", "due:c", "v"], ["EXPIRE", "due:c", "100"], ["EXPIRE", "due:c", "0"]]
+  },
+  {
+    "name": "EXPIRE 0 missing key",
+    "command": ["EXPIRE", "due:missing", "0"],
+    "expected": 0,
+    "type": "integer",
+    "version": "1.0.0",
+    "description": "A missing key replies 0"
+  },
+  {
+    "name": "PEXPIRE negative deletes a list's elements",
+    "command": ["LRANGE", "due:list", "0", "-1"],
+    "expected": ["c"],
+    "type": "array",
+    "version": "2.6.0",
+    "description": "The elements of a list deleted by PEXPIRE do not come back (#264)",
+    "setup": [["DEL", "due:list"], ["RPUSH", "due:list", "a", "b"], ["PEXPIRE", "due:list", "-1"], ["RPUSH", "due:list", "c"]]
+  },
+  {
+    "name": "EXPIRE overflow",
+    "command": ["EXPIRE", "due:of", "9223372036854776"],
+    "expected": "ERR invalid expire time in 'expire' command",
+    "type": "error",
+    "version": "1.0.0",
+    "description": "An expiry that overflows in Unix milliseconds is rejected (the test runner parses EXPIRE and SETEX times as JS numbers, so this value is exact as a double)"
+  },
+  {
+    "name": "EXPIRE overflow keeps the key",
+    "command": ["GET", "due:of2"],
+    "expected": "v",
+    "type": "bulk_string",
+    "version": "1.0.0",
+    "description": "A rejected EXPIRE leaves the key alone (the test runner parses EXPIRE and SETEX times as JS numbers, so this value is exact as a double)",
+    "setup": [["SET", "due:of2", "v"], ["EXPIRE", "due:of2", "9223372036854776"]]
+  },
+  {
+    "name": "EXPIRE negative overflow",
+    "command": ["EXPIRE", "due:of", "-9223372036854776"],
+    "expected": "ERR invalid expire time in 'expire' command",
+    "type": "error",
+    "version": "1.0.0",
+    "description": "A negative expiry that overflows in milliseconds is rejected, not treated as due (the test runner parses EXPIRE and SETEX times as JS numbers, so this value is exact as a double)"
+  },
+  {
+    "name": "PEXPIRE overflow",
+    "command": ["PEXPIRE", "due:of", "9223372036854775807"],
+    "expected": "ERR invalid expire time in 'pexpire' command",
+    "type": "error",
+    "version": "2.6.0",
+    "description": "An expiry that overflows in Unix milliseconds is rejected"
+  },
+  {
+    "name": "SETEX 0",
+    "command": ["SETEX", "due:sx", "0", "v"],
+    "expected": "ERR invalid expire time in 'setex' command",
+    "type": "error",
+    "version": "2.0.0",
+    "description": "SETEX needs a positive TTL"
+  },
+  {
+    "name": "SETEX 0 writes nothing",
+    "command": ["EXISTS", "due:sx2"],
+    "expected": 0,
+    "type": "integer",
+    "version": "2.0.0",
+    "description": "A rejected SETEX does not store the key",
+    "setup": [["DEL", "due:sx2"], ["SETEX", "due:sx2", "0", "v"]]
+  },
+  {
+    "name": "PSETEX negative",
+    "command": ["PSETEX", "due:psx", "-5", "v"],
+    "expected": "ERR invalid expire time in 'psetex' command",
+    "type": "error",
+    "version": "2.6.0",
+    "description": "PSETEX needs a positive TTL"
+  },
+  {
+    "name": "SETEX overflow",
+    "command": ["SETEX", "due:sx", "9223372036854776", "v"],
+    "expected": "ERR invalid expire time in 'setex' command",
+    "type": "error",
+    "version": "2.0.0",
+    "description": "An expiry that overflows in Unix milliseconds is rejected (the test runner parses EXPIRE and SETEX times as JS numbers, so this value is exact as a double)"
+  },
+  {
+    "name": "SET EX overflow",
+    "command": ["SET", "due:set", "v", "EX", "9223372036854775807"],
+    "expected": "ERR invalid expire time in 'set' command",
+    "type": "error",
+    "version": "2.6.12",
+    "description": "An expiry that overflows in Unix milliseconds is rejected"
+  },
+  {
+    "name": "SET EXAT overflow",
+    "command": ["SET", "due:set", "v", "EXAT", "9223372036854775807"],
+    "expected": "ERR invalid expire time in 'set' command",
+    "type": "error",
+    "version": "6.2.0",
+    "description": "A seconds timestamp that overflows in milliseconds is rejected"
+  },
+  {
+    "name": "SET EXAT in the past",
+    "command": ["SET", "due:at", "v", "EXAT", "1"],
+    "expected": "OK",
+    "type": "simple_string",
+    "version": "6.2.0",
+    "description": "SET with a past timestamp replies OK (#264)"
+  },
+  {
+    "name": "SET EXAT in the past deletes the key",
+    "command": ["EXISTS", "due:at2"],
+    "expected": 0,
+    "type": "integer",
+    "version": "6.2.0",
+    "description": "The key is gone after SET with a past timestamp (#264)",
+    "setup": [["SET", "due:at2", "v", "EXAT", "1"]]
+  },
+  {
+    "name": "SET PXAT in the past with GET",
+    "command": ["SET", "due:atg", "new", "PXAT", "1", "GET"],
+    "expected": "old",
+    "type": "bulk_string",
+    "version": "6.2.0",
+    "description": "GET returns the old value of a key deleted by a past timestamp (#264)",
+    "setup": [["SET", "due:atg", "old"]]
+  },
+  {
+    "name": "SET PXAT in the past deletes an old key",
+    "command": ["EXISTS", "due:atg2"],
+    "expected": 0,
+    "type": "integer",
+    "version": "6.2.0",
+    "description": "The key is gone after SET with a past timestamp (#264)",
+    "setup": [["SET", "due:atg2", "old"], ["SET", "due:atg2", "new", "PXAT", "1"]]
+  },
+  {
+    "name": "SET XX PXAT in the past on a missing key",
+    "command": ["SET", "due:atxx", "v", "XX", "PXAT", "1"],
+    "expected": null,
+    "type": "null",
+    "version": "6.2.0",
+    "description": "XX still applies with a past timestamp",
+    "setup": [["DEL", "due:atxx"]]
+  },
+  {
+    "name": "SET PXAT in the past deletes a hash's fields",
+    "command": ["HGETALL", "due:hash"],
+    "expected": ["g", "2"],
+    "type": "array",
+    "expected_resp3": {"$map": [["g", "2"]]},
+    "type_resp3": "resp3",
+    "version": "6.2.0",
+    "description": "The fields of a hash replaced by a due SET do not come back (#264)",
+    "setup": [["DEL", "due:hash"], ["HSET", "due:hash", "f", "1"], ["SET", "due:hash", "v", "PXAT", "1"], ["HSET", "due:hash", "g", "2"]]
+  },
+  {
+    "name": "SET KEEPTTL on a missing key",
+    "command": ["SET", "due:keepttl", "v", "KEEPTTL"],
+    "expected": "OK",
+    "type": "simple_string",
+    "version": "6.0.0",
+    "description": "KEEPTTL on a missing key stores it without a TTL",
+    "setup": [["DEL", "due:keepttl"]]
+  },
+  {
+    "name": "GETEX EXAT in the past",
+    "command": ["GETEX", "due:gx", "EXAT", "1"],
+    "expected": "v",
+    "type": "bulk_string",
+    "version": "6.2.0",
+    "description": "GETEX returns the value of a key it deletes (#264)",
+    "setup": [["SET", "due:gx", "v"]]
+  },
+  {
+    "name": "GETEX PXAT in the past deletes the key",
+    "command": ["EXISTS", "due:gx2"],
+    "expected": 0,
+    "type": "integer",
+    "version": "6.2.0",
+    "description": "The key is gone after GETEX with a past timestamp (#264)",
+    "setup": [["SET", "due:gx2", "v"], ["GETEX", "due:gx2", "PXAT", "1"]]
+  },
+  {
+    "name": "GETEX EX 0",
+    "command": ["GETEX", "due:gx3", "EX", "0"],
+    "expected": "ERR invalid expire time in 'getex' command",
+    "type": "error",
+    "version": "6.2.0",
+    "description": "GETEX needs a positive TTL (#264)",
+    "setup": [["SET", "due:gx3", "v"]]
+  },
+  {
+    "name": "GETEX EX 0 on a missing key",
+    "command": ["GETEX", "due:gxmissing", "EX", "0"],
+    "expected": null,
+    "type": "null",
+    "version": "6.2.0",
+    "description": "The key is looked up before the TTL is checked, as in Redis",
+    "setup": [["DEL", "due:gxmissing"]]
+  },
+  {
+    "name": "GETEX PX overflow keeps the key",
+    "command": ["GET", "due:gx4"],
+    "expected": "v",
+    "type": "bulk_string",
+    "version": "6.2.0",
+    "description": "A rejected GETEX leaves the key alone",
+    "setup": [["SET", "due:gx4", "v"], ["GETEX", "due:gx4", "PX", "9223372036854775807"]]
   },
   {
     "name": "OBJECT IDLETIME returns nil",
@@ -613,6 +1144,147 @@
     "setup": [["RPUSH", "mylist16", "a", "b"]]
   },
   {
+    "name": "LINSERT missing key",
+    "command": ["LINSERT", "linsert_nokey", "BEFORE", "a", "x"],
+    "expected": 0,
+    "type": "integer",
+    "version": "2.0.0",
+    "description": "LINSERT on a key that does not exist replies 0, not -1",
+    "setup": [["DEL", "linsert_nokey"]]
+  },
+  {
+    "name": "LINSERT unknown position is a syntax error",
+    "command": ["LINSERT", "linsert_badpos", "MIDDLE", "a", "x"],
+    "expected": "syntax error",
+    "type": "error",
+    "version": "2.0.0",
+    "description": "LINSERT accepts only BEFORE or AFTER",
+    "setup": [["DEL", "linsert_badpos"], ["RPUSH", "linsert_badpos", "a"]]
+  },
+  {
+    "name": "LINSERT unknown position leaves the list unchanged",
+    "command": ["LRANGE", "linsert_badpos2", "0", "-1"],
+    "expected": ["a"],
+    "type": "array",
+    "version": "2.0.0",
+    "description": "A rejected LINSERT position inserts nothing",
+    "setup": [["DEL", "linsert_badpos2"], ["RPUSH", "linsert_badpos2", "a"], ["LINSERT", "linsert_badpos2", "MIDDLE", "a", "x"]]
+  },
+  {
+    "name": "LINSERT unknown position checked before the key type",
+    "command": ["LINSERT", "linsert_badpos_str", "MIDDLE", "a", "x"],
+    "expected": "syntax error",
+    "type": "error",
+    "version": "2.0.0",
+    "description": "The position word is validated before WRONGTYPE",
+    "setup": [["DEL", "linsert_badpos_str"], ["SET", "linsert_badpos_str", "v"]]
+  },
+  {
+    "name": "LSET index out of range",
+    "command": ["LSET", "lset_oor", "5", "x"],
+    "expected": "index out of range",
+    "type": "error",
+    "version": "1.0.0",
+    "description": "LSET past the end of an existing list replies ERR index out of range",
+    "setup": [["DEL", "lset_oor"], ["RPUSH", "lset_oor", "a"]]
+  },
+  {
+    "name": "LSET missing key",
+    "command": ["LSET", "lset_nokey", "0", "x"],
+    "expected": "no such key",
+    "type": "error",
+    "version": "1.0.0",
+    "description": "LSET on a key that does not exist replies ERR no such key",
+    "setup": [["DEL", "lset_nokey"]]
+  },
+  {
+    "name": "LREM count of i64::MIN is out of range",
+    "command": ["LREM", "lrem_min", "-9223372036854775808", "a"],
+    "expected": "value is out of range, value must between -9223372036854775807 and 9223372036854775807",
+    "type": "error",
+    "version": "1.0.0",
+    "description": "LREM rejects the count whose negation overflows",
+    "setup": [["DEL", "lrem_min"], ["RPUSH", "lrem_min", "a"]]
+  },
+  {
+    "name": "LREM count of i64::MIN leaves the list unchanged",
+    "command": ["LRANGE", "lrem_min2", "0", "-1"],
+    "expected": ["a"],
+    "type": "array",
+    "version": "1.0.0",
+    "description": "A rejected LREM count removes nothing",
+    "setup": [["DEL", "lrem_min2"], ["RPUSH", "lrem_min2", "a"], ["LREM", "lrem_min2", "-9223372036854775808", "a"]]
+  },
+  {
+    "name": "RPOPLPUSH",
+    "command": ["RPOPLPUSH", "rpl_src", "rpl_dst"],
+    "expected": "b",
+    "type": "bulk_string",
+    "version": "1.2.0",
+    "description": "Moves the tail of the source to the head of the destination",
+    "setup": [["DEL", "rpl_src", "rpl_dst"], ["RPUSH", "rpl_src", "a", "b"], ["RPUSH", "rpl_dst", "c"]]
+  },
+  {
+    "name": "RPOPLPUSH onto the same list",
+    "command": ["RPOPLPUSH", "rpl_rotate", "rpl_rotate"],
+    "expected": "c",
+    "type": "bulk_string",
+    "version": "1.2.0",
+    "description": "With one key, the tail is rotated to the head",
+    "setup": [["DEL", "rpl_rotate"], ["RPUSH", "rpl_rotate", "a", "b", "c"]]
+  },
+  {
+    "name": "The list after RPOPLPUSH onto itself",
+    "command": ["LRANGE", "rpl_rotate", "0", "-1"],
+    "expected": ["c", "a", "b"],
+    "type": "array",
+    "version": "1.2.0",
+    "description": "The rotated element is at the head and nothing was lost"
+  },
+  {
+    "name": "RPOPLPUSH from a missing key to a string key",
+    "command": ["RPOPLPUSH", "rpl_missing", "rpl_missing_str"],
+    "expected": null,
+    "type": "null",
+    "version": "1.2.0",
+    "description": "A missing source replies nil before the destination's type is checked",
+    "setup": [["DEL", "rpl_missing", "rpl_missing_str"], ["SET", "rpl_missing_str", "x"]]
+  },
+  {
+    "name": "RPOPLPUSH to a string key",
+    "command": ["RPOPLPUSH", "rpl_wt_src", "rpl_wt_str"],
+    "expected": "WRONGTYPE",
+    "type": "error",
+    "version": "1.2.0",
+    "description": "A destination of the wrong type is an error",
+    "setup": [["DEL", "rpl_wt_src", "rpl_wt_str"], ["RPUSH", "rpl_wt_src", "a", "b"], ["SET", "rpl_wt_str", "x"]]
+  },
+  {
+    "name": "The source after RPOPLPUSH to a string key",
+    "command": ["LRANGE", "rpl_wt_src", "0", "-1"],
+    "expected": ["a", "b"],
+    "type": "array",
+    "version": "1.2.0",
+    "description": "Nothing was popped"
+  },
+  {
+    "name": "RPOPLPUSH to a string key inside MULTI",
+    "command": ["EXEC"],
+    "expected": "EXECABORT Transaction discarded because of: WRONGTYPE",
+    "type": "error",
+    "version": "invar",
+    "description": "Unlike Redis, a runtime error discards the whole transaction (#236)",
+    "setup": [["DEL", "rpl_tx_src", "rpl_tx_str"], ["RPUSH", "rpl_tx_src", "a", "b"], ["SET", "rpl_tx_str", "x"], ["MULTI"], ["RPOPLPUSH", "rpl_tx_src", "rpl_tx_str"]]
+  },
+  {
+    "name": "The source after RPOPLPUSH to a string key inside MULTI",
+    "command": ["LRANGE", "rpl_tx_src", "0", "-1"],
+    "expected": ["a", "b"],
+    "type": "array",
+    "version": "1.2.0",
+    "description": "The element was not popped and lost (#236)"
+  },
+  {
     "name": "SADD",
     "command": ["SADD", "set_test1", "a", "b", "c"],
     "expected": 3,
@@ -719,6 +1391,78 @@
     "version": "1.0.0",
     "description": "Get random member from set",
     "setup": [["SADD", "set_test7", "someval"]]
+  },
+  {
+    "name": "SRANDMEMBER with count of one",
+    "command": ["SRANDMEMBER", "set_srand_one", "1"],
+    "expected": ["a"],
+    "type": "array",
+    "version": "2.6.0",
+    "description": "An explicit count, even 1, replies an array",
+    "setup": [["DEL", "set_srand_one"], ["SADD", "set_srand_one", "a"]]
+  },
+  {
+    "name": "SRANDMEMBER positive count is capped",
+    "command": ["SRANDMEMBER", "set_srand_cap", "5"],
+    "expected": ["a"],
+    "type": "array",
+    "version": "2.6.0",
+    "description": "A positive count returns distinct members, at most the set size",
+    "setup": [["DEL", "set_srand_cap"], ["SADD", "set_srand_cap", "a"]]
+  },
+  {
+    "name": "SRANDMEMBER negative count repeats",
+    "command": ["SRANDMEMBER", "set_srand_neg", "-3"],
+    "expected": ["a", "a", "a"],
+    "type": "array",
+    "version": "2.6.0",
+    "description": "A negative count samples with replacement, exactly |count| members",
+    "setup": [["DEL", "set_srand_neg"], ["SADD", "set_srand_neg", "a"]]
+  },
+  {
+    "name": "SRANDMEMBER without count on a missing key",
+    "command": ["SRANDMEMBER", "set_srand_missing"],
+    "expected": null,
+    "type": "null",
+    "version": "1.0.0",
+    "description": "SRANDMEMBER without a count returns null for a missing key",
+    "setup": [["DEL", "set_srand_missing"]]
+  },
+  {
+    "name": "SRANDMEMBER with count on a missing key",
+    "command": ["SRANDMEMBER", "set_srand_missing_count", "2"],
+    "expected": [],
+    "type": "array",
+    "version": "2.6.0",
+    "description": "SRANDMEMBER with a count returns an empty array for a missing key",
+    "setup": [["DEL", "set_srand_missing_count"]]
+  },
+  {
+    "name": "SRANDMEMBER too many arguments",
+    "command": ["SRANDMEMBER", "set_srand_extra", "1", "x"],
+    "expected": "syntax error",
+    "type": "error",
+    "version": "2.6.0",
+    "description": "SRANDMEMBER rejects arguments after the count",
+    "setup": [["DEL", "set_srand_extra"], ["SADD", "set_srand_extra", "a"]]
+  },
+  {
+    "name": "SRANDMEMBER non-integer count",
+    "command": ["SRANDMEMBER", "set_srand_nan", "x"],
+    "expected": "not an integer",
+    "type": "error",
+    "version": "2.6.0",
+    "description": "SRANDMEMBER rejects a count that is not an integer",
+    "setup": [["DEL", "set_srand_nan"], ["SADD", "set_srand_nan", "a"]]
+  },
+  {
+    "name": "SRANDMEMBER negative count out of range",
+    "command": ["SRANDMEMBER", "set_srand_huge", "-1048577"],
+    "expected": "out of range",
+    "type": "error",
+    "version": "2.6.0",
+    "description": "Invar bounds a negative count to 1048576 members, so a huge one cannot exhaust memory",
+    "setup": [["DEL", "set_srand_huge"], ["SADD", "set_srand_huge", "a"]]
   },
   {
     "name": "SMOVE",
@@ -1325,12 +2069,12 @@
     "setup": [["DEL", "zscan_missing_badopt"]]
   },
   {
-    "name": "ZSCAN option error inside MULTI does not abort EXEC",
+    "name": "ZSCAN option error inside MULTI aborts EXEC",
     "command": ["EXEC"],
-    "expected": [{"error": true}, 1],
-    "type": "array",
-    "version": "2.8.0",
-    "description": "A bad ZSCAN option is a runtime error: EXEC still runs the rest of the transaction",
+    "expected": "EXECABORT Transaction discarded because of: ERR",
+    "type": "error",
+    "version": "invar",
+    "description": "A bad ZSCAN option is a runtime error. Unlike Redis, which runs the rest of the transaction, Invar discards all of it",
     "setup": [["DEL", "zscan_multi"], ["ZADD", "zscan_multi", "1", "a"], ["MULTI"], ["ZSCAN", "zscan_multi", "0", "COUNT", "0"], ["ZCARD", "zscan_multi"]]
   },
   {
@@ -1486,6 +2230,79 @@
     "setup": [["DEL", "zint_zpopmax"], ["ZADD", "zint_zpopmax", "1", "a", "2", "b"]]
   },
   {
+    "name": "ZPOPMAX with count replies highest score first",
+    "command": ["ZPOPMAX", "zint_zpopmax_count", "2"],
+    "expected": ["c", "3", "b", "2"],
+    "type": "array",
+    "expected_resp3": [["c", 3], ["b", 2]],
+    "type_resp3": "resp3",
+    "version": "5.0.0",
+    "description": "ZPOPMAX with a count replies members in descending score order, the order they are popped in",
+    "setup": [["DEL", "zint_zpopmax_count"], ["ZADD", "zint_zpopmax_count", "1", "a", "2", "b", "3", "c"]]
+  },
+  {
+    "name": "ZRANGEBYSCORE rejects a nan bound",
+    "command": ["ZRANGEBYSCORE", "znan", "nan", "+inf"],
+    "expected": "ERR min or max is not a float",
+    "type": "error",
+    "version": "1.0.0",
+    "description": "A nan min is not a valid score bound",
+    "setup": [["DEL", "znan"], ["ZADD", "znan", "1", "a", "2", "b", "3", "c"]]
+  },
+  {
+    "name": "ZREVRANGEBYSCORE rejects a nan bound",
+    "command": ["ZREVRANGEBYSCORE", "znan", "+inf", "nan"],
+    "expected": "ERR min or max is not a float",
+    "type": "error",
+    "version": "1.0.0",
+    "description": "A nan min is not a valid score bound",
+    "setup": [["DEL", "znan"], ["ZADD", "znan", "1", "a", "2", "b", "3", "c"]]
+  },
+  {
+    "name": "ZCOUNT rejects nan bounds",
+    "command": ["ZCOUNT", "znan", "nan", "nan"],
+    "expected": "ERR min or max is not a float",
+    "type": "error",
+    "version": "1.0.0",
+    "description": "nan is not a valid score bound",
+    "setup": [["DEL", "znan"], ["ZADD", "znan", "1", "a", "2", "b", "3", "c"]]
+  },
+  {
+    "name": "ZCOUNT rejects an exclusive nan bound",
+    "command": ["ZCOUNT", "znan", "(nan", "+inf"],
+    "expected": "ERR min or max is not a float",
+    "type": "error",
+    "version": "1.0.0",
+    "description": "(nan is not a valid score bound either",
+    "setup": [["DEL", "znan"], ["ZADD", "znan", "1", "a", "2", "b", "3", "c"]]
+  },
+  {
+    "name": "ZRANGE BYSCORE rejects a nan bound",
+    "command": ["ZRANGE", "znan", "-inf", "nan", "BYSCORE"],
+    "expected": "ERR min or max is not a float",
+    "type": "error",
+    "version": "1.0.0",
+    "description": "A nan max is not a valid score bound",
+    "setup": [["DEL", "znan"], ["ZADD", "znan", "1", "a", "2", "b", "3", "c"]]
+  },
+  {
+    "name": "ZREMRANGEBYSCORE rejects nan bounds",
+    "command": ["ZREMRANGEBYSCORE", "znan", "nan", "nan"],
+    "expected": "ERR min or max is not a float",
+    "type": "error",
+    "version": "1.0.0",
+    "description": "ZREMRANGEBYSCORE with nan bounds is an error and removes nothing",
+    "setup": [["DEL", "znan"], ["ZADD", "znan", "1", "a", "2", "b", "3", "c"]]
+  },
+  {
+    "name": "ZCARD after ZREMRANGEBYSCORE with nan bounds",
+    "command": ["ZCARD", "znan"],
+    "expected": 3,
+    "type": "integer",
+    "version": "1.0.0",
+    "description": "The rejected ZREMRANGEBYSCORE left every member in place"
+  },
+  {
     "name": "ZRANGEBYSCORE filters by score",
     "command": ["ZRANGEBYSCORE", "zint_zrbs", "2", "3"],
     "expected": ["b", "c"],
@@ -1551,6 +2368,109 @@
     "version": "1.0.0",
     "description": "ZRANDMEMBER with count returns array of members",
     "setup": [["DEL", "zint_zrand"], ["ZADD", "zint_zrand", "1", "a"]]
+  },
+  {
+    "name": "ZRANDMEMBER without count",
+    "command": ["ZRANDMEMBER", "zint_zrand_one"],
+    "expected": "a",
+    "type": "bulk_string",
+    "version": "6.2.0",
+    "description": "ZRANDMEMBER without a count returns a single bulk string",
+    "setup": [["DEL", "zint_zrand_one"], ["ZADD", "zint_zrand_one", "1", "a"]]
+  },
+  {
+    "name": "ZRANDMEMBER without count on a missing key",
+    "command": ["ZRANDMEMBER", "zint_zrand_missing"],
+    "expected": null,
+    "type": "null",
+    "version": "6.2.0",
+    "description": "ZRANDMEMBER without a count returns null for a missing key",
+    "setup": [["DEL", "zint_zrand_missing"]]
+  },
+  {
+    "name": "ZRANDMEMBER with count on a missing key",
+    "command": ["ZRANDMEMBER", "zint_zrand_missing_count", "3"],
+    "expected": [],
+    "type": "array",
+    "version": "6.2.0",
+    "description": "ZRANDMEMBER with a count returns an empty array for a missing key",
+    "setup": [["DEL", "zint_zrand_missing_count"]]
+  },
+  {
+    "name": "ZRANDMEMBER negative count repeats",
+    "command": ["ZRANDMEMBER", "zint_zrand_neg", "-3"],
+    "expected": ["a", "a", "a"],
+    "type": "array",
+    "version": "6.2.0",
+    "description": "A negative count samples with replacement, exactly |count| members and no scores",
+    "setup": [["DEL", "zint_zrand_neg"], ["ZADD", "zint_zrand_neg", "1", "a"]]
+  },
+  {
+    "name": "ZRANDMEMBER positive count is capped",
+    "command": ["ZRANDMEMBER", "zint_zrand_cap", "5"],
+    "expected": ["a"],
+    "type": "array",
+    "version": "6.2.0",
+    "description": "A positive count returns distinct members, at most the set size",
+    "setup": [["DEL", "zint_zrand_cap"], ["ZADD", "zint_zrand_cap", "1", "a"]]
+  },
+  {
+    "name": "ZRANDMEMBER WITHSCORES",
+    "command": ["ZRANDMEMBER", "zint_zrand_ws", "2", "WITHSCORES"],
+    "expected": ["a", "1"],
+    "type": "array",
+    "expected_resp3": [["a", 1]],
+    "type_resp3": "resp3",
+    "version": "6.2.0",
+    "description": "ZRANDMEMBER WITHSCORES returns members with their scores",
+    "setup": [["DEL", "zint_zrand_ws"], ["ZADD", "zint_zrand_ws", "1", "a"]]
+  },
+  {
+    "name": "ZRANDMEMBER negative count WITHSCORES",
+    "command": ["ZRANDMEMBER", "zint_zrand_negws", "-2", "withscores"],
+    "expected": ["a", "1", "a", "1"],
+    "type": "array",
+    "expected_resp3": [["a", 1], ["a", 1]],
+    "type_resp3": "resp3",
+    "version": "6.2.0",
+    "description": "WITHSCORES applies to a negative count too",
+    "setup": [["DEL", "zint_zrand_negws"], ["ZADD", "zint_zrand_negws", "1", "a"]]
+  },
+  {
+    "name": "ZRANDMEMBER unknown option",
+    "command": ["ZRANDMEMBER", "zint_zrand_bad", "1", "WITHVALUES"],
+    "expected": "syntax error",
+    "type": "error",
+    "version": "6.2.0",
+    "description": "ZRANDMEMBER rejects a trailing argument other than WITHSCORES",
+    "setup": [["DEL", "zint_zrand_bad"], ["ZADD", "zint_zrand_bad", "1", "a"]]
+  },
+  {
+    "name": "ZRANDMEMBER too many arguments",
+    "command": ["ZRANDMEMBER", "zint_zrand_extra", "1", "WITHSCORES", "x"],
+    "expected": "syntax error",
+    "type": "error",
+    "version": "6.2.0",
+    "description": "ZRANDMEMBER rejects arguments after WITHSCORES",
+    "setup": [["DEL", "zint_zrand_extra"], ["ZADD", "zint_zrand_extra", "1", "a"]]
+  },
+  {
+    "name": "ZRANDMEMBER negative count out of range",
+    "command": ["ZRANDMEMBER", "zint_zrand_huge", "-1048577"],
+    "expected": "out of range",
+    "type": "error",
+    "version": "6.2.0",
+    "description": "Invar bounds a negative count to 1048576 members, so a huge one cannot exhaust memory",
+    "setup": [["DEL", "zint_zrand_huge"], ["ZADD", "zint_zrand_huge", "1", "a"]]
+  },
+  {
+    "name": "ZRANDMEMBER largest negative count",
+    "command": ["ZRANDMEMBER", "zint_zrand_max", "-1048576"],
+    "expected": 1048576,
+    "type": "array_length",
+    "version": "6.2.0",
+    "description": "A negative count at the bound is served in full",
+    "setup": [["DEL", "zint_zrand_max"], ["ZADD", "zint_zrand_max", "1", "a"]]
   },
   {
     "name": "ZDIFF returns difference",
@@ -2162,6 +3082,51 @@
     "setup": [["DEL", "h_norand"]]
   },
   {
+    "name": "HRANDFIELD with count of one",
+    "command": ["HRANDFIELD", "h_rand_one", "1"],
+    "expected": ["f"],
+    "type": "array",
+    "version": "6.2.0",
+    "description": "An explicit count, even 1, replies an array",
+    "setup": [["DEL", "h_rand_one"], ["HSET", "h_rand_one", "f", "v"]]
+  },
+  {
+    "name": "HRANDFIELD with count on a missing key",
+    "command": ["HRANDFIELD", "h_rand_missing_count", "2"],
+    "expected": [],
+    "type": "array",
+    "version": "6.2.0",
+    "description": "HRANDFIELD with a count returns an empty array for a missing key",
+    "setup": [["DEL", "h_rand_missing_count"]]
+  },
+  {
+    "name": "HRANDFIELD too many arguments",
+    "command": ["HRANDFIELD", "h_rand_extra", "1", "WITHVALUES", "x"],
+    "expected": "syntax error",
+    "type": "error",
+    "version": "6.2.0",
+    "description": "HRANDFIELD rejects arguments after WITHVALUES",
+    "setup": [["DEL", "h_rand_extra"], ["HSET", "h_rand_extra", "f", "v"]]
+  },
+  {
+    "name": "HRANDFIELD negative count out of range",
+    "command": ["HRANDFIELD", "h_rand_huge", "-9223372036854775808"],
+    "expected": "out of range",
+    "type": "error",
+    "version": "6.2.0",
+    "description": "Invar bounds a negative count to 1048576 fields, so a huge one cannot exhaust memory",
+    "setup": [["DEL", "h_rand_huge"], ["HSET", "h_rand_huge", "f", "v"]]
+  },
+  {
+    "name": "HRANDFIELD WITHVALUES count out of range",
+    "command": ["HRANDFIELD", "h_rand_halfrange", "4611686018427387904", "WITHVALUES"],
+    "expected": "out of range",
+    "type": "error",
+    "version": "6.2.0",
+    "description": "With WITHVALUES the count is bounded to half the range, as in Redis",
+    "setup": [["DEL", "h_rand_halfrange"], ["HSET", "h_rand_halfrange", "f", "v"]]
+  },
+  {
     "name": "HSETNX sets a new field",
     "command": ["HSETNX", "h_setnx", "field1", "value1"],
     "expected": 1,
@@ -2205,6 +3170,159 @@
     "version": "2.0.0",
     "description": "After HDEL removes one field, remaining fields are still accessible",
     "setup": [["DEL", "h_del_multi"], ["HSET", "h_del_multi", "a", "1", "b", "2", "c", "3"], ["HDEL", "h_del_multi", "a"]]
+  },
+  {
+    "name": "HGET WRONGTYPE",
+    "command": ["HGET", "h_wt_str", "f"],
+    "expected": "WRONGTYPE",
+    "type": "error",
+    "version": "2.0.0",
+    "description": "HGET on a key holding a string replies WRONGTYPE",
+    "setup": [["DEL", "h_wt_str"], ["SET", "h_wt_str", "v"]]
+  },
+  {
+    "name": "HMGET WRONGTYPE",
+    "command": ["HMGET", "h_wt_str", "f", "g"],
+    "expected": "WRONGTYPE",
+    "type": "error",
+    "version": "2.0.0",
+    "description": "HMGET on a key holding a string replies WRONGTYPE",
+    "setup": [["DEL", "h_wt_str"], ["SET", "h_wt_str", "v"]]
+  },
+  {
+    "name": "HGETALL WRONGTYPE",
+    "command": ["HGETALL", "h_wt_str"],
+    "expected": "WRONGTYPE",
+    "type": "error",
+    "version": "2.0.0",
+    "description": "HGETALL on a key holding a string replies WRONGTYPE",
+    "setup": [["DEL", "h_wt_str"], ["SET", "h_wt_str", "v"]]
+  },
+  {
+    "name": "HKEYS WRONGTYPE",
+    "command": ["HKEYS", "h_wt_str"],
+    "expected": "WRONGTYPE",
+    "type": "error",
+    "version": "2.0.0",
+    "description": "HKEYS on a key holding a string replies WRONGTYPE",
+    "setup": [["DEL", "h_wt_str"], ["SET", "h_wt_str", "v"]]
+  },
+  {
+    "name": "HVALS WRONGTYPE",
+    "command": ["HVALS", "h_wt_str"],
+    "expected": "WRONGTYPE",
+    "type": "error",
+    "version": "2.0.0",
+    "description": "HVALS on a key holding a string replies WRONGTYPE",
+    "setup": [["DEL", "h_wt_str"], ["SET", "h_wt_str", "v"]]
+  },
+  {
+    "name": "HEXISTS WRONGTYPE",
+    "command": ["HEXISTS", "h_wt_str", "f"],
+    "expected": "WRONGTYPE",
+    "type": "error",
+    "version": "2.0.0",
+    "description": "HEXISTS on a key holding a string replies WRONGTYPE",
+    "setup": [["DEL", "h_wt_str"], ["SET", "h_wt_str", "v"]]
+  },
+  {
+    "name": "HSTRLEN WRONGTYPE",
+    "command": ["HSTRLEN", "h_wt_str", "f"],
+    "expected": "WRONGTYPE",
+    "type": "error",
+    "version": "3.2.0",
+    "description": "HSTRLEN on a key holding a string replies WRONGTYPE",
+    "setup": [["DEL", "h_wt_str"], ["SET", "h_wt_str", "v"]]
+  },
+  {
+    "name": "HRANDFIELD WRONGTYPE",
+    "command": ["HRANDFIELD", "h_wt_str"],
+    "expected": "WRONGTYPE",
+    "type": "error",
+    "version": "6.2.0",
+    "description": "HRANDFIELD on a key holding a string replies WRONGTYPE",
+    "setup": [["DEL", "h_wt_str"], ["SET", "h_wt_str", "v"]]
+  },
+  {
+    "name": "HRANDFIELD with count WRONGTYPE",
+    "command": ["HRANDFIELD", "h_wt_str", "2", "WITHVALUES"],
+    "expected": "WRONGTYPE",
+    "type": "error",
+    "version": "6.2.0",
+    "description": "HRANDFIELD on a key holding a string replies WRONGTYPE",
+    "setup": [["DEL", "h_wt_str"], ["SET", "h_wt_str", "v"]]
+  },
+  {
+    "name": "HSCAN WRONGTYPE",
+    "command": ["HSCAN", "h_wt_str", "0"],
+    "expected": "WRONGTYPE",
+    "type": "error",
+    "version": "2.8.0",
+    "description": "HSCAN on a key holding a string replies WRONGTYPE",
+    "setup": [["DEL", "h_wt_str"], ["SET", "h_wt_str", "v"]]
+  },
+  {
+    "name": "HGET WRONGTYPE on a list",
+    "command": ["HGET", "h_wt_list", "f"],
+    "expected": "WRONGTYPE",
+    "type": "error",
+    "version": "2.0.0",
+    "description": "HGET on a key holding a list replies WRONGTYPE",
+    "setup": [["DEL", "h_wt_list"], ["RPUSH", "h_wt_list", "f"]]
+  },
+  {
+    "name": "HGET WRONGTYPE leaves the string intact",
+    "command": ["GET", "h_wt_keep"],
+    "expected": "v",
+    "type": "bulk_string",
+    "version": "2.0.0",
+    "description": "A hash read that fails with WRONGTYPE does not touch the key",
+    "setup": [["DEL", "h_wt_keep"], ["SET", "h_wt_keep", "v"], ["HGET", "h_wt_keep", "f"], ["HGETALL", "h_wt_keep"]]
+  },
+  {
+    "name": "INCR on a hash WRONGTYPE",
+    "command": ["INCR", "incr_wt_hash"],
+    "expected": "WRONGTYPE",
+    "type": "error",
+    "version": "1.0.0",
+    "description": "INCR on a hash replies WRONGTYPE, not a not-an-integer error",
+    "setup": [["DEL", "incr_wt_hash"], ["HSET", "incr_wt_hash", "f", "v"]]
+  },
+  {
+    "name": "INCRBY on a list WRONGTYPE",
+    "command": ["INCRBY", "incr_wt_list", "5"],
+    "expected": "WRONGTYPE",
+    "type": "error",
+    "version": "1.0.0",
+    "description": "INCRBY on a list replies WRONGTYPE, not a not-an-integer error",
+    "setup": [["DEL", "incr_wt_list"], ["RPUSH", "incr_wt_list", "1"]]
+  },
+  {
+    "name": "DECR on a set WRONGTYPE",
+    "command": ["DECR", "incr_wt_set"],
+    "expected": "WRONGTYPE",
+    "type": "error",
+    "version": "1.0.0",
+    "description": "DECR on a set replies WRONGTYPE, not a not-an-integer error",
+    "setup": [["DEL", "incr_wt_set"], ["SADD", "incr_wt_set", "1"]]
+  },
+  {
+    "name": "DECRBY on a hash WRONGTYPE",
+    "command": ["DECRBY", "incr_wt_hash", "2"],
+    "expected": "WRONGTYPE",
+    "type": "error",
+    "version": "1.0.0",
+    "description": "DECRBY on a hash replies WRONGTYPE, not a not-an-integer error",
+    "setup": [["DEL", "incr_wt_hash"], ["HSET", "incr_wt_hash", "f", "v"]]
+  },
+  {
+    "name": "INCR WRONGTYPE leaves the hash intact",
+    "command": ["HGET", "incr_wt_keep", "f"],
+    "expected": "v",
+    "type": "bulk_string",
+    "version": "2.0.0",
+    "description": "A failed INCR on a hash does not modify it",
+    "setup": [["DEL", "incr_wt_keep"], ["HSET", "incr_wt_keep", "f", "v"], ["INCR", "incr_wt_keep"]]
   },
   {
     "name": "SETBIT sets a bit to 1",
@@ -2514,19 +3632,38 @@
     "version_note": "run immediately after the previous test case"
   },
   {
-    "name": "MULTI runtime error doesn't roll back sibling commands",
+    "name": "A runtime error inside MULTI discards the whole transaction",
     "command": ["EXEC"],
-    "expected": ["OK", {"error": true}],
-    "type": "array",
-    "version": "1.2.0",
+    "expected": "EXECABORT Transaction discarded because of: WRONGTYPE",
+    "type": "error",
+    "version": "invar",
+    "description": "Unlike Redis, which commits the other commands, Invar discards all of them, as it does for a single failed command",
     "setup": [["DEL", "multi_runtime_key"], ["MULTI"], ["SET", "multi_runtime_key", "hello"], ["LPUSH", "multi_runtime_key", "val"]]
   },
   {
-    "name": "Confirm the SET before the WRONGTYPE persisted despite the later failure",
+    "name": "Nothing from a transaction discarded by a runtime error persisted",
     "command": ["GET", "multi_runtime_key"],
-    "expected": "hello",
-    "type": "bulk_string",
-    "version": "1.2.0"
+    "expected": null,
+    "type": "null",
+    "version": "invar",
+    "description": "The SET before the WRONGTYPE was discarded with it"
+  },
+  {
+    "name": "A script that fails inside MULTI discards the whole transaction",
+    "command": ["EXEC"],
+    "expected": "EXECABORT Transaction discarded because of: ERR Error running script",
+    "type": "error",
+    "version": "invar",
+    "description": "Unlike Redis, neither the script's own write nor the commands before it are kept",
+    "setup": [["DEL", "multi_script_a", "multi_script_b"], ["MULTI"], ["SET", "multi_script_a", "1"], ["EVAL", "redis.call('set', KEYS[1], '2') return redis.call('incr', KEYS[2], 'extra')", "2", "multi_script_b", "multi_script_a"]]
+  },
+  {
+    "name": "Nothing from a transaction discarded by a failed script persisted",
+    "command": ["MGET", "multi_script_a", "multi_script_b"],
+    "expected": [null, null],
+    "type": "array",
+    "version": "invar",
+    "description": "Neither the SET before the script nor the script's own SET was kept"
   },
   {
     "name": "Commands within one EXEC see each other's writes",
@@ -2642,6 +3779,94 @@
     "description": "CLIENT GETINFO LIB-VER returns the stored library version"
   },
   {
+    "name": "CLIENT KILL with no filter",
+    "command": ["CLIENT", "KILL"],
+    "expected": "wrong number of arguments for 'client|kill'",
+    "type": "error",
+    "version": "2.8.12",
+    "description": "CLIENT KILL needs an address or at least one filter"
+  },
+  {
+    "name": "CLIENT KILL ID matching nobody",
+    "command": ["CLIENT", "KILL", "ID", "999999999"],
+    "expected": 0,
+    "type": "integer",
+    "version": "2.8.12",
+    "description": "CLIENT KILL with filters replies how many connections it closed"
+  },
+  {
+    "name": "CLIENT KILL ID 0",
+    "command": ["CLIENT", "KILL", "ID", "0"],
+    "expected": "client-id should be greater than 0",
+    "type": "error",
+    "version": "2.8.12",
+    "description": "CLIENT KILL ID refuses an id below 1"
+  },
+  {
+    "name": "CLIENT KILL ID not a number",
+    "command": ["CLIENT", "KILL", "ID", "abc"],
+    "expected": "client-id should be greater than 0",
+    "type": "error",
+    "version": "2.8.12",
+    "description": "CLIENT KILL ID refuses an id that isn't a number"
+  },
+  {
+    "name": "CLIENT KILL unknown TYPE",
+    "command": ["CLIENT", "KILL", "TYPE", "foo"],
+    "expected": "Unknown client type 'foo'",
+    "type": "error",
+    "version": "2.8.12",
+    "description": "CLIENT KILL TYPE takes normal, master, replica, slave or pubsub"
+  },
+  {
+    "name": "CLIENT KILL TYPE master",
+    "command": ["CLIENT", "KILL", "TYPE", "master"],
+    "expected": 0,
+    "type": "integer",
+    "version": "2.8.12",
+    "description": "Invar has no replication links, so TYPE master matches nobody"
+  },
+  {
+    "name": "CLIENT KILL unknown USER",
+    "command": ["CLIENT", "KILL", "USER", "nobody"],
+    "expected": "No such user 'nobody'",
+    "type": "error",
+    "version": "2.8.12",
+    "description": "CLIENT KILL USER refuses a user that doesn't exist; default is the only one"
+  },
+  {
+    "name": "CLIENT KILL SKIPME without a value",
+    "command": ["CLIENT", "KILL", "ID", "1", "SKIPME"],
+    "expected": "syntax error",
+    "type": "error",
+    "version": "2.8.12",
+    "description": "Each CLIENT KILL filter takes a value"
+  },
+  {
+    "name": "CLIENT KILL SKIPME not yes or no",
+    "command": ["CLIENT", "KILL", "ID", "1", "SKIPME", "maybe"],
+    "expected": "syntax error",
+    "type": "error",
+    "version": "2.8.12",
+    "description": "CLIENT KILL SKIPME takes yes or no"
+  },
+  {
+    "name": "CLIENT KILL unknown filter",
+    "command": ["CLIENT", "KILL", "foo", "bar"],
+    "expected": "syntax error",
+    "type": "error",
+    "version": "2.8.12",
+    "description": "CLIENT KILL refuses a filter it doesn't know"
+  },
+  {
+    "name": "CLIENT KILL old form with no such client",
+    "command": ["CLIENT", "KILL", "127.0.0.1:1"],
+    "expected": "No such client",
+    "type": "error",
+    "version": "2.8.12",
+    "description": "The old CLIENT KILL ip:port form replies an error when nothing matches"
+  },
+  {
     "name": "SCAN empty MATCH returns no keys",
     "command": ["SCAN", "0", "MATCH", "invar_scan_a_*", "COUNT", "1000000"],
     "expected": ["0", []],
@@ -2746,6 +3971,117 @@
     "version": "7.2.0",
     "description": "A script run once with EVAL can be run again by its SHA1, with new arguments",
     "setup": [["EVAL", "return 'cached:' .. ARGV[1]", "0", "first"]]
+  },
+  {
+    "name": "SCRIPT LOAD replies the SHA1",
+    "command": ["SCRIPT", "LOAD", "return 1"],
+    "expected": "e0e1f9fabfc9d4800c877a703b823ac0578ff8db",
+    "type": "bulk_string",
+    "version": "7.2.0",
+    "description": "SCRIPT LOAD replies the script's SHA1 hex digest"
+  },
+  {
+    "name": "EVALSHA runs a script loaded by SCRIPT LOAD",
+    "command": ["EVALSHA", "0049f04d559a6679fc4e224908e9c64e43946540", "0", "x"],
+    "expected": "loaded:x",
+    "type": "bulk_string",
+    "version": "7.2.0",
+    "description": "A script cached by SCRIPT LOAD can be run by its SHA1",
+    "setup": [["SCRIPT", "LOAD", "return 'loaded:' .. ARGV[1]"]]
+  },
+  {
+    "name": "SCRIPT LOAD does not run the script",
+    "command": ["EXISTS", "script_load_norun"],
+    "expected": 0,
+    "type": "integer",
+    "version": "7.2.0",
+    "description": "SCRIPT LOAD compiles and caches the script without running it",
+    "setup": [["DEL", "script_load_norun"], ["SCRIPT", "LOAD", "redis.call('SET', 'script_load_norun', '1')"]]
+  },
+  {
+    "name": "SCRIPT LOAD rejects a script that doesn't compile",
+    "command": ["SCRIPT", "LOAD", "return +"],
+    "expected": "ERR Error compiling script",
+    "type": "error",
+    "version": "7.2.0",
+    "description": "A compile error replies the same error as EVAL"
+  },
+  {
+    "name": "EVALSHA inside MULTI runs a script loaded before it",
+    "command": ["EXEC"],
+    "expected": ["in-multi"],
+    "type": "array",
+    "version": "7.2.0",
+    "description": "Clients such as BullMQ's node-redis adapter load scripts up front and send EVALSHA inside MULTI with no EVAL fallback",
+    "setup": [["SCRIPT", "LOAD", "return 'in-multi'"], ["MULTI"], ["EVALSHA", "38fa1e594fbef2ce7096e385ebe81ea24e73cecb", "0"]]
+  },
+  {
+    "name": "EVALSHA inside MULTI runs a script loaded in the same MULTI",
+    "command": ["EXEC"],
+    "expected": ["f79b37f3c517c93b99dabc4f136fe332ebe42901", "same-multi"],
+    "type": "array",
+    "version": "7.2.0",
+    "description": "SCRIPT LOAD queued in a transaction caches its script for an EVALSHA queued after it",
+    "setup": [["MULTI"], ["SCRIPT", "LOAD", "return 'same-multi'"], ["EVALSHA", "f79b37f3c517c93b99dabc4f136fe332ebe42901", "0"]]
+  },
+  {
+    "name": "SCRIPT EXISTS reports each SHA1",
+    "command": ["SCRIPT", "EXISTS", "0fdb70b8794c5d14a6f1280b8227b9380aea0a05", "0000000000000000000000000000000000000000"],
+    "expected": [1, 0],
+    "type": "array",
+    "version": "7.2.0",
+    "description": "SCRIPT EXISTS replies 1 for a cached script and 0 for an unknown one",
+    "setup": [["SCRIPT", "LOAD", "return 'exists'"]]
+  },
+  {
+    "name": "SCRIPT EXISTS needs a SHA1",
+    "command": ["SCRIPT", "EXISTS"],
+    "expected": {"error": true},
+    "type": "error",
+    "version": "7.2.0",
+    "description": "SCRIPT EXISTS with no SHA1 is a wrong-arity error"
+  },
+  {
+    "name": "SCRIPT with an unknown subcommand",
+    "command": ["SCRIPT", "NOSUCH"],
+    "expected": "ERR unknown subcommand",
+    "type": "error",
+    "version": "7.2.0",
+    "description": "An unknown SCRIPT subcommand is an error"
+  },
+  {
+    "name": "SCRIPT FLUSH rejects an unknown mode",
+    "command": ["SCRIPT", "FLUSH", "NOSUCH"],
+    "expected": {"error": true},
+    "type": "error",
+    "version": "7.2.0",
+    "description": "SCRIPT FLUSH only accepts ASYNC or SYNC"
+  },
+  {
+    "name": "SCRIPT FLUSH replies OK",
+    "command": ["SCRIPT", "FLUSH", "SYNC"],
+    "expected": "OK",
+    "type": "simple_string",
+    "version": "7.2.0",
+    "description": "SCRIPT FLUSH empties the script cache"
+  },
+  {
+    "name": "SCRIPT FLUSH forgets loaded scripts",
+    "command": ["SCRIPT", "EXISTS", "8179ef0e89016649bdcd529f0224ed6529e4101e"],
+    "expected": [0],
+    "type": "array",
+    "version": "7.2.0",
+    "description": "A script loaded before SCRIPT FLUSH is no longer cached after it",
+    "setup": [["SCRIPT", "LOAD", "return 'flushed'"], ["SCRIPT", "FLUSH"]]
+  },
+  {
+    "name": "EVALSHA after SCRIPT FLUSH",
+    "command": ["EVALSHA", "8179ef0e89016649bdcd529f0224ed6529e4101e", "0"],
+    "expected": "NOSCRIPT",
+    "type": "error",
+    "version": "7.2.0",
+    "description": "EVALSHA can't run a script flushed from the cache",
+    "setup": [["SCRIPT", "LOAD", "return 'flushed'"], ["SCRIPT", "FLUSH", "ASYNC"]]
   },
   {
     "name": "EVAL reruns a script with new keys and arguments",
@@ -2915,6 +4251,65 @@
     "type": "integer",
     "version": "7.2.0",
     "description": "redis.pcall returns true on success"
+  },
+  {
+    "name": "EVAL redis.pcall returns a nil reply as false",
+    "command": ["EVAL", "local r = redis.pcall('LPOS', KEYS[1], 'x'); return {type(r), tostring(r)}", "1", "eval_rpcall_nolist"],
+    "expected": ["boolean", "false"],
+    "type": "array",
+    "version": "7.0.0",
+    "description": "redis.pcall returns the reply itself, not (true, reply) (#211)"
+  },
+  {
+    "name": "EVAL redis.pcall returns only the reply",
+    "command": ["EVAL", "return {select('#', redis.pcall('GET', KEYS[1])), redis.pcall('GET', KEYS[1])}", "1", "eval_rpcall_str"],
+    "expected": [1, "v"],
+    "type": "array",
+    "version": "7.0.0",
+    "description": "redis.pcall returns a single value on success (#211)",
+    "setup": [["SET", "eval_rpcall_str", "v"]]
+  },
+  {
+    "name": "EVAL redis.pcall returns a status reply as a table",
+    "command": ["EVAL", "return redis.pcall('SET', KEYS[1], 'v').ok", "1", "eval_rpcall_set"],
+    "expected": "OK",
+    "type": "bulk_string",
+    "version": "7.0.0",
+    "description": "redis.pcall returns {ok = ...} for a status reply, as redis.call does (#211)"
+  },
+  {
+    "name": "EVAL redis.pcall returns an error as a table",
+    "command": ["EVAL", "local r = redis.pcall('INCR', KEYS[1]); return {type(r), r.err}", "1", "eval_rpcall_nonint"],
+    "expected": ["table", "ERR value is not an integer or out of range"],
+    "type": "array",
+    "version": "7.0.0",
+    "description": "redis.pcall returns {err = ...} for an error instead of raising it (#211)",
+    "setup": [["SET", "eval_rpcall_nonint", "v"]]
+  },
+  {
+    "name": "EVAL returning a redis.pcall error replies with it",
+    "command": ["EVAL", "return redis.pcall('INCR', KEYS[1])", "1", "eval_rpcall_nonint2"],
+    "expected": "value is not an integer or out of range",
+    "type": "error",
+    "version": "7.0.0",
+    "description": "An error table returned from redis.pcall becomes an error reply (#211)",
+    "setup": [["SET", "eval_rpcall_nonint2", "v"]]
+  },
+  {
+    "name": "EVAL redis.pcall returns invalid arguments as an error table",
+    "command": ["EVAL", "local r, extra = redis.pcall('GET', {}); return {type(r), type(r.err), type(extra)}", "0"],
+    "expected": ["table", "string", "nil"],
+    "type": "array",
+    "version": "7.0.0",
+    "description": "redis.pcall doesn't raise for arguments that can't be converted (#211)"
+  },
+  {
+    "name": "EVAL redis.pcall without arguments returns an error table",
+    "command": ["EVAL", "local r = redis.pcall(); return {type(r), type(r.err)}", "0"],
+    "expected": ["table", "string"],
+    "type": "array",
+    "version": "7.0.0",
+    "description": "redis.pcall doesn't raise when called without a command (#211)"
   },
   {
     "name": "EVAL redis.call with KEYS and ARGV",
@@ -3422,21 +4817,21 @@
     "setup": [["DEL", "stream_bad_del_partial"], ["XADD", "stream_bad_del_partial", "1-0", "f", "v"], ["XDEL", "stream_bad_del_partial", "1-0", "abc"]]
   },
   {
-    "name": "XDEL with a malformed ID inside MULTI errors immediately",
+    "name": "XDEL with a malformed ID inside MULTI is queued",
     "command": ["XDEL", "stream_bad_del_multi", "abc"],
-    "expected": "Invalid stream ID specified as stream command argument",
-    "type": "error",
-    "version": "invar",
-    "description": "Unlike Redis, an argument error is found when the command is queued, and marks the transaction dirty (#249)",
+    "expected": "QUEUED",
+    "type": "simple_string",
+    "version": "5.0.0",
+    "description": "As in Redis, XDEL checks its key before its IDs, so the ID is checked when EXEC runs it",
     "setup": [["DEL", "stream_bad_del_multi"], ["MULTI"], ["XADD", "stream_bad_del_multi", "1-0", "f", "v"]]
   },
   {
-    "name": "EXEC after an argument error returns EXECABORT",
+    "name": "EXEC with a malformed XDEL ID on a stream returns EXECABORT",
     "command": ["EXEC"],
-    "expected": "EXECABORT",
+    "expected": "EXECABORT Transaction discarded because of: ERR Invalid stream ID specified as stream command argument",
     "type": "error",
     "version": "invar",
-    "description": "Unlike Redis, which runs the rest of the transaction, Invar discards all of it (#249)"
+    "description": "Unlike Redis, which runs the rest of the transaction, Invar discards all of it"
   },
   {
     "name": "Nothing from a transaction aborted by an argument error persisted",
@@ -3444,7 +4839,16 @@
     "expected": 0,
     "type": "integer",
     "version": "invar",
-    "description": "The XADD queued before the bad XDEL never ran (#249)"
+    "description": "The XADD queued before the bad XDEL was discarded with it"
+  },
+  {
+    "name": "XDEL with a malformed ID on a missing key inside MULTI",
+    "command": ["EXEC"],
+    "expected": [0],
+    "type": "array",
+    "version": "5.0.0",
+    "description": "As outside MULTI, a missing key replies 0 before its IDs are checked, so the transaction commits",
+    "setup": [["DEL", "stream_bad_del_multi_missing"], ["MULTI"], ["XDEL", "stream_bad_del_multi_missing", "abc"]]
   },
   {
     "name": "XDEL removes entry",
@@ -5668,12 +7072,89 @@
     "name": "ANALYZE ZRANGE an:zset",
     "command": ["ANALYZE", "ZRANGE", "an:zset", "0", "0"],
     "setup": [["DEL", "an:zset"], ["ZADD", "an:zset", "1", "a", "2", "b", "3", "c"]],
-    "expected": [["a"], ["keys_read", 2, "iterators", 1, "keys_scanned", 3, "keys_written", 0, "keys_deleted", 0, "bytes_read", 180, "bytes_written", 0, "attempts", 1]],
-    "expected_resp3": [["a"], {"$map": [["keys_read", 2], ["iterators", 1], ["keys_scanned", 3], ["keys_written", 0], ["keys_deleted", 0], ["bytes_read", 180], ["bytes_written", 0], ["attempts", 1]]}],
+    "expected": [["a"], ["keys_read", 2, "iterators", 1, "keys_scanned", 1, "keys_written", 0, "keys_deleted", 0, "bytes_read", 108, "bytes_written", 0, "attempts", 1]],
+    "expected_resp3": [["a"], {"$map": [["keys_read", 2], ["iterators", 1], ["keys_scanned", 1], ["keys_written", 0], ["keys_deleted", 0], ["bytes_read", 108], ["bytes_written", 0], ["attempts", 1]]}],
     "type": "array",
     "type_resp3": "resp3",
     "version": "invar",
-    "description": "ZRANGE 0 0 loads every member today (#215)"
+    "description": "ZRANGE 0 0 reads only the first member (#215)"
+  },
+  {
+    "name": "ANALYZE ZRANGE an:zset (last)",
+    "command": ["ANALYZE", "ZRANGE", "an:zset", "-1", "-1"],
+    "setup": [["DEL", "an:zset"], ["ZADD", "an:zset", "1", "a", "2", "b", "3", "c"]],
+    "expected": [["c"], ["keys_read", 2, "iterators", 1, "keys_scanned", 1, "keys_written", 0, "keys_deleted", 0, "bytes_read", 108, "bytes_written", 0, "attempts", 1]],
+    "expected_resp3": [["c"], {"$map": [["keys_read", 2], ["iterators", 1], ["keys_scanned", 1], ["keys_written", 0], ["keys_deleted", 0], ["bytes_read", 108], ["bytes_written", 0], ["attempts", 1]]}],
+    "type": "array",
+    "type_resp3": "resp3",
+    "version": "invar",
+    "description": "ZRANGE -1 -1 reads only the last member, from the high end (#215)"
+  },
+  {
+    "name": "ANALYZE ZREVRANGE an:zset",
+    "command": ["ANALYZE", "ZREVRANGE", "an:zset", "0", "0"],
+    "setup": [["DEL", "an:zset"], ["ZADD", "an:zset", "1", "a", "2", "b", "3", "c"]],
+    "expected": [["c"], ["keys_read", 2, "iterators", 1, "keys_scanned", 1, "keys_written", 0, "keys_deleted", 0, "bytes_read", 108, "bytes_written", 0, "attempts", 1]],
+    "expected_resp3": [["c"], {"$map": [["keys_read", 2], ["iterators", 1], ["keys_scanned", 1], ["keys_written", 0], ["keys_deleted", 0], ["bytes_read", 108], ["bytes_written", 0], ["attempts", 1]]}],
+    "type": "array",
+    "type_resp3": "resp3",
+    "version": "invar",
+    "description": "ZREVRANGE 0 0 reads only the last member (#215)"
+  },
+  {
+    "name": "ANALYZE ZRANGEBYSCORE an:zset LIMIT",
+    "command": ["ANALYZE", "ZRANGEBYSCORE", "an:zset", "2", "+inf", "LIMIT", "0", "1"],
+    "setup": [["DEL", "an:zset"], ["ZADD", "an:zset", "1", "a", "2", "b", "3", "c"]],
+    "expected": [["b"], ["keys_read", 2, "iterators", 1, "keys_scanned", 1, "keys_written", 0, "keys_deleted", 0, "bytes_read", 108, "bytes_written", 0, "attempts", 1]],
+    "expected_resp3": [["b"], {"$map": [["keys_read", 2], ["iterators", 1], ["keys_scanned", 1], ["keys_written", 0], ["keys_deleted", 0], ["bytes_read", 108], ["bytes_written", 0], ["attempts", 1]]}],
+    "type": "array",
+    "type_resp3": "resp3",
+    "version": "invar",
+    "description": "ZRANGEBYSCORE seeks to the low bound and stops after LIMIT (#215)"
+  },
+  {
+    "name": "ANALYZE ZREVRANGEBYSCORE an:zset LIMIT",
+    "command": ["ANALYZE", "ZREVRANGEBYSCORE", "an:zset", "+inf", "-inf", "LIMIT", "0", "1"],
+    "setup": [["DEL", "an:zset"], ["ZADD", "an:zset", "1", "a", "2", "b", "3", "c"]],
+    "expected": [["c"], ["keys_read", 2, "iterators", 1, "keys_scanned", 1, "keys_written", 0, "keys_deleted", 0, "bytes_read", 108, "bytes_written", 0, "attempts", 1]],
+    "expected_resp3": [["c"], {"$map": [["keys_read", 2], ["iterators", 1], ["keys_scanned", 1], ["keys_written", 0], ["keys_deleted", 0], ["bytes_read", 108], ["bytes_written", 0], ["attempts", 1]]}],
+    "type": "array",
+    "type_resp3": "resp3",
+    "version": "invar",
+    "description": "ZREVRANGEBYSCORE reads from the high end and stops after LIMIT (#215)"
+  },
+  {
+    "name": "ANALYZE ZREMRANGEBYRANK an:zset (no-op)",
+    "command": ["ANALYZE", "ZREMRANGEBYRANK", "an:zset", "0", "-5"],
+    "setup": [["DEL", "an:zset"], ["ZADD", "an:zset", "1", "a", "2", "b", "3", "c"]],
+    "expected": [0, ["keys_read", 2, "iterators", 0, "keys_scanned", 0, "keys_written", 0, "keys_deleted", 0, "bytes_read", 72, "bytes_written", 0, "attempts", 1]],
+    "expected_resp3": [0, {"$map": [["keys_read", 2], ["iterators", 0], ["keys_scanned", 0], ["keys_written", 0], ["keys_deleted", 0], ["bytes_read", 72], ["bytes_written", 0], ["attempts", 1]]}],
+    "type": "array",
+    "type_resp3": "resp3",
+    "version": "invar",
+    "description": "A ZREMRANGEBYRANK that removes nothing reads only the sentinel (#215)"
+  },
+  {
+    "name": "ANALYZE ZREMRANGEBYRANK an:zset",
+    "command": ["ANALYZE", "ZREMRANGEBYRANK", "an:zset", "0", "-3"],
+    "setup": [["DEL", "an:zset"], ["ZADD", "an:zset", "1", "a", "2", "b", "3", "c"]],
+    "expected": [1, ["keys_read", 3, "iterators", 1, "keys_scanned", 1, "keys_written", 1, "keys_deleted", 2, "bytes_read", 144, "bytes_written", 100, "attempts", 1]],
+    "expected_resp3": [1, {"$map": [["keys_read", 3], ["iterators", 1], ["keys_scanned", 1], ["keys_written", 1], ["keys_deleted", 2], ["bytes_read", 144], ["bytes_written", 100], ["attempts", 1]]}],
+    "type": "array",
+    "type_resp3": "resp3",
+    "version": "invar",
+    "description": "ZREMRANGEBYRANK scans only the members it removes (#215)"
+  },
+  {
+    "name": "ANALYZE ZREMRANGEBYSCORE an:zset",
+    "command": ["ANALYZE", "ZREMRANGEBYSCORE", "an:zset", "-inf", "1"],
+    "setup": [["DEL", "an:zset"], ["ZADD", "an:zset", "1", "a", "2", "b", "3", "c"]],
+    "expected": [1, ["keys_read", 3, "iterators", 1, "keys_scanned", 1, "keys_written", 1, "keys_deleted", 2, "bytes_read", 144, "bytes_written", 100, "attempts", 1]],
+    "expected_resp3": [1, {"$map": [["keys_read", 3], ["iterators", 1], ["keys_scanned", 1], ["keys_written", 1], ["keys_deleted", 2], ["bytes_read", 144], ["bytes_written", 100], ["attempts", 1]]}],
+    "type": "array",
+    "type_resp3": "resp3",
+    "version": "invar",
+    "description": "ZREMRANGEBYSCORE scans only the members in range (#215)"
   },
   {
     "name": "ANALYZE LPUSH an:str (wrongtype)",

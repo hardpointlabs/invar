@@ -2,7 +2,7 @@
 //! enforcing the `MULTI`/`EXEC`/`DISCARD` lifecycle, and flushes any queued
 //! operations through the session's transaction dispatcher.
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use bytes::Bytes;
 
@@ -18,7 +18,7 @@ use crate::json;
 use crate::keys;
 use crate::list;
 use crate::pubsub;
-use crate::resp::{ok_resp, RespValue};
+use crate::resp::{ok_resp, RespValue, DEFAULT_MAX_ARRAY_LEN};
 use crate::script;
 use crate::server;
 use crate::set;
@@ -119,6 +119,7 @@ pub async fn dispatch_noscript(session: &mut Session, args: &[Bytes]) -> Option<
                 )]);
             }
             session.reset();
+            crate::server::sync_client_entry(session);
             Some(vec![RespValue::SimpleString(Bytes::from_static(b"RESET"))])
         }
         _ => None,
@@ -203,11 +204,50 @@ pub fn dispatch_command(session: &mut Session, args: &[Bytes]) -> QueuedOp {
                 session.current_db(),
             )
         }
+        b"script" => {
+            // SCRIPT LOAD script | SCRIPT EXISTS sha1 [sha1 ...] | SCRIPT FLUSH [ASYNC|SYNC]
+            let Some(sub_cmd) = args.get(1) else {
+                return error_op(
+                    session,
+                    "ERR wrong number of arguments for 'script' command",
+                );
+            };
+            let sub_cmd: Vec<u8> = sub_cmd.iter().map(u8::to_ascii_lowercase).collect();
+            match (sub_cmd.as_slice(), &args[2..]) {
+                (b"load", [source]) => script::script_load(source.clone()),
+                (b"exists", sha1s) if !sha1s.is_empty() => script::script_exists(sha1s.to_vec()),
+                (b"flush", []) => script::script_flush(),
+                (b"flush", [mode])
+                    if mode.eq_ignore_ascii_case(b"async")
+                        || mode.eq_ignore_ascii_case(b"sync") =>
+                {
+                    script::script_flush()
+                }
+                (b"flush", [_]) => {
+                    error_op(session, "ERR SCRIPT FLUSH only support SYNC|ASYNC option")
+                }
+                (b"load" | b"exists" | b"flush", _) => error_op(
+                    session,
+                    format!(
+                        "ERR wrong number of arguments for 'script|{}' command",
+                        String::from_utf8_lossy(&sub_cmd)
+                    ),
+                ),
+                _ => error_op(
+                    session,
+                    format!(
+                        "ERR unknown subcommand '{}'. Try SCRIPT HELP.",
+                        String::from_utf8_lossy(&args[1])
+                    ),
+                ),
+            }
+        }
         b"select" => {
             match &args[1..] {
                 [db] => match parse_i64(db) {
                     Some(db) if db >= 0 => {
                         session.switch_db(db as i32);
+                        crate::server::sync_client_entry(session);
                         if session.in_multi() {
                             // Deferred: reply `+OK` at EXEC, matching the
                             // transactional semantics where each queued
@@ -423,7 +463,7 @@ pub fn dispatch_command(session: &mut Session, args: &[Bytes]) -> QueuedOp {
             }
             let key = args[1].as_ref();
             let value = args[2].as_ref();
-            let mut ttl: Option<Duration> = None;
+            let mut expiry: Option<strings::Expiry> = None;
             let mut mode = strings::SetMode::None;
             let mut get = false;
             let mut keepttl = false;
@@ -431,91 +471,30 @@ pub fn dispatch_command(session: &mut Session, args: &[Bytes]) -> QueuedOp {
             let mut i = 3;
             while i < args.len() {
                 match args[i].as_ref().to_ascii_uppercase().as_slice() {
-                    b"EX" => {
+                    opt @ (b"EX" | b"PX" | b"EXAT" | b"PXAT") => {
+                        let (option, directive) = match opt {
+                            b"EX" => (strings::ExpiryOption::Ex, "EX"),
+                            b"PX" => (strings::ExpiryOption::Px, "PX"),
+                            b"EXAT" => (strings::ExpiryOption::ExAt, "EXAT"),
+                            _ => (strings::ExpiryOption::PxAt, "PXAT"),
+                        };
                         i += 1;
                         if i >= args.len() {
                             return error_op(session, "ERR syntax error");
                         }
-                        let Some(seconds) = parse_i64(&args[i]) else {
+                        let Some(value) = parse_i64(&args[i]) else {
                             return error_op(
                                 session,
                                 "ERR value is not an integer or out of range",
                             );
                         };
-                        if seconds <= 0 {
+                        let Some(parsed) =
+                            strings::parse_expiry(option, value, session.store().now_millis())
+                        else {
                             return error_op(session, "ERR invalid expire time in 'set' command");
-                        }
-                        ttl = Some(Duration::from_secs(seconds as u64));
-                        expire_directive = Some("EX");
-                    }
-                    b"PX" => {
-                        i += 1;
-                        if i >= args.len() {
-                            return error_op(session, "ERR syntax error");
-                        }
-                        let Some(ms) = parse_i64(&args[i]) else {
-                            return error_op(
-                                session,
-                                "ERR value is not an integer or out of range",
-                            );
                         };
-                        if ms <= 0 {
-                            return error_op(session, "ERR invalid expire time in 'set' command");
-                        }
-                        ttl = Some(Duration::from_millis(ms as u64));
-                        expire_directive = Some("PX");
-                    }
-                    b"EXAT" => {
-                        i += 1;
-                        if i >= args.len() {
-                            return error_op(session, "ERR syntax error");
-                        }
-                        let Some(ts) = parse_i64(&args[i]) else {
-                            return error_op(
-                                session,
-                                "ERR value is not an integer or out of range",
-                            );
-                        };
-                        if ts <= 0 {
-                            return error_op(session, "ERR invalid expire time in 'set' command");
-                        }
-                        let now_ms = SystemTime::now()
-                            .duration_since(UNIX_EPOCH)
-                            .unwrap_or_default()
-                            .as_millis() as i64;
-                        let remaining = ts * 1000 - now_ms;
-                        if remaining <= 0 {
-                            ttl = Some(Duration::ZERO);
-                        } else {
-                            ttl = Some(Duration::from_millis(remaining as u64));
-                        }
-                        expire_directive = Some("EXAT");
-                    }
-                    b"PXAT" => {
-                        i += 1;
-                        if i >= args.len() {
-                            return error_op(session, "ERR syntax error");
-                        }
-                        let Some(ts_ms) = parse_i64(&args[i]) else {
-                            return error_op(
-                                session,
-                                "ERR value is not an integer or out of range",
-                            );
-                        };
-                        if ts_ms <= 0 {
-                            return error_op(session, "ERR invalid expire time in 'set' command");
-                        }
-                        let now_ms = SystemTime::now()
-                            .duration_since(UNIX_EPOCH)
-                            .unwrap_or_default()
-                            .as_millis() as i64;
-                        let remaining = ts_ms - now_ms;
-                        if remaining <= 0 {
-                            ttl = Some(Duration::ZERO);
-                        } else {
-                            ttl = Some(Duration::from_millis(remaining as u64));
-                        }
-                        expire_directive = Some("PXAT");
+                        expiry = Some(parsed);
+                        expire_directive = Some(directive);
                     }
                     b"NX" => {
                         if mode == strings::SetMode::Xx {
@@ -553,7 +532,7 @@ pub fn dispatch_command(session: &mut Session, args: &[Bytes]) -> QueuedOp {
                 }
                 i += 1;
             }
-            strings::set_full(session, key, value, ttl, mode, get, keepttl)
+            strings::set_full(session, key, value, expiry, mode, get, keepttl)
         }
         b"get" => {
             if args.len() != 2 {
@@ -568,6 +547,15 @@ pub fn dispatch_command(session: &mut Session, args: &[Bytes]) -> QueuedOp {
             let Some(seconds) = parse_i64(&args[2]) else {
                 return error_op(session, "ERR value is not an integer or out of range");
             };
+            if strings::parse_expiry(
+                strings::ExpiryOption::Ex,
+                seconds,
+                session.store().now_millis(),
+            )
+            .is_none()
+            {
+                return error_op(session, "ERR invalid expire time in 'setex' command");
+            }
             strings::set_ex(session, &args[1], &args[3], seconds)
         }
         b"psetex" => {
@@ -580,6 +568,11 @@ pub fn dispatch_command(session: &mut Session, args: &[Bytes]) -> QueuedOp {
             let Some(ms) = parse_i64(&args[2]) else {
                 return error_op(session, "ERR value is not an integer or out of range");
             };
+            if strings::parse_expiry(strings::ExpiryOption::Px, ms, session.store().now_millis())
+                .is_none()
+            {
+                return error_op(session, "ERR invalid expire time in 'psetex' command");
+            }
             strings::pset_ex(session, &args[1], &args[3], ms)
         }
         b"getset" => {
@@ -1332,6 +1325,14 @@ pub fn dispatch_command(session: &mut Session, args: &[Bytes]) -> QueuedOp {
             let Some(count) = parse_i64(&args[2]) else {
                 return error_op(session, "ERR value is not an integer or out of range");
             };
+            // Valkey negates a negative count to remove from the tail, so it
+            // rejects the one count whose negation overflows (wording as Valkey's).
+            if count == i64::MIN {
+                return error_op(
+                    session,
+                    "ERR value is out of range, value must between -9223372036854775807 and 9223372036854775807",
+                );
+            }
             list::lrem(session, &args[1], count, &args[3])
         }
         b"ltrim" => {
@@ -1353,7 +1354,13 @@ pub fn dispatch_command(session: &mut Session, args: &[Bytes]) -> QueuedOp {
                     "ERR wrong number of arguments for 'linsert' command",
                 );
             }
-            let before = args[2].eq_ignore_ascii_case(b"before");
+            let before = if args[2].eq_ignore_ascii_case(b"before") {
+                true
+            } else if args[2].eq_ignore_ascii_case(b"after") {
+                false
+            } else {
+                return error_op(session, "ERR syntax error");
+            };
             list::linsert(session, &args[1], before, &args[3], &args[4])
         }
         b"lpushx" => {
@@ -1417,13 +1424,16 @@ pub fn dispatch_command(session: &mut Session, args: &[Bytes]) -> QueuedOp {
             set::spop(session, &args[1])
         }
         b"srandmember" => {
-            if args.len() != 2 {
+            if args.len() < 2 {
                 return error_op(
                     session,
                     "ERR wrong number of arguments for 'srandmember' command",
                 );
             }
-            set::srandmember(session, &args[1], 1)
+            match parse_rand_count(args, None) {
+                Ok((count, _)) => set::srandmember(session, &args[1], count),
+                Err(msg) => error_op(session, msg),
+            }
         }
         b"smove" => {
             if args.len() != 4 {
@@ -1763,6 +1773,13 @@ pub fn dispatch_command(session: &mut Session, args: &[Bytes]) -> QueuedOp {
             let Some(seconds) = parse_i64(&args[2]) else {
                 return error_op(session, "ERR value is not an integer or out of range");
             };
+            // As in Redis, the expiry in Unix milliseconds must fit in an i64.
+            let fits = seconds
+                .checked_mul(1000)
+                .and_then(|ms| ms.checked_add(session.store().now_millis()));
+            if fits.is_none() {
+                return error_op(session, "ERR invalid expire time in 'expire' command");
+            }
             keys::expire(session, &args[1], seconds)
         }
         b"pexpire" => {
@@ -1775,7 +1792,63 @@ pub fn dispatch_command(session: &mut Session, args: &[Bytes]) -> QueuedOp {
             let Some(millis) = parse_i64(&args[2]) else {
                 return error_op(session, "ERR value is not an integer or out of range");
             };
+            // As in Redis, the expiry in Unix milliseconds must fit in an i64.
+            if millis.checked_add(session.store().now_millis()).is_none() {
+                return error_op(session, "ERR invalid expire time in 'pexpire' command");
+            }
             keys::pexpire(session, &args[1], millis)
+        }
+        b"expireat" | b"pexpireat" => {
+            let seconds = name.as_slice() == b"expireat";
+            let cmd = if seconds { "expireat" } else { "pexpireat" };
+            if args.len() < 3 {
+                return error_op(
+                    session,
+                    format!("ERR wrong number of arguments for '{cmd}' command"),
+                );
+            }
+            // Options are checked before the timestamp, as in Redis.
+            let mut conditions = keys::ExpireConditions::default();
+            for opt in &args[3..] {
+                match opt.to_ascii_lowercase().as_slice() {
+                    b"nx" => conditions.nx = true,
+                    b"xx" => conditions.xx = true,
+                    b"gt" => conditions.gt = true,
+                    b"lt" => conditions.lt = true,
+                    _ => {
+                        return error_op(
+                            session,
+                            format!("ERR Unsupported option {}", String::from_utf8_lossy(opt)),
+                        );
+                    }
+                }
+            }
+            if conditions.nx && (conditions.xx || conditions.gt || conditions.lt) {
+                return error_op(
+                    session,
+                    "ERR NX and XX, GT or LT options at the same time are not compatible",
+                );
+            }
+            if conditions.gt && conditions.lt {
+                return error_op(
+                    session,
+                    "ERR GT and LT options at the same time are not compatible",
+                );
+            }
+            let Some(when) = parse_i64(&args[2]) else {
+                return error_op(session, "ERR value is not an integer or out of range");
+            };
+            let Some(unix_millis) = (if seconds {
+                when.checked_mul(1000)
+            } else {
+                Some(when)
+            }) else {
+                return error_op(
+                    session,
+                    format!("ERR invalid expire time in '{cmd}' command"),
+                );
+            };
+            keys::expire_at(session, &args[1], unix_millis, conditions)
         }
         b"persist" => {
             if args.len() != 2 {
@@ -2201,14 +2274,12 @@ pub fn dispatch_command(session: &mut Session, args: &[Bytes]) -> QueuedOp {
                     "ERR wrong number of arguments for 'zrandmember' command",
                 );
             }
-            let mut count = 1i64;
-            if args.len() >= 3 {
-                let Some(parsed) = parse_i64(&args[2]) else {
-                    return error_op(session, "ERR value is not an integer or out of range");
-                };
-                count = parsed;
+            match parse_rand_count(args, Some(&b"withscores"[..])) {
+                Ok((count, with_scores)) => {
+                    zset::zrandmember(session, &args[1], count, with_scores)
+                }
+                Err(msg) => error_op(session, msg),
             }
-            zset::zrandmember(session, &args[1], count)
         }
         b"zunion" | b"zunionstore" => {
             let is_store = name == b"zunionstore";
@@ -2407,22 +2478,10 @@ pub fn dispatch_command(session: &mut Session, args: &[Bytes]) -> QueuedOp {
                     "ERR wrong number of arguments for 'hrandfield' command",
                 );
             }
-            let mut count = 1i64;
-            let mut with_values = false;
-            if args.len() >= 3 {
-                let Some(parsed) = parse_i64(&args[2]) else {
-                    return error_op(session, "ERR value is not an integer or out of range");
-                };
-                count = parsed;
+            match parse_rand_count(args, Some(&b"withvalues"[..])) {
+                Ok((count, with_values)) => hash::hrandfield(session, &args[1], count, with_values),
+                Err(msg) => error_op(session, msg),
             }
-            if args.len() >= 4 {
-                if args[3].eq_ignore_ascii_case(b"withvalues") {
-                    with_values = true;
-                } else {
-                    return error_op(session, "ERR syntax error");
-                }
-            }
-            hash::hrandfield(session, &args[1], count, with_values)
         }
         b"hstrlen" => {
             if args.len() != 3 {
@@ -2721,12 +2780,9 @@ pub fn dispatch_command(session: &mut Session, args: &[Bytes]) -> QueuedOp {
                 .iter()
                 .map(|a| stream::StreamEntryId::from_str_bytes(a))
                 .collect();
-            // Inside MULTI an invalid ID aborts the transaction, as other
-            // argument errors do (#249). Otherwise the op replies with it once
-            // it has checked the key, as Redis does.
-            if ids.is_none() && session.in_multi() {
-                return error_op(session, stream::INVALID_STREAM_ID);
-            }
+            // The op replies with an invalid ID once it has checked the key,
+            // as Redis does, inside MULTI too: a missing key replies 0. On a
+            // stream it fails, which discards a transaction at EXEC.
             stream::xdel(session, &args[1], ids.as_deref())
         }
         b"xtrim" => {
@@ -2862,6 +2918,39 @@ fn parse_pair(args: &[Bytes]) -> Option<(&Bytes, &Bytes)> {
 /// Parses a base-10 signed 64-bit integer, stripping trailing garbage.
 fn parse_i64(bytes: &[u8]) -> Option<i64> {
     std::str::from_utf8(bytes).ok()?.parse().ok()
+}
+
+/// Parses the `[count [OPTION]]` tail of `SRANDMEMBER`, `HRANDFIELD` and
+/// `ZRANDMEMBER` (`args[2..]`), into the count (`None` when absent) and
+/// whether `option` was given. `option` is `None` for a command that takes
+/// none. Checks run in Redis's order: the count, then trailing arguments,
+/// then the count's range with the option, which Redis halves because the
+/// option doubles the reply.
+///
+/// Unlike Redis, a negative count (exactly `-count` members, built in memory
+/// before replying) is bounded by [`DEFAULT_MAX_ARRAY_LEN`], so a huge one
+/// cannot exhaust memory and abort the process. A positive count needs no
+/// bound: the reply is capped at the collection's size.
+fn parse_rand_count(
+    args: &[Bytes],
+    option: Option<&[u8]>,
+) -> Result<(Option<i64>, bool), &'static str> {
+    let Some(raw) = args.get(2) else {
+        return Ok((None, false));
+    };
+    let count = parse_i64(raw).ok_or("ERR value is not an integer or out of range")?;
+    if count < 0 && count.unsigned_abs() > DEFAULT_MAX_ARRAY_LEN as u64 {
+        return Err("ERR value is out of range");
+    }
+    let with_option = match (&args[3..], option) {
+        ([], _) => false,
+        ([arg], Some(option)) if arg.eq_ignore_ascii_case(option) => true,
+        _ => return Err("ERR syntax error"),
+    };
+    if with_option && !(-(i64::MAX / 2)..=i64::MAX / 2).contains(&count) {
+        return Err("ERR value is out of range");
+    }
+    Ok((Some(count), with_option))
 }
 
 /// Parses a base-10 64-bit float, stripping trailing garbage.
@@ -3007,6 +3096,18 @@ mod tests {
         )
         .await;
         assert_wire(&mut s, &["hrandfield", "nope"], "$-1\r\n", "_\r\n").await;
+        // An explicit count, even 1, is always an array; empty when missing.
+        let f = "*1\r\n$1\r\nf\r\n";
+        assert_wire(&mut s, &["hrandfield", "h", "1"], f, f).await;
+        assert_wire(&mut s, &["hrandfield", "h"], "$1\r\nf\r\n", "$1\r\nf\r\n").await;
+        assert_wire(&mut s, &["hrandfield", "nope", "1"], "*0\r\n", "*0\r\n").await;
+        // SRANDMEMBER follows the same shapes.
+        dispatch(&mut s, &["sadd", "sr", "m"]).await;
+        let m = "*1\r\n$1\r\nm\r\n";
+        assert_wire(&mut s, &["srandmember", "sr", "1"], m, m).await;
+        assert_wire(&mut s, &["srandmember", "sr"], "$1\r\nm\r\n", "$1\r\nm\r\n").await;
+        assert_wire(&mut s, &["srandmember", "nope"], "$-1\r\n", "_\r\n").await;
+        assert_wire(&mut s, &["srandmember", "nope", "-2"], "*0\r\n", "*0\r\n").await;
 
         dispatch(&mut s, &["sadd", "s1", "a", "b"]).await;
         dispatch(&mut s, &["sadd", "s2", "b"]).await;
@@ -3104,7 +3205,23 @@ mod tests {
         for cmd in ["zunion", "zinter", "zdiff"] {
             assert_wire(&mut s, &[cmd, "1", "r", "withscores"], one_flat, one_pairs).await;
         }
-        assert_wire(&mut s, &["zrandmember", "r", "-1"], one_flat, one_pairs).await;
+        for count in ["1", "-1"] {
+            assert_wire(
+                &mut s,
+                &["zrandmember", "r", count, "withscores"],
+                one_flat,
+                one_pairs,
+            )
+            .await;
+        }
+        // Without WITHSCORES a negative count is plain members, repeated.
+        let only = "$4\r\nonly\r\n";
+        let three = format!("*3\r\n{only}{only}{only}");
+        assert_wire(&mut s, &["zrandmember", "r", "-3"], &three, &three).await;
+        // Without a count: a bulk string, or null for a missing key.
+        assert_wire(&mut s, &["zrandmember", "r"], only, only).await;
+        assert_wire(&mut s, &["zrandmember", "nope"], "$-1\r\n", "_\r\n").await;
+        assert_wire(&mut s, &["zrandmember", "nope", "-2"], "*0\r\n", "*0\r\n").await;
 
         // Pops: without a count a single flat [member, score]; with one, pairs.
         assert_wire(
@@ -3367,6 +3484,9 @@ mod tests {
         fn discard(self: Box<Self>) {
             self.inner.discard()
         }
+        fn now_millis(&self) -> i64 {
+            self.inner.now_millis()
+        }
     }
 
     #[async_trait::async_trait]
@@ -3406,6 +3526,9 @@ mod tests {
         }
         fn ack_level(&self) -> kv::kv::AckLevel {
             self.inner.ack_level()
+        }
+        fn now_millis(&self) -> i64 {
+            self.inner.now_millis()
         }
     }
 
@@ -4899,5 +5022,113 @@ mod tests {
                 b"ERR wrong number of arguments for 'bitop' command"
             ))]
         );
+    }
+
+    // --- Expiry on a clock that only moves when the test moves it ---
+
+    const T0: i64 = kv::time::ManualClock::DEFAULT_START_MILLIS;
+
+    fn queued() -> RespValue {
+        RespValue::SimpleString(Bytes::from_static(b"QUEUED"))
+    }
+
+    #[tokio::test]
+    async fn ttls_count_down_with_the_store_clock() {
+        let (mut s, clock) = crate::testutil::test_session_with_clock();
+        dispatch(&mut s, &["set", "k", "v", "px", "1500"]).await;
+        assert_eq!(dispatch(&mut s, &["pttl", "k"]).await, vec![int(1500)]);
+        clock.advance(Duration::from_millis(1000));
+        assert_eq!(dispatch(&mut s, &["pttl", "k"]).await, vec![int(500)]);
+        clock.advance(Duration::from_millis(600));
+        assert_eq!(dispatch(&mut s, &["exists", "k"]).await, vec![int(0)]);
+    }
+
+    #[tokio::test]
+    async fn pexpireat_expires_the_key_once_the_clock_passes_it() {
+        let (mut s, clock) = crate::testutil::test_session_with_clock();
+        dispatch(&mut s, &["set", "k", "v"]).await;
+        let at = (T0 + 2000).to_string();
+        assert_eq!(
+            dispatch(&mut s, &["pexpireat", "k", &at]).await,
+            vec![int(1)]
+        );
+        assert_eq!(dispatch(&mut s, &["pttl", "k"]).await, vec![int(2000)]);
+        clock.advance(Duration::from_millis(1999));
+        assert_eq!(dispatch(&mut s, &["get", "k"]).await, vec![bulk("v")]);
+        clock.advance(Duration::from_millis(2));
+        assert_eq!(dispatch(&mut s, &["exists", "k"]).await, vec![int(0)]);
+    }
+
+    /// An absolute expiry equal to the current time is already due, as in
+    /// Redis, so the key is deleted at once; one millisecond later is not.
+    #[tokio::test]
+    async fn absolute_expiries_at_the_current_time_delete_the_key() {
+        let (mut s, _clock) = crate::testutil::test_session_with_clock();
+        let (now, next) = (T0.to_string(), (T0 + 1).to_string());
+
+        dispatch(&mut s, &["set", "a", "v"]).await;
+        let now_secs = (T0 / 1000).to_string();
+        assert_eq!(
+            dispatch(&mut s, &["expireat", "a", &now_secs]).await,
+            vec![int(1)]
+        );
+        assert_eq!(dispatch(&mut s, &["exists", "a"]).await, vec![int(0)]);
+
+        assert_eq!(
+            dispatch(&mut s, &["set", "b", "v", "pxat", &now]).await,
+            vec![ok_resp()]
+        );
+        assert_eq!(dispatch(&mut s, &["exists", "b"]).await, vec![int(0)]);
+        assert_eq!(
+            dispatch(&mut s, &["set", "c", "v", "pxat", &next]).await,
+            vec![ok_resp()]
+        );
+        assert_eq!(dispatch(&mut s, &["pttl", "c"]).await, vec![int(1)]);
+
+        dispatch(&mut s, &["set", "d", "v"]).await;
+        assert_eq!(
+            dispatch(&mut s, &["getex", "d", "pxat", &now]).await,
+            vec![bulk("v")]
+        );
+        assert_eq!(dispatch(&mut s, &["exists", "d"]).await, vec![int(0)]);
+    }
+
+    /// As in Redis, a key is still live at its expiry time, with a TTL of 0,
+    /// and gone a millisecond later.
+    #[tokio::test]
+    async fn a_key_lives_until_its_expiry_time() {
+        let (mut s, clock) = crate::testutil::test_session_with_clock();
+        dispatch(&mut s, &["set", "k", "v", "px", "100"]).await;
+        dispatch(&mut s, &["set", "p", "v", "px", "100"]).await;
+        clock.advance(Duration::from_millis(100));
+        assert_eq!(dispatch(&mut s, &["get", "k"]).await, vec![bulk("v")]);
+        assert_eq!(dispatch(&mut s, &["pttl", "k"]).await, vec![int(0)]);
+        assert_eq!(dispatch(&mut s, &["persist", "p"]).await, vec![int(1)]);
+        clock.advance(Duration::from_millis(1));
+        assert_eq!(
+            dispatch(&mut s, &["get", "k"]).await,
+            vec![RespValue::BulkString(None)]
+        );
+        assert_eq!(dispatch(&mut s, &["pttl", "k"]).await, vec![int(-2)]);
+        assert_eq!(dispatch(&mut s, &["get", "p"]).await, vec![bulk("v")]);
+    }
+
+    /// A relative TTL queued in MULTI counts from EXEC, not from when the
+    /// command was queued.
+    #[tokio::test]
+    async fn a_ttl_queued_in_multi_counts_from_exec() {
+        let (mut s, clock) = crate::testutil::test_session_with_clock();
+        assert_eq!(dispatch(&mut s, &["multi"]).await, vec![ok_resp()]);
+        assert_eq!(
+            dispatch(&mut s, &["set", "k", "v", "px", "1000"]).await,
+            vec![queued()]
+        );
+        assert_eq!(
+            dispatch(&mut s, &["pexpire", "j", "1000"]).await,
+            vec![queued()]
+        );
+        clock.advance(Duration::from_secs(5));
+        dispatch(&mut s, &["exec"]).await;
+        assert_eq!(dispatch(&mut s, &["pttl", "k"]).await, vec![int(1000)]);
     }
 }

@@ -11,7 +11,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Instant;
 
 use crate::common::op::{DbError, DbResult, DefaultWire, NoOp, QueuedOp, WireOp};
-use crate::common::session::Session;
+use crate::common::session::{ClientState, Session};
 use crate::common::DbOp;
 use crate::resp::{Protocol, RespValue};
 use crate::{conn, RedisStore};
@@ -72,6 +72,11 @@ struct ClientEntry {
     lib_ver: String,
     db: i32,
     addr: String,
+    laddr: String,
+    resp: i64,
+    /// Shared with the connection's session, so it survives the entry being
+    /// replaced by [`sync_client_entry`].
+    state: Arc<ClientState>,
 }
 
 static CLIENT_REGISTRY: LazyLock<Mutex<Vec<ClientEntry>>> =
@@ -82,6 +87,12 @@ fn snapshot_entry(session: &Session) -> ClientEntry {
         .peer_addr()
         .map(|a| a.to_string())
         .unwrap_or_else(|| "127.0.0.1:0".to_string());
+    // Without a known local address (a Unix socket, or a session built
+    // without a socket) `laddr` repeats `addr`, as it always used to.
+    let laddr = session
+        .local_addr()
+        .map(|a| a.to_string())
+        .unwrap_or_else(|| addr.clone());
     ClientEntry {
         id: session.id(),
         name: session.client_name().to_string(),
@@ -89,6 +100,17 @@ fn snapshot_entry(session: &Session) -> ClientEntry {
         lib_ver: session.lib_ver().to_string(),
         db: session.current_db(),
         addr,
+        laddr,
+        resp: resp_version(session.protocol()),
+        state: session.client_state(),
+    }
+}
+
+/// The RESP version number for `protocol`, as `HELLO` and `CLIENT LIST` report it.
+fn resp_version(protocol: Protocol) -> i64 {
+    match protocol {
+        Protocol::Resp2 => 2,
+        Protocol::Resp3 => 3,
     }
 }
 
@@ -121,28 +143,19 @@ impl Drop for ClientGuard {
     }
 }
 
-/// Updates the registry entry when a client renames itself via `CLIENT SETNAME`.
-pub fn update_client_name(id: u64, name: String) {
-    if let Some(entry) = CLIENT_REGISTRY
+/// Refreshes a registered session's registry entry from the session. Call it
+/// after any command that changes what `CLIENT LIST` reports (`HELLO`,
+/// `CLIENT SETNAME`, `CLIENT SETINFO`, `RESET`). A session that was never
+/// registered (no live connection) is left out.
+pub fn sync_client_entry(session: &Session) {
+    let entry = snapshot_entry(session);
+    if let Some(slot) = CLIENT_REGISTRY
         .lock()
         .unwrap()
         .iter_mut()
-        .find(|e| e.id == id)
+        .find(|e| e.id == entry.id)
     {
-        entry.name = name;
-    }
-}
-
-/// Updates the registry entry when a client sets metadata via `CLIENT SETINFO`.
-pub fn update_client_meta(id: u64, lib_name: String, lib_ver: String) {
-    if let Some(entry) = CLIENT_REGISTRY
-        .lock()
-        .unwrap()
-        .iter_mut()
-        .find(|e| e.id == id)
-    {
-        entry.lib_name = lib_name;
-        entry.lib_ver = lib_ver;
+        *slot = entry;
     }
 }
 
@@ -427,10 +440,7 @@ pub fn hello(session: &mut Session, args: &[Bytes]) -> QueuedOp {
 
 fn hello_reply(session: &mut Session, args: &[Bytes]) -> RespValue {
     // A bare `HELLO` reports the current protocol without changing it.
-    let mut proto: i64 = match session.protocol() {
-        Protocol::Resp2 => 2,
-        Protocol::Resp3 => 3,
-    };
+    let mut proto = resp_version(session.protocol());
     let mut setname = None;
     let mut rest = &args[1..];
     while let Some(token) = rest.first() {
@@ -473,6 +483,7 @@ fn hello_reply(session: &mut Session, args: &[Bytes]) -> RespValue {
         session.set_client_name(name);
     }
     session.set_protocol(protocol);
+    sync_client_entry(session);
 
     let bulk = |s: &'static [u8]| RespValue::BulkString(Some(Bytes::from_static(s)));
     let id = session.id().to_string();
@@ -493,10 +504,18 @@ fn hello_reply(session: &mut Session, args: &[Bytes]) -> RespValue {
 /// Implements the `CLIENT` subcommand family: per-connection bookkeeping that
 /// does not touch the key-value store.
 pub fn client(session: &mut Session, args: &[Bytes]) -> QueuedOp {
-    let reply = client_reply(session, args);
+    let wire_op: Box<dyn WireOp> = match args.get(1) {
+        Some(sub) if sub.eq_ignore_ascii_case(b"kill") => Box::new(KillWire {
+            filter: parse_kill(&args[2..]),
+            self_id: session.id(),
+        }),
+        _ => Box::new(FixedReply {
+            reply: client_reply(session, args),
+        }),
+    };
     QueuedOp {
         db_op: Box::new(NoOp),
-        wire_op: Box::new(FixedReply { reply }),
+        wire_op,
         is_mutating: false,
         allowed_in_tx: true,
         abort_in_tx: false,
@@ -523,8 +542,8 @@ fn client_reply(session: &mut Session, args: &[Bytes]) -> RespValue {
                     b"ERR Client names cannot contain spaces, newlines or special characters.",
                 ));
             }
-            session.set_client_name(name.clone());
-            update_client_name(session.id(), name);
+            session.set_client_name(name);
+            sync_client_entry(session);
             RespValue::SimpleString(Bytes::from_static(b"OK"))
         }
         b"getname" => {
@@ -543,20 +562,12 @@ fn client_reply(session: &mut Session, args: &[Bytes]) -> RespValue {
             match attr.as_slice() {
                 b"LIB-NAME" => {
                     session.set_lib_name(String::from_utf8_lossy(&args[3]).into_owned());
-                    update_client_meta(
-                        session.id(),
-                        session.lib_name().to_string(),
-                        session.lib_ver().to_string(),
-                    );
+                    sync_client_entry(session);
                     RespValue::SimpleString(Bytes::from_static(b"OK"))
                 }
                 b"LIB-VER" => {
                     session.set_lib_ver(String::from_utf8_lossy(&args[3]).into_owned());
-                    update_client_meta(
-                        session.id(),
-                        session.lib_name().to_string(),
-                        session.lib_ver().to_string(),
-                    );
+                    sync_client_entry(session);
                     RespValue::SimpleString(Bytes::from_static(b"OK"))
                 }
                 _ => RespValue::Error(Bytes::from(format!(
@@ -592,18 +603,7 @@ fn client_reply(session: &mut Session, args: &[Bytes]) -> RespValue {
 
 /// Builds the `CLIENT INFO`/`CLIENT LIST` payload for the current connection.
 fn client_info_string(session: &Session) -> String {
-    let addr = session
-        .peer_addr()
-        .map(|a| a.to_string())
-        .unwrap_or_else(|| "127.0.0.1:0".to_string());
-    render_client_info(
-        session.id(),
-        session.client_name(),
-        session.lib_name(),
-        session.lib_ver(),
-        session.current_db(),
-        &addr,
-    )
+    render_client_info(&snapshot_entry(session))
 }
 
 /// Builds the `CLIENT LIST` payload: one newline-terminated info line per live
@@ -612,33 +612,174 @@ fn client_list_string() -> String {
     let entries = CLIENT_REGISTRY.lock().unwrap().clone();
     let mut out = String::new();
     for entry in entries {
-        out.push_str(&render_client_info(
-            entry.id,
-            &entry.name,
-            &entry.lib_name,
-            &entry.lib_ver,
-            entry.db,
-            &entry.addr,
-        ));
+        out.push_str(&render_client_info(&entry));
         out.push('\n');
     }
     out
 }
 
-fn render_client_info(
-    id: u64,
-    name: &str,
-    lib_name: &str,
-    lib_ver: &str,
-    db: i32,
-    addr: &str,
-) -> String {
+fn render_client_info(entry: &ClientEntry) -> String {
+    let ClientEntry {
+        id,
+        name,
+        lib_name,
+        lib_ver,
+        db,
+        addr,
+        laddr,
+        resp,
+        state,
+    } = entry;
+    let age = state.age_secs();
+    let idle = state.idle_secs();
+    let flags = if state.is_subscribed() {
+        "P"
+    } else if state.is_blocked() {
+        "b"
+    } else {
+        "N"
+    };
+    let cmd = state.last_cmd();
     format!(
-        "id={id} addr={addr} laddr={addr} fd=-1 name={name} \
-         age=0 idle=0 flags=N db={db} sub=0 psub=0 ssub=0 multi=-1 watch=0 \
-         qbuf=0 qbuf-free=0 argv-mem=0 multi-mem=0 tot-mem=0 redir=-1 resp=2 user=default \
-         lib-name={lib_name} lib-ver={lib_ver} tot-net-in=0 tot-net-out=0 events=r cmd=client",
+        "id={id} addr={addr} laddr={laddr} fd=-1 name={name} \
+         age={age} idle={idle} flags={flags} db={db} sub=0 psub=0 ssub=0 multi=-1 watch=0 \
+         qbuf=0 qbuf-free=0 argv-mem=0 multi-mem=0 tot-mem=0 redir=-1 resp={resp} user=default \
+         lib-name={lib_name} lib-ver={lib_ver} tot-net-in=0 tot-net-out=0 events=r cmd={cmd}",
     )
+}
+
+/// Which connections a `CLIENT KILL` closes. Every filter given must match.
+#[derive(Debug, Default, PartialEq)]
+struct KillFilter {
+    id: Option<u64>,
+    addr: Option<String>,
+    laddr: Option<String>,
+    /// `Some(true)` for `TYPE pubsub`, `Some(false)` for `TYPE normal`.
+    pubsub: Option<bool>,
+    /// Set by `TYPE master`/`slave`/`replica`: Invar has no replication
+    /// links, so nothing matches.
+    match_none: bool,
+    /// Leave the calling connection alone.
+    skip_me: bool,
+    /// The old `CLIENT KILL addr:port` form, which replies `OK` or an error
+    /// rather than a count.
+    legacy: bool,
+}
+
+/// Parses the arguments after `CLIENT KILL`, with the error replies of Redis
+/// 7.0.
+fn parse_kill(args: &[Bytes]) -> Result<KillFilter, RespValue> {
+    match args {
+        [] => {
+            return Err(err(
+                "ERR wrong number of arguments for 'client|kill' command",
+            ))
+        }
+        [addr] => {
+            return Ok(KillFilter {
+                addr: Some(String::from_utf8_lossy(addr).into_owned()),
+                legacy: true,
+                ..KillFilter::default()
+            })
+        }
+        _ => {}
+    }
+    let mut filter = KillFilter {
+        skip_me: true,
+        ..KillFilter::default()
+    };
+    let mut rest = args;
+    while let [option, value, tail @ ..] = rest {
+        let value_str = String::from_utf8_lossy(value);
+        match option.to_ascii_lowercase().as_slice() {
+            b"id" => match value_str.parse::<i64>() {
+                Ok(id) if id > 0 => filter.id = Some(id as u64),
+                _ => return Err(err("ERR client-id should be greater than 0")),
+            },
+            b"type" => match value.to_ascii_lowercase().as_slice() {
+                b"normal" => filter.pubsub = Some(false),
+                b"pubsub" => filter.pubsub = Some(true),
+                b"master" | b"slave" | b"replica" => filter.match_none = true,
+                _ => {
+                    return Err(RespValue::Error(Bytes::from(format!(
+                        "ERR Unknown client type '{value_str}'"
+                    ))))
+                }
+            },
+            b"addr" => filter.addr = Some(value_str.into_owned()),
+            b"laddr" => filter.laddr = Some(value_str.into_owned()),
+            // Invar has no ACL users besides `default`, which every
+            // connection is.
+            b"user" => {
+                if value_str != "default" {
+                    return Err(RespValue::Error(Bytes::from(format!(
+                        "ERR No such user '{value_str}'"
+                    ))));
+                }
+            }
+            b"skipme" => match value.to_ascii_lowercase().as_slice() {
+                b"yes" => filter.skip_me = true,
+                b"no" => filter.skip_me = false,
+                _ => return Err(err("ERR syntax error")),
+            },
+            _ => return Err(err("ERR syntax error")),
+        }
+        rest = tail;
+    }
+    if !rest.is_empty() {
+        return Err(err("ERR syntax error"));
+    }
+    Ok(filter)
+}
+
+/// Asks every connection matching `filter` to close, and returns how many
+/// matched. A connection closes once any command it is running finishes, or
+/// straight away if it is idle, subscribed or blocked waiting on a writer.
+fn kill_clients(filter: &KillFilter, self_id: u64) -> i64 {
+    if filter.match_none {
+        return 0;
+    }
+    let entries = CLIENT_REGISTRY.lock().unwrap().clone();
+    let mut killed = 0;
+    for entry in entries {
+        let matches = filter.id.is_none_or(|id| id == entry.id)
+            && filter.addr.as_ref().is_none_or(|a| *a == entry.addr)
+            && filter.laddr.as_ref().is_none_or(|a| *a == entry.laddr)
+            && filter
+                .pubsub
+                .is_none_or(|pubsub| pubsub == entry.state.is_subscribed())
+            && !(filter.skip_me && entry.id == self_id)
+            // A connection already on its way out isn't counted again.
+            && !entry.state.is_killed();
+        if matches && entry.state.kill() {
+            killed += 1;
+        }
+    }
+    killed
+}
+
+/// `CLIENT KILL`. The connections are closed when the reply is built, which
+/// inside `MULTI` is at `EXEC`, after the transaction has committed.
+struct KillWire {
+    filter: Result<KillFilter, RespValue>,
+    self_id: u64,
+}
+
+impl WireOp for KillWire {
+    fn reply(&self, _result: Result<DbResult, DbError>) -> RespValue {
+        let filter = match &self.filter {
+            Ok(filter) => filter,
+            Err(reply) => return reply.clone(),
+        };
+        let killed = kill_clients(filter, self.self_id);
+        if !filter.legacy {
+            RespValue::Integer(killed)
+        } else if killed > 0 {
+            RespValue::SimpleString(Bytes::from_static(b"OK"))
+        } else {
+            err("ERR No such client")
+        }
+    }
 }
 
 /// A wire-only op that replies a value computed at enqueue time.
@@ -834,6 +975,24 @@ mod tests {
             RespValue::Map(pairs) => assert_eq!(pairs[2].1, RespValue::Integer(2)),
             other => panic!("expected map, got {other:?}"),
         }
+    }
+
+    /// `CLIENT LIST` must show what `HELLO` set: the name and the protocol.
+    #[test]
+    fn hello_updates_client_list_entry() {
+        let mut session = test_session();
+        let _guard = register_session(&session);
+        exec(hello(
+            &mut session,
+            &cmd(&[b"HELLO", b"3", b"SETNAME", b"via-hello"]),
+        ));
+        let list = client_list_string();
+        let line = list
+            .lines()
+            .find(|l| l.starts_with(&format!("id={} ", session.id())))
+            .unwrap_or_else(|| panic!("no entry for this session in {list:?}"));
+        assert!(line.contains(" name=via-hello "), "got {line:?}");
+        assert!(line.contains(" resp=3 "), "got {line:?}");
     }
 
     #[test]

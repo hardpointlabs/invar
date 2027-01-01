@@ -201,18 +201,29 @@ async fn pipeline_is_not_atomic_and_keeps_going() {
 }
 
 #[tokio::test]
-async fn multi_exec_is_atomic_and_discards_on_queue_error() {
+async fn multi_exec_is_atomic_and_discards_on_any_error() {
     let s = start().await;
-    let (st, v) = post(
-        s.addr,
-        "/multi-exec",
-        r#"[["SET","a","1"],["INCR","a"],["LPUSH","a","x"]]"#,
-    )
-    .await;
+    let (st, v) = post(s.addr, "/multi-exec", r#"[["SET","a","1"],["INCR","a"]]"#).await;
     assert_eq!(st, 200);
     assert_eq!(v[0], json!({"result":"OK"}));
     assert_eq!(v[1], json!({"result":2}));
-    assert!(v[2]["error"].is_string());
+    // A command that fails when it runs discards everything, including the
+    // commands before it.
+    let (st, v) = post(
+        s.addr,
+        "/multi-exec",
+        r#"[["SET","a","5"],["INCR","a"],["LPUSH","a","x"]]"#,
+    )
+    .await;
+    assert_eq!(st, 400);
+    assert!(v["error"]
+        .as_str()
+        .unwrap()
+        .starts_with("EXECABORT Transaction discarded because of: WRONGTYPE"));
+    assert_eq!(
+        post(s.addr, "/", r#"["GET","a"]"#).await.1,
+        json!({"result":"2"})
+    );
     // An unsupported or malformed command discards everything.
     let (st, v) = post(s.addr, "/multi-exec", r#"[["SET","b","1"],["NOPE"]]"#).await;
     assert_eq!(st, 400);

@@ -1,4 +1,80 @@
 
+# [1.1.10](https://github.com/hardpointlabs/invar/compare/v1.1.9...v1.1.10) (2026-12-31)
+
+### Bug Fixes
+
+* **listener:** Set TCP_NODELAY on accepted Redis connections ([dd14b14](https://github.com/hardpointlabs/invar/commit/dd14b14969c201a45ae347ae815415845bcad405))
+* **deps:** Bump serde_json to 1.0.157 for RUSTSEC-2026-0649/0650/0659 ([dda4ee3](https://github.com/hardpointlabs/invar/commit/dda4ee33fb73a69ea583449ad1a99f3d055fe665))
+* **http:** Base64-encode OK status replies nested in arrays ([e63113d](https://github.com/hardpointlabs/invar/commit/e63113df06a3abb3a3ceb9deed794a3f5d9e6b9a))
+* **stream:** Reject an explicit XADD ID below the last ID by comparing whole IDs ([ec8dd65](https://github.com/hardpointlabs/invar/commit/ec8dd6577b6d597a1f0a45cee3cbbd9b894a31ce))
+* **stream:** Keep a stream's last generated ID when it is emptied ([7e0a9af](https://github.com/hardpointlabs/invar/commit/7e0a9afae894f0b6edb346d6b3f99ba78f0851b8))
+* **stream:** Make XREVRANGE COUNT return the newest entries of the range ([7a3892e](https://github.com/hardpointlabs/invar/commit/7a3892e7afb89d1e0c51bd2fbcf75ca4e76320a6))
+* **stream:** Record the first live entry after XDEL and MINID trims ([24aad3a](https://github.com/hardpointlabs/invar/commit/24aad3a3c0d7032325cf89f9ab068be3b0fb808f))
+* **stream:** Accept bare stream IDs as Redis does, never panic on an ID ([f8eaa2b](https://github.com/hardpointlabs/invar/commit/f8eaa2b1db98c667813129aa89f1ef7e26623aab))
+* **stream:** Drop the doubled ERR prefix from XADD's ID errors ([c33cf56](https://github.com/hardpointlabs/invar/commit/c33cf56f4573b74aaf180a774de38b967a233925))
+* **stream:** Reject XSETID below the newest entry and on a missing key ([3298e35](https://github.com/hardpointlabs/invar/commit/3298e352d43a3e4227f49868c09c333d0e192b68))
+* **list:** Report a missing end page instead of skipping it ([29620ec](https://github.com/hardpointlabs/invar/commit/29620ec636280f2a8cc5e800b13c27b5c4061604))
+* **stream:** Reply nil to XADD NOMKSTREAM on a missing key ([4138ad4](https://github.com/hardpointlabs/invar/commit/4138ad45bbcbae01867e8c692f2db040d2b66f8c))
+* **stream:** Leave max-deleted-entry-id alone when trimming ([9ff8611](https://github.com/hardpointlabs/invar/commit/9ff861140b9a039d62d742678d5a3d51d95f26a8))
+* **stream:** Reject an XSETID below max-deleted-entry-id ([4cc07ab](https://github.com/hardpointlabs/invar/commit/4cc07ab27c61adc414f500b8c0550f825d98cd66))
+* **stream:** Match Redis's stream errors and the order of their checks ([73d512e](https://github.com/hardpointlabs/invar/commit/73d512edf4a2301d0065ba90f7f085e073117da7))
+* **stream:** Treat XRANGE and XREVRANGE COUNT 0 and negative counts as Redis does ([c259bf3](https://github.com/hardpointlabs/invar/commit/c259bf31c9c67eb14a48147da9a0505802fd959f))
+* **stream:** Let XREAD COUNT 0 and negative counts mean no limit ([9a338db](https://github.com/hardpointlabs/invar/commit/9a338dbb9c8f0f5cf8880530dcde7b4b3bf8d270))
+* **stream:** Leave streams without new entries out of XREAD replies ([d277882](https://github.com/hardpointlabs/invar/commit/d2778824b34ab02176ae86fafd76061fc632ab49))
+* **stream:** Reply nil to XREAD from the largest possible stream ID ([e84e2e4](https://github.com/hardpointlabs/invar/commit/e84e2e4f135e638147fc124ca6f1c18ea0e69f53))
+* **server:** Show HELLO SETNAME and the RESP version in CLIENT LIST ([de03fe4](https://github.com/hardpointlabs/invar/commit/de03fe4b9b87476b65b6b286fd261f8c11fc0031))
+* **server:** Show the DB chosen with SELECT in CLIENT LIST ([95adafa](https://github.com/hardpointlabs/invar/commit/95adafac37dac49fd86364e14efe194f0617ed8f))
+* **list:** Reject LINSERT positions other than BEFORE and AFTER ([2fb40bb](https://github.com/hardpointlabs/invar/commit/2fb40bb086671eb8580bcb07ecfc68a24110da13))
+* **list:** Reply 0 to LINSERT on a missing key ([35a5204](https://github.com/hardpointlabs/invar/commit/35a520430b848e944f67cb1ccec14359b34990ed))
+* **list:** Reply ERR index out of range to LSET past the list ([d95cce7](https://github.com/hardpointlabs/invar/commit/d95cce70ddcf8ff9b7227488fee8a0fa877126bb))
+* **list:** Reject an LREM count of i64::MIN ([516a3b5](https://github.com/hardpointlabs/invar/commit/516a3b5f439fef50364464bc55cdbb5372a16045))
+* **redis:** Delete keys whose expiry is already due ([be045ad](https://github.com/hardpointlabs/invar/commit/be045ad57912f2e8140868cbd42ef104b52dd053))
+* **kv:** Keep a key live until its expiry time has passed ([849826f](https://github.com/hardpointlabs/invar/commit/849826f96f1abcc7034776f754c6627cc8f6be75))
+* **redis:** Reply shapes and count semantics of ZRANDMEMBER, HRANDFIELD, SRANDMEMBER ([6bec44f](https://github.com/hardpointlabs/invar/commit/6bec44fa05a3e2dd369066bcaa73db34ec13019b))
+* **list:** Check RPOPLPUSH's destination before popping the source ([de127ee](https://github.com/hardpointlabs/invar/commit/de127eef82ffdad370b12091f9cc9b0ae2be59b9))
+* **exec:** Discard the whole transaction when a command fails inside EXEC ([fc4dc1d](https://github.com/hardpointlabs/invar/commit/fc4dc1d6052c6ced48f824d2036a23bc9851cbd0))
+* **script:** Fail a script whose command failed after it had written ([bea341b](https://github.com/hardpointlabs/invar/commit/bea341b6ff239561da5d3cb067fdb2827897069e))
+* **scripting:** Return the reply itself from redis.pcall() ([ef91a93](https://github.com/hardpointlabs/invar/commit/ef91a9341f1b50201ed3c79179225f958efeaf39))
+* **stream:** Check XDEL's key before its IDs inside MULTI too ([7518feb](https://github.com/hardpointlabs/invar/commit/7518feb85aed29a41baf63bfd25176a28e2a13cc))
+* **redis:** Reply WRONGTYPE from GETSET and nil from MGET for non-strings ([296dd7c](https://github.com/hardpointlabs/invar/commit/296dd7c70cd7edbd3abb7a05175b7bb3a8dc0f35))
+* **zset:** Reject nan score bounds and reply ZPOPMAX highest first ([dbb86a2](https://github.com/hardpointlabs/invar/commit/dbb86a2df2c2203b063f5b6d1c5513958ab286c3))
+* **redis:** Reply WRONGTYPE from hash reads and INCR/DECR on other types ([cd4f694](https://github.com/hardpointlabs/invar/commit/cd4f6944fbe44659bdef9e2b7fa381fe14ac02df))
+* **zset:** Blocked BZPOPMIN no longer misses a ZADD committed around its read ([b6a22c3](https://github.com/hardpointlabs/invar/commit/b6a22c3f7135f36b33f55155ef5d1226ac166787))
+
+
+### Features
+
+* **redis:** ANALYZE command reporting a command's KV operation counts ([c040143](https://github.com/hardpointlabs/invar/commit/c0401433572f62a304ceb742b5377f006ed0d3d2))
+* **kv:** Descending range iterator on both backends (RFC 0005) ([5f38537](https://github.com/hardpointlabs/invar/commit/5f3853731f057d5cba046abd1db45c803f6330b8))
+* **list:** Store lists as ordered pages (RFC 0005) ([79f0ebe](https://github.com/hardpointlabs/invar/commit/79f0ebea289f996c540e8265989d96f19bfed3a2))
+* **redis:** Add EXPIREAT and PEXPIREAT ([f785701](https://github.com/hardpointlabs/invar/commit/f785701750bd94e49b26959e57b4d73a03f3fc2f))
+* **script:** Add SCRIPT LOAD, SCRIPT EXISTS and SCRIPT FLUSH ([7535bc4](https://github.com/hardpointlabs/invar/commit/7535bc41d011bb2250e4517de817dea93e55ddd1))
+* **client:** Add CLIENT KILL and real cmd, age, idle, flags and laddr ([fdf6295](https://github.com/hardpointlabs/invar/commit/fdf6295e4949336b22e051a97f7bf628c91d2917))
+* **resp:** Accept inline commands ([4f48b78](https://github.com/hardpointlabs/invar/commit/4f48b78791f58ac8003a3ea0ee3c8fb1e07c8462))
+
+
+### Performance Improvements
+
+* **script:** Cache compiled Lua scripts by SHA1 ([58396d1](https://github.com/hardpointlabs/invar/commit/58396d171dd63ba077d4caa381f3ec8a70a1f535))
+* **stream:** Start stream trims and reads at the first live entry ([f743de2](https://github.com/hardpointlabs/invar/commit/f743de24a187a9a1b126f18c67ac49b9664cfd7d))
+* **zset:** Read only the requested range in sorted-set range commands ([e89e562](https://github.com/hardpointlabs/invar/commit/e89e56297c25235e9e84dc0f7471f22c9594804c))
+* **script:** Reuse one Lua interpreter per thread instead of building one per EVAL ([a332a71](https://github.com/hardpointlabs/invar/commit/a332a71b34c2d9252628e71d397aa3d822440cec))
+* **scripting:** Run redis.call() commands without blocking a worker thread ([d631040](https://github.com/hardpointlabs/invar/commit/d6310401845ffcacf5a654ca7072e44cd22129ec))
+
+
+### Rfc
+
+* Ordered, paged storage for lists (RFC 0005) ([607c249](https://github.com/hardpointlabs/invar/commit/607c249744c8744da94c974979b71aa32ba6a37d))
+* Cover SINTERCARD/ZINTERCARD and benchmarks in RFC 0005 ([95a0f0f](https://github.com/hardpointlabs/invar/commit/95a0f0f308f14922d569c34cc6de84f37456a241))
+* ANALYZE command reporting a command's KV operation counts (RFC 0006) ([af2ee63](https://github.com/hardpointlabs/invar/commit/af2ee630f52be83b169118af01c341e40451e824))
+* Settle RFC 0006 decisions and point RFC 0005 at ANALYZE ([4726190](https://github.com/hardpointlabs/invar/commit/472619024d43d30dde01b3a47211b65501125b19))
+* List ANALYZE in COMMAND output once COMMAND exists (RFC 0006) ([5e31bea](https://github.com/hardpointlabs/invar/commit/5e31beaf7b9f4a8461b21379dea3d40d54871cc8))
+* Describe the LREM prefix scan as a dropped prototype in RFC 0005 ([d7b3d01](https://github.com/hardpointlabs/invar/commit/d7b3d010e153f966714b82b55a9419066a7154d4))
+* Accept RFC 0005 and record the list layout decisions ([6707e09](https://github.com/hardpointlabs/invar/commit/6707e09848a772d1f3e8dbf4b49630e7928c0a7c))
+* Measured list command costs before and after the paged layout (RFC 0005) ([a969803](https://github.com/hardpointlabs/invar/commit/a9698035926a9af22b06205bce619a23e6550279))
+* **0003:** Discard a /multi-exec whose command fails at execution time ([204423a](https://github.com/hardpointlabs/invar/commit/204423a3aafa09bc8e1f31b503c3db9914f7a736))
+
+
 # [1.1.9](https://github.com/hardpointlabs/invar/compare/v1.1.8...v1.1.9) (2026-12-07)
 
 ### Bug Fixes

@@ -1,0 +1,3792 @@
+[
+  {
+    "id": "T01",
+    "about": "int32 + int32",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberInt": "1"
+        }
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {
+              "a": {
+                "$numberInt": "2"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "1"
+      },
+      "n": {
+        "$numberInt": "1"
+      }
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberInt": "3"
+        }
+      }
+    ]
+  },
+  {
+    "id": "T02",
+    "about": "int32 + int64",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberInt": "1"
+        }
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {
+              "a": {
+                "$numberLong": "2"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "1"
+      },
+      "n": {
+        "$numberInt": "1"
+      }
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberLong": "3"
+        }
+      }
+    ]
+  },
+  {
+    "id": "T03",
+    "about": "int64 + int32",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberLong": "1"
+        }
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {
+              "a": {
+                "$numberInt": "2"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "1"
+      },
+      "n": {
+        "$numberInt": "1"
+      }
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberLong": "3"
+        }
+      }
+    ]
+  },
+  {
+    "id": "T04",
+    "about": "int64 + int64",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberLong": "1"
+        }
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {
+              "a": {
+                "$numberLong": "2"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "1"
+      },
+      "n": {
+        "$numberInt": "1"
+      }
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberLong": "3"
+        }
+      }
+    ]
+  },
+  {
+    "id": "T05",
+    "about": "int32 + double",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberInt": "1"
+        }
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {
+              "a": {
+                "$numberDouble": "0.5"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "1"
+      },
+      "n": {
+        "$numberInt": "1"
+      }
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberDouble": "1.5"
+        }
+      }
+    ]
+  },
+  {
+    "id": "T06",
+    "about": "double + int32",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberDouble": "0.5"
+        }
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {
+              "a": {
+                "$numberInt": "1"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "1"
+      },
+      "n": {
+        "$numberInt": "1"
+      }
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberDouble": "1.5"
+        }
+      }
+    ]
+  },
+  {
+    "id": "T07",
+    "about": "int64 + double",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberLong": "1"
+        }
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {
+              "a": {
+                "$numberDouble": "0.5"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "1"
+      },
+      "n": {
+        "$numberInt": "1"
+      }
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberDouble": "1.5"
+        }
+      }
+    ]
+  },
+  {
+    "id": "T08",
+    "about": "double + int64",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberDouble": "0.5"
+        }
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {
+              "a": {
+                "$numberLong": "1"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "1"
+      },
+      "n": {
+        "$numberInt": "1"
+      }
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberDouble": "1.5"
+        }
+      }
+    ]
+  },
+  {
+    "id": "T09",
+    "about": "double + double, a whole sum",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberDouble": "0.5"
+        }
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {
+              "a": {
+                "$numberDouble": "0.5"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "1"
+      },
+      "n": {
+        "$numberInt": "1"
+      }
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberDouble": "1.0"
+        }
+      }
+    ]
+  },
+  {
+    "id": "T10",
+    "about": "int32 + a negative int32",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberInt": "1"
+        }
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {
+              "a": {
+                "$numberInt": "-3"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "1"
+      },
+      "n": {
+        "$numberInt": "1"
+      }
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberInt": "-2"
+        }
+      }
+    ]
+  },
+  {
+    "id": "T11",
+    "about": "int64 beyond 2^53 + double",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberLong": "9007199254740993"
+        }
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {
+              "a": {
+                "$numberDouble": "1.0"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "1"
+      },
+      "n": {
+        "$numberInt": "1"
+      }
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberDouble": "9007199254740992.0"
+        }
+      }
+    ]
+  },
+  {
+    "id": "T12",
+    "about": "int32 + decimal128",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberInt": "1"
+        }
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {
+              "a": {
+                "$numberDecimal": "0.1"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "1"
+      },
+      "n": {
+        "$numberInt": "1"
+      }
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberDecimal": "1.1"
+        }
+      }
+    ]
+  },
+  {
+    "id": "T13",
+    "about": "decimal128 + int32",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberDecimal": "0.1"
+        }
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {
+              "a": {
+                "$numberInt": "1"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "1"
+      },
+      "n": {
+        "$numberInt": "1"
+      }
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberDecimal": "1.1"
+        }
+      }
+    ]
+  },
+  {
+    "id": "O01",
+    "about": "int32 max + int32 1",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberInt": "2147483647"
+        }
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {
+              "a": {
+                "$numberInt": "1"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "1"
+      },
+      "n": {
+        "$numberInt": "1"
+      }
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberLong": "2147483648"
+        }
+      }
+    ]
+  },
+  {
+    "id": "O02",
+    "about": "int32 min + int32 -1",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberInt": "-2147483648"
+        }
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {
+              "a": {
+                "$numberInt": "-1"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "1"
+      },
+      "n": {
+        "$numberInt": "1"
+      }
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberLong": "-2147483649"
+        }
+      }
+    ]
+  },
+  {
+    "id": "O03",
+    "about": "int32 max + int64 1",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberInt": "2147483647"
+        }
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {
+              "a": {
+                "$numberLong": "1"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "1"
+      },
+      "n": {
+        "$numberInt": "1"
+      }
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberLong": "2147483648"
+        }
+      }
+    ]
+  },
+  {
+    "id": "O04",
+    "about": "int64 max + int32 1",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberLong": "9223372036854775807"
+        }
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {
+              "a": {
+                "$numberInt": "1"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "0"
+      },
+      "n": {
+        "$numberInt": "0"
+      },
+      "writeErrors": [
+        {
+          "index": {
+            "$numberInt": "0"
+          },
+          "code": {
+            "$numberInt": "2"
+          },
+          "errmsg": "Unable to perform $inc operators on the existing value ((NumberLong)9223372036854775807) in the document with identifier {_id: 1}"
+        }
+      ]
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberLong": "9223372036854775807"
+        }
+      }
+    ]
+  },
+  {
+    "id": "O05",
+    "about": "int64 max + int64 1",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberLong": "9223372036854775807"
+        }
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {
+              "a": {
+                "$numberLong": "1"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "0"
+      },
+      "n": {
+        "$numberInt": "0"
+      },
+      "writeErrors": [
+        {
+          "index": {
+            "$numberInt": "0"
+          },
+          "code": {
+            "$numberInt": "2"
+          },
+          "errmsg": "Unable to perform $inc operators on the existing value ((NumberLong)9223372036854775807) in the document with identifier {_id: 1}"
+        }
+      ]
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberLong": "9223372036854775807"
+        }
+      }
+    ]
+  },
+  {
+    "id": "O06",
+    "about": "int64 min + int64 -1",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberLong": "-9223372036854775808"
+        }
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {
+              "a": {
+                "$numberLong": "-1"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "0"
+      },
+      "n": {
+        "$numberInt": "0"
+      },
+      "writeErrors": [
+        {
+          "index": {
+            "$numberInt": "0"
+          },
+          "code": {
+            "$numberInt": "2"
+          },
+          "errmsg": "Unable to perform $inc operators on the existing value ((NumberLong)-9223372036854775808) in the document with identifier {_id: 1}"
+        }
+      ]
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberLong": "-9223372036854775808"
+        }
+      }
+    ]
+  },
+  {
+    "id": "O07",
+    "about": "int64 max - 1 + int32 1",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberLong": "9223372036854775806"
+        }
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {
+              "a": {
+                "$numberInt": "1"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "1"
+      },
+      "n": {
+        "$numberInt": "1"
+      }
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberLong": "9223372036854775807"
+        }
+      }
+    ]
+  },
+  {
+    "id": "O08",
+    "about": "int64 max + double 1",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberLong": "9223372036854775807"
+        }
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {
+              "a": {
+                "$numberDouble": "1.0"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "1"
+      },
+      "n": {
+        "$numberInt": "1"
+      }
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberDouble": "9223372036854775808.0"
+        }
+      }
+    ]
+  },
+  {
+    "id": "O09",
+    "about": "double max + double max",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberDouble": "1.7976931348623157e+308"
+        }
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {
+              "a": {
+                "$numberDouble": "1.7976931348623157e+308"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "1"
+      },
+      "n": {
+        "$numberInt": "1"
+      }
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberDouble": "Infinity"
+        }
+      }
+    ]
+  },
+  {
+    "id": "O10",
+    "about": "int32 1 + NaN",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberInt": "1"
+        }
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {
+              "a": {
+                "$numberDouble": "NaN"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "1"
+      },
+      "n": {
+        "$numberInt": "1"
+      }
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberDouble": "NaN"
+        }
+      }
+    ]
+  },
+  {
+    "id": "M01",
+    "about": "missing + int32",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "z": {
+          "$numberInt": "0"
+        }
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {
+              "a": {
+                "$numberInt": "2"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "1"
+      },
+      "n": {
+        "$numberInt": "1"
+      }
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "z": {
+          "$numberInt": "0"
+        },
+        "a": {
+          "$numberInt": "2"
+        }
+      }
+    ]
+  },
+  {
+    "id": "M02",
+    "about": "missing + int64",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "z": {
+          "$numberInt": "0"
+        }
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {
+              "a": {
+                "$numberLong": "2"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "1"
+      },
+      "n": {
+        "$numberInt": "1"
+      }
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "z": {
+          "$numberInt": "0"
+        },
+        "a": {
+          "$numberLong": "2"
+        }
+      }
+    ]
+  },
+  {
+    "id": "M03",
+    "about": "missing + double",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "z": {
+          "$numberInt": "0"
+        }
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {
+              "a": {
+                "$numberDouble": "2.0"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "1"
+      },
+      "n": {
+        "$numberInt": "1"
+      }
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "z": {
+          "$numberInt": "0"
+        },
+        "a": {
+          "$numberDouble": "2.0"
+        }
+      }
+    ]
+  },
+  {
+    "id": "M04",
+    "about": "missing + int32 0",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "z": {
+          "$numberInt": "0"
+        }
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {
+              "a": {
+                "$numberInt": "0"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "1"
+      },
+      "n": {
+        "$numberInt": "1"
+      }
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "z": {
+          "$numberInt": "0"
+        },
+        "a": {
+          "$numberInt": "0"
+        }
+      }
+    ]
+  },
+  {
+    "id": "V01",
+    "about": "null + 1",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": null
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {
+              "a": {
+                "$numberInt": "1"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "0"
+      },
+      "n": {
+        "$numberInt": "0"
+      },
+      "writeErrors": [
+        {
+          "index": {
+            "$numberInt": "0"
+          },
+          "code": {
+            "$numberInt": "14"
+          },
+          "errmsg": "Operation $inc cannot be performed because the target value is not numeric. Document { _id: 1 } contains the field 'a' which is of non-numeric type null."
+        }
+      ]
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": null
+      }
+    ]
+  },
+  {
+    "id": "V02",
+    "about": "string + 1",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": "1"
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {
+              "a": {
+                "$numberInt": "1"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "0"
+      },
+      "n": {
+        "$numberInt": "0"
+      },
+      "writeErrors": [
+        {
+          "index": {
+            "$numberInt": "0"
+          },
+          "code": {
+            "$numberInt": "14"
+          },
+          "errmsg": "Operation $inc cannot be performed because the target value is not numeric. Document { _id: 1 } contains the field 'a' which is of non-numeric type string."
+        }
+      ]
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": "1"
+      }
+    ]
+  },
+  {
+    "id": "V03",
+    "about": "bool + 1",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": true
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {
+              "a": {
+                "$numberInt": "1"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "1"
+      },
+      "n": {
+        "$numberInt": "1"
+      }
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberInt": "2"
+        }
+      }
+    ]
+  },
+  {
+    "id": "V04",
+    "about": "document + 1",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "b": {
+            "$numberInt": "1"
+          }
+        }
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {
+              "a": {
+                "$numberInt": "1"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "0"
+      },
+      "n": {
+        "$numberInt": "0"
+      },
+      "writeErrors": [
+        {
+          "index": {
+            "$numberInt": "0"
+          },
+          "code": {
+            "$numberInt": "14"
+          },
+          "errmsg": "Operation $inc cannot be performed because the target value is not numeric. Document { _id: 1 } contains the field 'a' which is of non-numeric type object."
+        }
+      ]
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "b": {
+            "$numberInt": "1"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "id": "V05",
+    "about": "array + 1",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": [
+          {
+            "$numberInt": "1"
+          }
+        ]
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {
+              "a": {
+                "$numberInt": "1"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "0"
+      },
+      "n": {
+        "$numberInt": "0"
+      },
+      "writeErrors": [
+        {
+          "index": {
+            "$numberInt": "0"
+          },
+          "code": {
+            "$numberInt": "14"
+          },
+          "errmsg": "Operation $inc cannot be performed because the target value is not numeric. Document { _id: 1 } contains the field 'a' which is of non-numeric type array."
+        }
+      ]
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": [
+          {
+            "$numberInt": "1"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "V06",
+    "about": "date + 1",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$date": {
+            "$numberLong": "0"
+          }
+        }
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {
+              "a": {
+                "$numberInt": "1"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "0"
+      },
+      "n": {
+        "$numberInt": "0"
+      },
+      "writeErrors": [
+        {
+          "index": {
+            "$numberInt": "0"
+          },
+          "code": {
+            "$numberInt": "14"
+          },
+          "errmsg": "Operation $inc cannot be performed because the target value is not numeric. Document { _id: 1 } contains the field 'a' which is of non-numeric type date."
+        }
+      ]
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$date": {
+            "$numberLong": "0"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "id": "V07",
+    "about": "string + 0",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": "1"
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {
+              "a": {
+                "$numberInt": "0"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "0"
+      },
+      "n": {
+        "$numberInt": "0"
+      },
+      "writeErrors": [
+        {
+          "index": {
+            "$numberInt": "0"
+          },
+          "code": {
+            "$numberInt": "14"
+          },
+          "errmsg": "Operation $inc cannot be performed because the target value is not numeric. Document { _id: 1 } contains the field 'a' which is of non-numeric type string."
+        }
+      ]
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": "1"
+      }
+    ]
+  },
+  {
+    "id": "A01",
+    "about": "amount null",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberInt": "1"
+        }
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {
+              "a": null
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "0"
+      },
+      "n": {
+        "$numberInt": "0"
+      },
+      "writeErrors": [
+        {
+          "index": {
+            "$numberInt": "0"
+          },
+          "code": {
+            "$numberInt": "14"
+          },
+          "errmsg": "Increment should be numeric"
+        }
+      ]
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberInt": "1"
+        }
+      }
+    ]
+  },
+  {
+    "id": "A02",
+    "about": "amount string",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberInt": "1"
+        }
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {
+              "a": "1"
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "0"
+      },
+      "n": {
+        "$numberInt": "0"
+      },
+      "writeErrors": [
+        {
+          "index": {
+            "$numberInt": "0"
+          },
+          "code": {
+            "$numberInt": "14"
+          },
+          "errmsg": "Increment should be numeric"
+        }
+      ]
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberInt": "1"
+        }
+      }
+    ]
+  },
+  {
+    "id": "A03",
+    "about": "amount bool",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberInt": "1"
+        }
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {
+              "a": true
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "0"
+      },
+      "n": {
+        "$numberInt": "0"
+      },
+      "writeErrors": [
+        {
+          "index": {
+            "$numberInt": "0"
+          },
+          "code": {
+            "$numberInt": "14"
+          },
+          "errmsg": "Increment should be numeric"
+        }
+      ]
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberInt": "1"
+        }
+      }
+    ]
+  },
+  {
+    "id": "A04",
+    "about": "amount document",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberInt": "1"
+        }
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {
+              "a": {
+                "b": {
+                  "$numberInt": "1"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "0"
+      },
+      "n": {
+        "$numberInt": "0"
+      },
+      "writeErrors": [
+        {
+          "index": {
+            "$numberInt": "0"
+          },
+          "code": {
+            "$numberInt": "14"
+          },
+          "errmsg": "Increment should be numeric"
+        }
+      ]
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberInt": "1"
+        }
+      }
+    ]
+  },
+  {
+    "id": "A05",
+    "about": "amount string, no document matches",
+    "before": [],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {
+              "a": "1"
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "0"
+      },
+      "n": {
+        "$numberInt": "0"
+      }
+    },
+    "after": []
+  },
+  {
+    "id": "A06",
+    "about": "$inc: {}",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberInt": "1"
+        }
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {}
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "0"
+      },
+      "n": {
+        "$numberInt": "1"
+      }
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberInt": "1"
+        }
+      }
+    ]
+  },
+  {
+    "id": "A07",
+    "about": "$inc: 1",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberInt": "1"
+        }
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {
+              "$numberInt": "1"
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "0"
+      },
+      "n": {
+        "$numberInt": "0"
+      },
+      "writeErrors": [
+        {
+          "index": {
+            "$numberInt": "0"
+          },
+          "code": {
+            "$numberInt": "9"
+          },
+          "errmsg": "Modifiers work only with fields, but the provided value is of type int. Expected format: {$mod: {<field>: ...}}, but received: {$inc: 1}."
+        }
+      ]
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberInt": "1"
+        }
+      }
+    ]
+  },
+  {
+    "id": "N01",
+    "about": "int32 5 + int32 0",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberInt": "5"
+        }
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {
+              "a": {
+                "$numberInt": "0"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "1"
+      },
+      "n": {
+        "$numberInt": "1"
+      }
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberInt": "5"
+        }
+      }
+    ]
+  },
+  {
+    "id": "N02",
+    "about": "int32 5 + int64 0",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberInt": "5"
+        }
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {
+              "a": {
+                "$numberLong": "0"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "1"
+      },
+      "n": {
+        "$numberInt": "1"
+      }
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberLong": "5"
+        }
+      }
+    ]
+  },
+  {
+    "id": "N03",
+    "about": "int32 5 + double 0",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberInt": "5"
+        }
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {
+              "a": {
+                "$numberDouble": "0.0"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "1"
+      },
+      "n": {
+        "$numberInt": "1"
+      }
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberDouble": "5.0"
+        }
+      }
+    ]
+  },
+  {
+    "id": "N04",
+    "about": "double 5 + int32 0",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberDouble": "5.0"
+        }
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {
+              "a": {
+                "$numberInt": "0"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "1"
+      },
+      "n": {
+        "$numberInt": "1"
+      }
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberDouble": "5.0"
+        }
+      }
+    ]
+  },
+  {
+    "id": "P01",
+    "about": "a.b, present",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "b": {
+            "$numberInt": "1"
+          },
+          "c": {
+            "$numberInt": "9"
+          }
+        }
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {
+              "a.b": {
+                "$numberInt": "1"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "1"
+      },
+      "n": {
+        "$numberInt": "1"
+      }
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "b": {
+            "$numberInt": "2"
+          },
+          "c": {
+            "$numberInt": "9"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "id": "P02",
+    "about": "a.b.c, a missing",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {
+              "a.b.c": {
+                "$numberInt": "1"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "1"
+      },
+      "n": {
+        "$numberInt": "1"
+      }
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "b": {
+            "c": {
+              "$numberInt": "1"
+            }
+          }
+        }
+      }
+    ]
+  },
+  {
+    "id": "P03",
+    "about": "a.b, a a scalar",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberInt": "5"
+        }
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {
+              "a.b": {
+                "$numberInt": "1"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "0"
+      },
+      "n": {
+        "$numberInt": "0"
+      },
+      "writeErrors": [
+        {
+          "index": {
+            "$numberInt": "0"
+          },
+          "code": {
+            "$numberInt": "28"
+          },
+          "errmsg": "Failed to create the field 'a' within the element specified by {a : 5}"
+        }
+      ]
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberInt": "5"
+        }
+      }
+    ]
+  },
+  {
+    "id": "P04",
+    "about": "a.b, a null",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": null
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {
+              "a.b": {
+                "$numberInt": "1"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "0"
+      },
+      "n": {
+        "$numberInt": "0"
+      },
+      "writeErrors": [
+        {
+          "index": {
+            "$numberInt": "0"
+          },
+          "code": {
+            "$numberInt": "28"
+          },
+          "errmsg": "Failed to create the field 'a' within the element specified by {a : null}"
+        }
+      ]
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": null
+      }
+    ]
+  },
+  {
+    "id": "P05",
+    "about": "a.0, a an array",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": [
+          {
+            "$numberInt": "5"
+          }
+        ]
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {
+              "a.0": {
+                "$numberInt": "1"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "1"
+      },
+      "n": {
+        "$numberInt": "1"
+      }
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": [
+          {
+            "$numberInt": "6"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "P06",
+    "about": "a.b, a an array of documents",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": [
+          {
+            "b": {
+              "$numberInt": "1"
+            }
+          }
+        ]
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {
+              "a.b": {
+                "$numberInt": "1"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "0"
+      },
+      "n": {
+        "$numberInt": "0"
+      },
+      "writeErrors": [
+        {
+          "index": {
+            "$numberInt": "0"
+          },
+          "code": {
+            "$numberInt": "28"
+          },
+          "errmsg": "Invalid array index path b"
+        }
+      ]
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": [
+          {
+            "b": {
+              "$numberInt": "1"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "id": "P07",
+    "about": "two fields, z then a",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {
+              "z": {
+                "$numberInt": "1"
+              },
+              "a": {
+                "$numberInt": "1"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "1"
+      },
+      "n": {
+        "$numberInt": "1"
+      }
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "z": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberInt": "1"
+        }
+      }
+    ]
+  },
+  {
+    "id": "P08",
+    "about": "an existing field keeps its place",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberInt": "1"
+        },
+        "b": {
+          "$numberInt": "1"
+        }
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {
+              "a": {
+                "$numberInt": "1"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "1"
+      },
+      "n": {
+        "$numberInt": "1"
+      }
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberInt": "2"
+        },
+        "b": {
+          "$numberInt": "1"
+        }
+      }
+    ]
+  },
+  {
+    "id": "C01",
+    "about": "$inc and $set of a",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberInt": "1"
+        }
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {
+              "a": {
+                "$numberInt": "1"
+              }
+            },
+            "$set": {
+              "a": {
+                "$numberInt": "1"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "0"
+      },
+      "n": {
+        "$numberInt": "0"
+      },
+      "writeErrors": [
+        {
+          "index": {
+            "$numberInt": "0"
+          },
+          "code": {
+            "$numberInt": "40"
+          },
+          "errmsg": "Modifying the path 'a' will result in a conflict occurring at 'a'"
+        }
+      ]
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberInt": "1"
+        }
+      }
+    ]
+  },
+  {
+    "id": "C02",
+    "about": "$inc of a and a.b",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {
+              "a": {
+                "$numberInt": "1"
+              },
+              "a.b": {
+                "$numberInt": "1"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "0"
+      },
+      "n": {
+        "$numberInt": "0"
+      },
+      "writeErrors": [
+        {
+          "index": {
+            "$numberInt": "0"
+          },
+          "code": {
+            "$numberInt": "40"
+          },
+          "errmsg": "Modifying the path 'a.b' will result in a conflict occurring at 'a'"
+        }
+      ]
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    ]
+  },
+  {
+    "id": "C03",
+    "about": "$inc of a, $set of b",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberInt": "1"
+        }
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {
+              "a": {
+                "$numberInt": "1"
+              }
+            },
+            "$set": {
+              "b": {
+                "$numberInt": "1"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "1"
+      },
+      "n": {
+        "$numberInt": "1"
+      }
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberInt": "2"
+        },
+        "b": {
+          "$numberInt": "1"
+        }
+      }
+    ]
+  },
+  {
+    "id": "C04",
+    "about": "$inc _id by 1",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {
+              "_id": {
+                "$numberInt": "1"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "0"
+      },
+      "n": {
+        "$numberInt": "0"
+      },
+      "writeErrors": [
+        {
+          "index": {
+            "$numberInt": "0"
+          },
+          "code": {
+            "$numberInt": "66"
+          },
+          "errmsg": "Updating the path '_id' is not allowed because it would change the immutable field '_id'"
+        }
+      ]
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    ]
+  },
+  {
+    "id": "C05",
+    "about": "$inc _id by 0",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$inc": {
+              "_id": {
+                "$numberInt": "0"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "1"
+      },
+      "n": {
+        "$numberInt": "1"
+      }
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    ]
+  },
+  {
+    "id": "U01",
+    "about": "multi, the second document not a number",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberInt": "1"
+        }
+      },
+      {
+        "_id": {
+          "$numberInt": "2"
+        },
+        "a": "x"
+      },
+      {
+        "_id": {
+          "$numberInt": "3"
+        },
+        "a": {
+          "$numberInt": "1"
+        }
+      }
+    ],
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {},
+          "u": {
+            "$inc": {
+              "a": {
+                "$numberInt": "1"
+              }
+            }
+          },
+          "multi": true
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "0"
+      },
+      "n": {
+        "$numberInt": "0"
+      },
+      "writeErrors": [
+        {
+          "index": {
+            "$numberInt": "0"
+          },
+          "code": {
+            "$numberInt": "14"
+          },
+          "errmsg": "Operation $inc cannot be performed because the target value is not numeric. Document { _id: 2 } contains the field 'a' which is of non-numeric type string."
+        }
+      ]
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberInt": "1"
+        }
+      },
+      {
+        "_id": {
+          "$numberInt": "2"
+        },
+        "a": "x"
+      },
+      {
+        "_id": {
+          "$numberInt": "3"
+        },
+        "a": {
+          "$numberInt": "1"
+        }
+      }
+    ]
+  },
+  {
+    "id": "F01",
+    "about": "returns the old document",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberInt": "1"
+        }
+      }
+    ],
+    "command": {
+      "findAndModify": "c",
+      "query": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "update": {
+        "$inc": {
+          "a": {
+            "$numberLong": "1"
+          }
+        }
+      }
+    },
+    "reply": {
+      "lastErrorObject": {
+        "n": {
+          "$numberInt": "1"
+        },
+        "updatedExisting": true
+      },
+      "value": {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberInt": "1"
+        }
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberLong": "2"
+        }
+      }
+    ]
+  },
+  {
+    "id": "F02",
+    "about": "new: true",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberInt": "1"
+        }
+      }
+    ],
+    "command": {
+      "findAndModify": "c",
+      "query": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "update": {
+        "$inc": {
+          "a": {
+            "$numberLong": "1"
+          }
+        }
+      },
+      "new": true
+    },
+    "reply": {
+      "lastErrorObject": {
+        "n": {
+          "$numberInt": "1"
+        },
+        "updatedExisting": true
+      },
+      "value": {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberLong": "2"
+        }
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberLong": "2"
+        }
+      }
+    ]
+  },
+  {
+    "id": "F03",
+    "about": "a field that isn't a number",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": "x"
+      }
+    ],
+    "command": {
+      "findAndModify": "c",
+      "query": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "update": {
+        "$inc": {
+          "a": {
+            "$numberInt": "1"
+          }
+        }
+      }
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "14"
+        },
+        "codeName": "TypeMismatch",
+        "errmsg": "Operation $inc cannot be performed because the target value is not numeric. Document { _id: 1 } contains the field 'a' which is of non-numeric type string."
+      }
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": "x"
+      }
+    ]
+  },
+  {
+    "id": "F04",
+    "about": "an amount that isn't a number",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberInt": "1"
+        }
+      }
+    ],
+    "command": {
+      "findAndModify": "c",
+      "query": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "update": {
+        "$inc": {
+          "a": "1"
+        }
+      }
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "14"
+        },
+        "codeName": "TypeMismatch",
+        "errmsg": "Increment should be numeric"
+      }
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberInt": "1"
+        }
+      }
+    ]
+  },
+  {
+    "id": "F05",
+    "about": "int64 overflow",
+    "before": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberLong": "9223372036854775807"
+        }
+      }
+    ],
+    "command": {
+      "findAndModify": "c",
+      "query": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "update": {
+        "$inc": {
+          "a": {
+            "$numberInt": "1"
+          }
+        }
+      }
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "2"
+        },
+        "codeName": "BadValue",
+        "errmsg": "Unable to perform $inc operators on the existing value ((NumberLong)9223372036854775807) in the document with identifier {_id: 1}"
+      }
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberLong": "9223372036854775807"
+        }
+      }
+    ]
+  },
+  {
+    "id": "F06",
+    "about": "nothing matches",
+    "before": [],
+    "command": {
+      "findAndModify": "c",
+      "query": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "update": {
+        "$inc": {
+          "a": {
+            "$numberInt": "1"
+          }
+        }
+      }
+    },
+    "reply": {
+      "lastErrorObject": {
+        "n": {
+          "$numberInt": "0"
+        },
+        "updatedExisting": false
+      },
+      "value": null,
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    },
+    "after": []
+  },
+  {
+    "id": "F07",
+    "about": "upsert",
+    "before": [],
+    "command": {
+      "findAndModify": "c",
+      "query": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "update": {
+        "$inc": {
+          "a": {
+            "$numberInt": "1"
+          }
+        }
+      },
+      "upsert": true,
+      "new": true
+    },
+    "reply": {
+      "lastErrorObject": {
+        "n": {
+          "$numberInt": "1"
+        },
+        "updatedExisting": false,
+        "upserted": {
+          "$numberInt": "1"
+        }
+      },
+      "value": {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberInt": "1"
+        }
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    },
+    "after": [
+      {
+        "_id": {
+          "$numberInt": "1"
+        },
+        "a": {
+          "$numberInt": "1"
+        }
+      }
+    ]
+  }
+]
