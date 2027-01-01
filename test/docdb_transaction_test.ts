@@ -2,7 +2,7 @@
 // daemon run-tests.sh starts on :27017 (transactions RFC, "Testing").
 //
 // Each test uses a database of its own, so tests don't see each other's data.
-import { ClientSession, Db, MongoClient, MongoServerError } from "mongodb";
+import { ClientSession, Db, Long, MongoClient, MongoServerError } from "mongodb";
 import { assert, assertEquals, assertRejects } from "@std/assert";
 
 const URI = "mongodb://localhost:27017/?directConnection=true&serverSelectionTimeoutMS=5000";
@@ -176,4 +176,41 @@ test("accepts a write concern on writes and commits", async (db, client) => {
     await session.commitTransaction();
   });
   assertEquals(await log.countDocuments(), 2);
+});
+
+test("$inc on a counter orders concurrent transactions", async (db, client) => {
+  // As plume does: each transaction first bumps a counter, and then uses what it read.
+  const counters = db.collection<Doc>("counters");
+  const log = db.collection<Doc>("log");
+  await counters.insertOne({ _id: "account", transactions: Long.fromNumber(0) });
+  const bump = (session: ClientSession) =>
+    counters.findOneAndUpdate({ _id: "account" }, { $inc: { transactions: Long.fromNumber(1) } }, {
+      session,
+      returnDocument: "after",
+    });
+
+  await Promise.all(Array.from({ length: 5 }, () =>
+    client.withSession(async (session) => {
+      for (let i = 0; i < 4; i++) {
+        await session.withTransaction(async () => {
+          const counter = await bump(session);
+          // A number used twice would be a duplicate key.
+          await log.insertOne({ _id: counter!.transactions }, { session });
+        });
+      }
+    })));
+  assertEquals((await counters.findOne({}))!.transactions, 20);
+  assertEquals(
+    (await log.find({}, { sort: { _id: 1 } }).toArray()).map((d) => d._id),
+    Array.from({ length: 20 }, (_, i) => i + 1),
+  );
+
+  // Within one transaction it adds to its own writes, and an abort undoes it.
+  await client.withSession(async (session) => {
+    session.startTransaction();
+    await bump(session);
+    assertEquals((await bump(session))!.transactions, 22);
+    await session.abortTransaction();
+  });
+  assertEquals((await counters.findOne({}))!.transactions, 20);
 });
