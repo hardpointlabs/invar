@@ -6,6 +6,28 @@ Authors:
 
 * Chris Mowforth
 
+> **Amended since.** docdb, the crate's first consumer, was built on the `docdb` branch while this RFC was
+> open, and changed the points below. Where they differ from the text that follows, they win. The RFCs named
+> here are on that branch. The Redis port has not been built, so nothing under "Redis integration" has been
+> tested against them.
+>
+> * **Record format** ("Key layout"). Records are written with marker `02`, which adds a `u64` insertion
+>   number after the revision. Marker `01` is still read. See "Insertion order: a number on every record".
+> * **Unique indexes** ("Key layout", "Unique indexes"). The entries of a unique index end in the document id
+>   and have the value `00`, like those of any other index. Uniqueness is enforced by separate *claims*,
+>   `I ++ 03 ++ <idx> ++ <claim> -> 01 ++ <doc id>`. The argument here for leaving the id out of the key now
+>   applies to claims. See "docdb: dotted paths through arrays".
+> * **Empty arrays** ("Extraction"). A field holding `[]` is keyed as `null`, not with an entry of its own.
+>   Its claim is still distinct from `null`'s. Same RFC.
+> * **Compound indexes over arrays** ("Extraction"). Several fields may be multikey in one document if they
+>   go through the same arrays. `ParallelArrays` is only for fields that meet different ones. Same RFC.
+> * **Planning** ("Access paths", phase 3). `Collection::find`, `explain` and the crate's planner are
+>   withdrawn. The crate offers bounded index scans, and the host plans. `Predicate` is kept for uses inside
+>   the crate, such as partial filters. See "Query planning: access paths in `document`, planning in `docdb`".
+> * **Index builds** ("Build and drop"). Every index is built offline, not only unique ones, and writes
+>   maintain only `Ready` indexes. The next `create_index` removes an index that a dead build left behind.
+> * **Reverse scans** ("Key layout"). `kv` now has reverse range iterators, and an index can be read backward.
+
 
 # Summary
 
