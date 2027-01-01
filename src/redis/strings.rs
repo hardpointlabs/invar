@@ -18,7 +18,7 @@ use crate::common::session::Session;
 use crate::common::set_keeping_ttl;
 use crate::common::ValueType;
 use crate::resp::RespValue;
-use smallvec::{smallvec, SmallVec};
+use smallvec::SmallVec;
 
 /// The metadata byte stored on every string entry.
 const TYPE_STRING: u8 = ValueType::String as u8;
@@ -155,7 +155,7 @@ pub fn set_full(
         is_mutating: true,
         allowed_in_tx: true,
         abort_in_tx: false,
-        keys: Some(smallvec![key_str]),
+        keys: Some(SmallVec::from([key_str])),
     }
 }
 
@@ -335,7 +335,7 @@ pub fn mset(session: &Session, args: &[Bytes]) -> QueuedOp {
         keys: Some(
             args.chunks(2)
                 .map(|c| String::from_utf8_lossy(&session.public_key(&c[0])).into_owned())
-                .collect::<SmallVec<[String; 2]>>(),
+                .collect::<SmallVec<String, 2>>(),
         ),
     }
 }
@@ -357,7 +357,7 @@ pub fn mset_nx(session: &Session, args: &[Bytes]) -> QueuedOp {
         keys: Some(
             args.chunks(2)
                 .map(|c| String::from_utf8_lossy(&session.public_key(&c[0])).into_owned())
-                .collect::<SmallVec<[String; 2]>>(),
+                .collect::<SmallVec<String, 2>>(),
         ),
     }
 }

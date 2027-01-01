@@ -46,7 +46,7 @@ use crate::common::op::{err_resp, DbError, DbOp, DbResult, QueuedOp, WireOp};
 use crate::common::session::Session;
 use crate::common::ValueType;
 use crate::resp::RespValue;
-use smallvec::smallvec;
+use smallvec::SmallVec;
 
 /// A page is not grown past this many encoded bytes by adding an element.
 #[cfg(not(test))]
@@ -1418,10 +1418,10 @@ pub fn rpoplpush(session: &Session, source: &[u8], destination: &[u8]) -> Queued
         is_mutating: true,
         allowed_in_tx: true,
         abort_in_tx: false,
-        keys: Some(smallvec![
+        keys: Some(SmallVec::from([
             String::from_utf8_lossy(&session.public_key(source)).into_owned(),
             String::from_utf8_lossy(&session.public_key(destination)).into_owned()
-        ]),
+        ])),
     }
 }
 

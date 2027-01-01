@@ -1,9 +1,9 @@
-use clap::{Parser, ValueEnum};
+use clap::{Parser, Subcommand, ValueEnum};
 use docdb::DocDbListener;
 use kv::{
     fjall::FjallDb,
     kv::{AckLevel, KeyValueStore},
-    slate::{SlateDb, SlateDbOpts, SlateFollower},
+    slate::{run_compactor, SlateDb, SlateDbOpts, SlateFollower},
 };
 use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusHandle};
 use redis::{ListenAddr, RedisListener, RedisStore, DEFAULT_CONFLICT_RETRY_COUNT};
@@ -323,12 +323,37 @@ enum Backend {
     Fjall,
 }
 
+#[derive(Subcommand)]
+enum Command {
+    /// Run only the compactor for a SlateDB store, serving no clients, until
+    /// SIGTERM or SIGINT. For a store whose serving processes run with
+    /// `--compactor-start-delay 0`. Only one compactor can be in charge of a
+    /// store: starting one fences any other, including a serving process's.
+    Compactor {
+        /// Bucket of the store to compact
+        #[arg(long, env = "INVAR_S3_BUCKET")]
+        bucket: String,
+
+        /// Bucket prefix of the store to compact
+        #[arg(long, env = "INVAR_BUCKET_PREFIX", default_value = "/invar")]
+        prefix: String,
+    },
+}
+
 #[derive(Parser)]
-#[command(name = "invar", version, about = "Invar: the diskless document store")]
+#[command(
+    name = "invar",
+    version,
+    about = "Invar: the diskless document store",
+    subcommand_negates_reqs = true
+)]
 struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+
     /// Specify which storage backend to use
-    #[arg(long, env = "INVAR_BACKEND", value_enum)]
-    backend: Backend,
+    #[arg(long, env = "INVAR_BACKEND", value_enum, required = true)]
+    backend: Option<Backend>,
 
     /// Bucket name to use with the slate backend
     #[arg(long, env = "INVAR_S3_BUCKET", required_if_eq("backend", "slate"))]
@@ -395,16 +420,18 @@ struct Cli {
     )]
     shutdown_timeout: Duration,
 
-    /// How long after the store opens its compactor starts (e.g. "5s", "0s").
+    /// How long after the store opens its compactor starts (e.g. "5s", "1m").
     /// A process that exits sooner, such as a short-lived job, never starts
-    /// compaction. Slate backend only
+    /// compaction. `0` or an empty value disables this process's compactor,
+    /// for a store compacted elsewhere (see `invar compactor`); it does not
+    /// mean "start immediately". Slate backend only
     #[arg(
         long,
         env = "INVAR_COMPACTOR_START_DELAY",
         default_value = "5s",
-        value_parser = humantime::parse_duration
+        value_parser = parse_compactor_start_delay
     )]
-    compactor_start_delay: Duration,
+    compactor_start_delay: CompactorStartDelay,
 
     /// Start as a read-only follower instead of a writer (RFC 0004): open the
     /// store read-only, serve no clients and report not ready until promoted
@@ -416,6 +443,20 @@ struct Cli {
     /// serves `POST /promote`. Unauthenticated: bind it to loopback
     #[arg(long, env = "INVAR_ADMIN_ADDR")]
     admin_addr: Option<String>,
+}
+
+/// `--compactor-start-delay`: `None` disables this process's compactor.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct CompactorStartDelay(Option<Duration>);
+
+/// `None` (compactor disabled) for `0`, any zero duration, or an empty value.
+fn parse_compactor_start_delay(s: &str) -> Result<CompactorStartDelay, humantime::DurationError> {
+    let s = s.trim();
+    if s.is_empty() || s == "0" {
+        return Ok(CompactorStartDelay(None));
+    }
+    let delay = humantime::parse_duration(s)?;
+    Ok(CompactorStartDelay((!delay.is_zero()).then_some(delay)))
 }
 
 type Fenced = Pin<Box<dyn Future<Output = ()> + Send>>;
@@ -443,7 +484,17 @@ async fn main() {
 
     tracing_subscriber::fmt().with_env_filter(filter).init();
 
-    if cli.follower && !matches!(cli.backend, Backend::Slate) {
+    if let Some(Command::Compactor { bucket, prefix }) = cli.command {
+        tracing::info!("running the compactor only");
+        if let Err(e) = run_compactor(prefix, bucket, shutdown_signal()).await {
+            tracing::error!(error = %e, "compactor failed");
+            std::process::exit(1);
+        }
+        return;
+    }
+    let backend = cli.backend.clone().expect("--backend is required");
+
+    if cli.follower && !matches!(backend, Backend::Slate) {
         tracing::error!("--follower requires the slate backend");
         std::process::exit(2);
     }
@@ -478,7 +529,7 @@ async fn main() {
         }
     }
 
-    let ((store, redis_store), fenced): (Stores, Fenced) = match cli.backend {
+    let ((store, redis_store), fenced): (Stores, Fenced) = match backend {
         Backend::Slate => {
             let opts = SlateDbOpts {
                 path: cli.prefix.clone(),
@@ -488,7 +539,7 @@ async fn main() {
                     .expect("bucket is required for the SlateDB backend"),
                 cache_path: cli.cache_path.clone(),
                 cache_mem_limit: cli.cache_mem_limit.unwrap_or(16),
-                compactor_start_delay: cli.compactor_start_delay,
+                compactor_start_delay: cli.compactor_start_delay.0,
             };
             let db = if cli.follower {
                 let mut follower = SlateFollower::open(opts)
@@ -685,5 +736,56 @@ async fn stop_servers(admin: Option<MetricsServer>, metrics: Option<MetricsServe
     }
     if let Some(server) = metrics {
         server.stop().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn delay(args: &[&str]) -> CompactorStartDelay {
+        let mut argv = vec!["invar", "--backend", "memory"];
+        argv.extend_from_slice(args);
+        Cli::try_parse_from(argv)
+            .expect("parse")
+            .compactor_start_delay
+    }
+
+    #[test]
+    fn zero_or_empty_compactor_start_delay_disables_the_compactor() {
+        for value in ["0", "0s", "0ms", ""] {
+            assert_eq!(
+                delay(&["--compactor-start-delay", value]),
+                CompactorStartDelay(None),
+                "{value:?}"
+            );
+        }
+    }
+
+    /// The only test that reads or sets INVAR_COMPACTOR_START_DELAY, so
+    /// tests running in parallel can't see each other's value.
+    #[test]
+    fn compactor_start_delay_defaults_to_five_seconds_and_empty_env_disables_it() {
+        assert_eq!(
+            delay(&[]),
+            CompactorStartDelay(Some(Duration::from_secs(5)))
+        );
+        assert_eq!(
+            delay(&["--compactor-start-delay", "1m"]),
+            CompactorStartDelay(Some(Duration::from_secs(60)))
+        );
+        std::env::set_var("INVAR_COMPACTOR_START_DELAY", "");
+        let parsed = delay(&[]);
+        std::env::remove_var("INVAR_COMPACTOR_START_DELAY");
+        assert_eq!(parsed, CompactorStartDelay(None));
+    }
+
+    #[test]
+    fn compactor_subcommand_needs_no_backend() {
+        let cli = Cli::try_parse_from(["invar", "compactor", "--bucket", "b"]).expect("parse");
+        assert!(matches!(
+            cli.command,
+            Some(Command::Compactor { bucket, prefix }) if bucket == "b" && prefix == "/invar"
+        ));
     }
 }

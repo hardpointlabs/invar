@@ -10,7 +10,7 @@
 use bytes::Bytes;
 use kv::kv::{Entry, Error as KvError, TxIsolation, WriteHandle};
 use kv::stats::{TxCounters, TxStats};
-use smallvec::{smallvec, SmallVec};
+use smallvec::SmallVec;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -635,13 +635,13 @@ impl Session {
 
     /// Returns a single-element SmallVec holding the storage key for `key`.
     /// Used by QueuedOp constructors to populate the `keys` field.
-    pub fn key_sv(&self, key: &[u8]) -> SmallVec<[String; 2]> {
-        smallvec![String::from_utf8_lossy(&self.public_key(key)).into_owned()]
+    pub fn key_sv(&self, key: &[u8]) -> SmallVec<String, 2> {
+        SmallVec::from([String::from_utf8_lossy(&self.public_key(key)).into_owned()])
     }
 
     /// Returns a SmallVec of storage keys for a slice of user-provided keys.
     /// Used by multi-key QueuedOp constructors to populate the `keys` field.
-    pub fn keys_sv(&self, keys: &[Bytes]) -> SmallVec<[String; 2]> {
+    pub fn keys_sv(&self, keys: &[Bytes]) -> SmallVec<String, 2> {
         keys.iter()
             .map(|k| String::from_utf8_lossy(&self.public_key(k)).into_owned())
             .collect()

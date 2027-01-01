@@ -63,7 +63,7 @@ use crate::common::{
 };
 use crate::pattern::{GlobPattern, PatternMatcher};
 use crate::resp::{format_f64, RespValue};
-use smallvec::{smallvec, SmallVec};
+use smallvec::SmallVec;
 
 /// Metadata type byte stamped on every zset sentinel, matching
 /// `ValueType::SortedSet`.
@@ -1420,7 +1420,7 @@ pub fn zdiffstore(session: &Session, dest: &[u8], keys: &[Bytes]) -> QueuedOp {
         allowed_in_tx: true,
         abort_in_tx: false,
         keys: Some({
-            let mut ks = SmallVec::<[String; 2]>::new();
+            let mut ks = SmallVec::<String, 2>::new();
             ks.push(String::from_utf8_lossy(&session.public_key(dest)).into_owned());
             ks.extend(
                 keys.iter()
@@ -1480,7 +1480,7 @@ pub fn zinterstore(
         allowed_in_tx: true,
         abort_in_tx: false,
         keys: Some({
-            let mut ks = SmallVec::<[String; 2]>::new();
+            let mut ks = SmallVec::<String, 2>::new();
             ks.push(String::from_utf8_lossy(&session.public_key(dest)).into_owned());
             ks.extend(
                 keys.iter()
@@ -1540,7 +1540,7 @@ pub fn zunionstore(
         allowed_in_tx: true,
         abort_in_tx: false,
         keys: Some({
-            let mut ks = SmallVec::<[String; 2]>::new();
+            let mut ks = SmallVec::<String, 2>::new();
             ks.push(String::from_utf8_lossy(&session.public_key(dest)).into_owned());
             ks.extend(
                 keys.iter()
@@ -1565,10 +1565,10 @@ pub fn zrangestore(session: &Session, dest: &[u8], src: &[u8], start: i64, stop:
         is_mutating: true,
         allowed_in_tx: true,
         abort_in_tx: false,
-        keys: Some(smallvec![
+        keys: Some(SmallVec::from([
             String::from_utf8_lossy(&session.public_key(dest)).into_owned(),
             String::from_utf8_lossy(&session.public_key(src)).into_owned()
-        ]),
+        ])),
     }
 }
 
@@ -3134,7 +3134,7 @@ pub fn bzpop(session: &Session, keys: &[&[u8]], timeout: f64, want_min: bool) ->
         allowed_in_tx: true,
         abort_in_tx: false,
         keys: Some({
-            let mut ks = SmallVec::<[String; 2]>::new();
+            let mut ks = SmallVec::<String, 2>::new();
             ks.extend(
                 keys.iter()
                     .map(|k| String::from_utf8_lossy(&session.public_key(k)).into_owned()),
