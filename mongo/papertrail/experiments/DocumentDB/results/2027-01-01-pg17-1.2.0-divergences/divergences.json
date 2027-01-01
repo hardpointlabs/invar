@@ -2465,6 +2465,216 @@
     ]
   },
   {
+    "id": "U11",
+    "about": "unique: '.' accepted, 'X' 11000",
+    "key": {
+      "a.0": {
+        "$numberInt": "1"
+      }
+    },
+    "documents": [
+      {
+        "a": {
+          "0": [
+            {
+              "$numberInt": "0"
+            },
+            null
+          ]
+        }
+      },
+      {
+        "a": {
+          "0": [
+            [],
+            null
+          ]
+        }
+      },
+      {
+        "a": {
+          "0": [
+            {
+              "$numberInt": "7"
+            },
+            null
+          ]
+        }
+      },
+      {
+        "a": {
+          "0": [
+            {
+              "$numberInt": "0"
+            }
+          ]
+        }
+      },
+      {
+        "a": [
+          [
+            {
+              "$numberInt": "0"
+            }
+          ]
+        ]
+      },
+      {
+        "a": [
+          [
+            {
+              "$numberInt": "0"
+            }
+          ],
+          {
+            "$numberInt": "5"
+          }
+        ]
+      },
+      {
+        "a": [
+          [
+            {
+              "$numberInt": "1"
+            },
+            {
+              "$numberInt": "0"
+            }
+          ],
+          {
+            "$numberInt": "5"
+          }
+        ]
+      },
+      {
+        "a": [
+          [
+            {
+              "$numberInt": "1"
+            },
+            {
+              "$numberInt": "2"
+            }
+          ],
+          {
+            "$numberInt": "5"
+          }
+        ]
+      },
+      {
+        "a": [
+          [
+            [
+              {
+                "$numberInt": "0"
+              }
+            ]
+          ],
+          {
+            "$numberInt": "5"
+          }
+        ]
+      },
+      {
+        "a": [
+          [
+            {
+              "$numberInt": "1"
+            },
+            []
+          ],
+          {
+            "$numberInt": "5"
+          }
+        ]
+      }
+    ],
+    "accepted": [
+      "XXXX.XX...",
+      "XXX......X",
+      "XXX.......",
+      "X..XXX....",
+      "...XXX....",
+      "XXXXXXXXXX",
+      "XXX..XXXXX",
+      "XXX..XXXXX",
+      "XXX..XXXXX",
+      "XXX..XXXXX"
+    ]
+  },
+  {
+    "id": "U12",
+    "about": "unique: '.' accepted, 'X' 11000",
+    "key": {
+      "a.0": {
+        "$numberInt": "1"
+      }
+    },
+    "documents": [
+      {
+        "a": [
+          []
+        ]
+      },
+      {
+        "a": [
+          [
+            {
+              "$numberInt": "3"
+            },
+            null
+          ],
+          {
+            "0": [
+              [],
+              {
+                "$numberInt": "1"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "a": [
+          [
+            {
+              "$numberInt": "3"
+            }
+          ],
+          {
+            "0": [
+              [],
+              {
+                "$numberInt": "1"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "a": [
+          [
+            [],
+            null
+          ],
+          {
+            "0": [
+              {
+                "$numberInt": "2"
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "accepted": [
+      "XX..",
+      "XXX.",
+      ".XX.",
+      "...X"
+    ]
+  },
+  {
     "id": "B01",
     "about": "build a.0 over [{\"_id\":1},{\"_id\":2,\"a\":[1,5]}]",
     "command": {

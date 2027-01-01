@@ -68,7 +68,7 @@ use bson::spec::ElementType;
 use bson::Bson;
 
 /// The entry encoding version recorded in each index definition.
-pub const FORMAT: u16 = 2;
+pub const FORMAT: u16 = 3;
 
 pub(crate) mod tag {
     /// Ends a document or array. Lower than every tag.
@@ -83,6 +83,8 @@ pub(crate) mod tag {
     pub const PARTLY_MISSING: u8 = 0x05;
     /// Claims only.
     pub const NULL_OR_PARTLY_MISSING: u8 = 0x06;
+    /// Claims only. A value's encoding follows.
+    pub const NULL_BESIDE: u8 = 0x07;
     pub const NUMBER: u8 = 0x10;
     pub const STRING: u8 = 0x20;
     pub const DOCUMENT: u8 = 0x30;

@@ -195,6 +195,16 @@ await matrix("U09", { x: -1, "a.0": 1 }, compound);
   compound.forEach((d, i) => console.log(`  ${accepted[i]}  ${EJSON.stringify(d)}`));
 }
 
+// A null beside other values, against arrays taken by position.
+await matrix("U11", { "a.0": 1 }, [
+  { a: { "0": [0, null] } }, { a: { "0": [[], null] } }, { a: { "0": [7, null] } }, { a: { "0": [0] } },
+  { a: [[0]] }, { a: [[0], 5] }, { a: [[1, 0], 5] }, { a: [[1, 2], 5] }, { a: [[[0]], 5] }, { a: [[1, []], 5] },
+]);
+// A null in an array taken by position, and an empty array beside it.
+await matrix("U12", { "a.0": 1 }, [
+  { a: [[]] }, { a: [[3, null], { "0": [[], 1] }] }, { a: [[3], { "0": [[], 1] }] }, { a: [[[], null], { "0": [2] }] },
+]);
+
 // Building over documents one order of inserts accepts.
 const pairs: [string, Doc[]][] = [
   ["B01", [{ _id: 1 }, { _id: 2, a: [1, 5] }]],

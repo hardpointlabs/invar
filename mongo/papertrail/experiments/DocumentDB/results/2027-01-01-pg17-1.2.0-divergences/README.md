@@ -230,6 +230,30 @@ except in U10.
 {x: 1, a: [[], 5]}     . . . . . . . . X X X X
 ```
 
+`U11`, unique `{"a.0": 1}`:
+
+```text
+{a: {"0": [0, null]}}   X X X X . X X . . .
+{a: {"0": [[], null]}}  X X X . . . . . . X
+{a: {"0": [7, null]}}   X X X . . . . . . .
+{a: {"0": [0]}}         X . . X X X . . . .
+{a: [[0]]}              . . . X X X . . . .
+{a: [[0], 5]}           X X X X X X X X X X
+{a: [[1, 0], 5]}        X X X . . X X X X X
+{a: [[1, 2], 5]}        X X X . . X X X X X
+{a: [[[0]], 5]}         X X X . . X X X X X
+{a: [[1, []], 5]}       X X X . . X X X X X
+```
+
+`U12`, unique `{"a.0": 1}`:
+
+```text
+{a: [[]]}                         X X . .
+{a: [[3, null], {"0": [[], 1]}]}  X X X .
+{a: [[3], {"0": [[], 1]}]}        . X X .
+{a: [[[], null], {"0": [2]}]}     . . . X
+```
+
 U10 is U06 with every pair in one collection, emptied in between. `{a: [null]}` then `{a: [7, 5]}` is
 accepted there and refused in U06. What makes the difference wasn't found.
 
@@ -253,7 +277,8 @@ A reading of the cases above.
   `distinct` gives nothing for it (W01 to W08, W11). One held by a field named like the position counts by
   its elements too (document 3). On the way to the end, it is stepped through (W09, W10).
 * **Unique indexes compare something else than what the index is read by.**
-  * An empty array isn't `null` (U01), though it sorts with it. It clashes with `[null, []]`.
+  * An empty array isn't `null` (U01), though it sorts with it. It clashes with `[null, []]`, and
+    with an element `[]` beside a whole array that holds `null` (U12).
   * An array taken by position clashes with an equal one, not with its elements (U02, U03).
   * Where nothing is found, the document is `null`. Where a value is found but some element on the way gives
     nothing (`{a: [1, 5]}` under `a.0`, `{a: [{b: 1}, 5]}` under `a.b`), it is *partly* so. That clashes
@@ -261,7 +286,8 @@ A reading of the cases above.
     (U02 to U05). A build refuses the pair either way (B01, B02), and so does a later write of the document
     that came first (T03).
   * After a `null` value, rather than a missing field, one with an empty array among its values is refused
-    too (`{a: [null]}` then `{a: [[], 5]}` in U02).
+    too (`{a: [null]}` then `{a: [[], 5]}` in U02). So is one with an array taken by position that holds any
+    value beside that `null` (`{a: {"0": [0, null]}}` then `{a: [[1, 0], 5]}` in U11).
   * An element reached both by position and by a field of that name is only judged by the reading that finds
     something (U05).
 * **Compound unique indexes** follow the same rules where one field is `null` or partly so (the last four

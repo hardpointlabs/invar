@@ -25,18 +25,20 @@
 //! * *partly missing* if something was missing but a value was found
 //!   elsewhere, and `null` too if one of those values is a whole array holding
 //!   `null`;
-//! * an empty array, whole, if the values include both `null` and an empty
-//!   array that is an element.
+//! * an empty array, whole, if the values include an empty array that is an
+//!   element, and `null` or a whole array holding it.
 //!
 //! How partly missing clashes depends on which document comes first. A
 //! document that claims `null` clashes with an existing one that is partly
 //! missing. But a partly missing one is accepted next to an existing `null`,
-//! except while the index is being built, or if that `null` is a value and an
-//! empty array is among the partly missing one's.
+//! except while the index is being built, or if that `null` is a value and
+//! among the partly missing one's is an array that is empty, or a whole one
+//! that holds a value of the other.
 //!
 //! So that documents clash exactly if one holds a claim the other makes, or
-//! one in the other's [`Extracted::also_clashes`], the last two share a claim
-//! (`tag::NULL_OR_PARTLY_MISSING`).
+//! one in the other's [`Extracted::also_clashes`], the last two cases share a
+//! claim each (`tag::NULL_OR_PARTLY_MISSING`, and `tag::NULL_BESIDE` with the
+//! element).
 //!
 //! A compound index's claims are the cross product of its fields'. Only the
 //! first `null` or partly missing field of each makes these distinctions:
@@ -58,7 +60,7 @@ use crate::index::encoding::{
     complement_from, encode_missing, encode_value, encode_whole_array, tag, Unsupported,
 };
 use crate::model::Value;
-use crate::path::{claims, key_values, ClaimValue, KeyValue};
+use crate::path::{canonical_index, claims, key_values, ClaimValue, KeyValue, Segment};
 
 /// A key's (or claim's) bytes, and the values it was built from: one per
 /// field, `None` for missing.
@@ -192,6 +194,9 @@ struct FieldClaims {
     partly_missing: bool,
     /// An empty array is among the values.
     empty_array: bool,
+    /// Encoded: the values beside a `null` value, or what the whole arrays
+    /// of a partly missing field hold.
+    null_beside: BTreeSet<Vec<u8>>,
 }
 
 fn field_claims(
@@ -216,30 +221,52 @@ fn field_claims(
         Ok(())
     };
     let mut whole_holds_null = false;
+    let mut held = BTreeSet::new();
     for value in &found.values {
         match value {
             ClaimValue::Value(v) => add(v, false)?,
             ClaimValue::Whole(v) => {
                 add(v, true)?;
-                whole_holds_null |= matches!(v, Bson::Array(items) if items.contains(&Bson::Null));
+                if let Bson::Array(items) = v {
+                    whole_holds_null |= items.contains(&Bson::Null);
+                    for item in items {
+                        let mut bytes = vec![];
+                        encode_value(item, &mut bytes).map_err(|e| unsupported(def, field, e))?;
+                        held.insert(bytes);
+                    }
+                }
             }
             ClaimValue::EmptyArray => add(&empty, true)?,
         }
-    }
-    let holds = |v| found.values.contains(&ClaimValue::Value(v));
-    if holds(&Bson::Null) && holds(&empty) {
-        add(&empty, true)?;
     }
     let shares_field = def.fields.iter().enumerate().any(|(j, other)| {
         let (a, b) = (field.path.segments(), other.path.segments());
         a[0] == b[0] && a.len() > 1 && (j < i || (j > i && b.len() > 1))
     });
     let missing = found.missing || (found.skipped && !shares_field);
-    let partly_missing = missing && !values.is_empty();
+    let partly_missing = missing && !found.values.is_empty();
+    let holds = |v| found.values.contains(&ClaimValue::Value(v));
+    if (holds(&Bson::Null) || whole_holds_null) && holds(&empty) {
+        add(&empty, true)?;
+    }
     // Without `missing_as_null`, a null is a value like any other.
     let null_value = values.remove(absent).is_some()
         || (partly_missing && whole_holds_null && def.options.missing_as_null);
+    // Only a path ending in a position finds whole arrays with elements.
+    let finds_whole = matches!(
+        field.path.segments().last(),
+        Some(Segment::Field(name)) if canonical_index(name).is_some()
+    );
+    let mut null_beside = BTreeSet::new();
+    if null_value && finds_whole {
+        let whole = [tag::WHOLE_ARRAY, tag::EMPTY_ARRAY];
+        null_beside.extend(values.keys().filter(|v| !whole.contains(&v[0])).cloned());
+    }
+    if partly_missing {
+        null_beside.extend(held);
+    }
     Ok(FieldClaims {
+        null_beside,
         null: null_value || found.values.is_empty(),
         null_value,
         partly_missing,
@@ -305,6 +332,9 @@ fn extract_claims(def: &IndexDefinition, doc: &Document) -> Result<(Keys, Clashe
             }
             if field.null_value || (field.partly_missing && field.empty_array) {
                 push(&[tag::NULL_OR_PARTLY_MISSING], None);
+            }
+            for value in &field.null_beside {
+                push(&[&[tag::NULL_BESIDE], value.as_slice()].concat(), None);
             }
         }
         partials = next;
@@ -646,6 +676,58 @@ mod tests {
             ("a.0", doc! { "a": [null] }, doc! { "a": [[], 1] }, YES, YES),
             ("a.0", doc! {}, doc! { "a": [[], 1] }, BUILD, YES),
             ("a.0", doc! { "a": [null] }, doc! { "a": [[]] }, NO, NO),
+            // So does a whole array there that holds a value beside the
+            // null.
+            (
+                "a.0",
+                doc! { "a": { "0": [0, null] } },
+                doc! { "a": [[0, 1], null] },
+                YES,
+                YES,
+            ),
+            (
+                "a.0",
+                doc! { "a": { "0": [0, null] } },
+                doc! { "a": [[1, 2], null] },
+                BUILD,
+                YES,
+            ),
+            (
+                "a.0",
+                doc! { "a": { "0": [0, null] } },
+                doc! { "a": [[1, 0], 5] },
+                YES,
+                YES,
+            ),
+            // ...and null there counts as one for an empty array beside it.
+            (
+                "a.0",
+                doc! { "a": [[]] },
+                doc! { "a": [[3, null], { "0": [[], 1] }] },
+                YES,
+                YES,
+            ),
+            (
+                "a.0",
+                doc! { "a": [[]] },
+                doc! { "a": [[3], { "0": [[], 1] }] },
+                NO,
+                NO,
+            ),
+            (
+                "a.0",
+                doc! { "a": { "0": [0, null] } },
+                doc! { "a": [[0]] },
+                NO,
+                NO,
+            ),
+            (
+                "a.0",
+                doc! { "a": { "0": [[], null] } },
+                doc! { "a": [[[]], 5] },
+                YES,
+                YES,
+            ),
             (
                 "a.b",
                 doc! { "a": [{ "b": null }] },
