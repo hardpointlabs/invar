@@ -443,7 +443,7 @@ pub fn bit_op(session: &Session, dest_key: &[u8], op: BitOpType, src_keys: &[&[u
         allowed_in_tx: true,
         abort_in_tx: false,
         keys: Some({
-            let mut ks = SmallVec::<[String; 2]>::new();
+            let mut ks = SmallVec::<String, 2>::new();
             ks.push(String::from_utf8_lossy(&session.public_key(dest_key)).into_owned());
             ks.extend(
                 src_keys

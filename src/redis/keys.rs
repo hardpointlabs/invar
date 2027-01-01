@@ -27,7 +27,7 @@ use crate::common::session::Session;
 use crate::common::ValueType;
 use crate::pattern::{GlobPattern, PatternMatcher};
 use crate::resp::RespValue;
-use smallvec::smallvec;
+use smallvec::SmallVec;
 
 /// `EXISTS key [key ...]` — returns the number of given keys that exist.
 pub fn exists(session: &Session, keys: &[Bytes]) -> QueuedOp {
@@ -92,10 +92,10 @@ pub fn rename(session: &Session, old_key: &[u8], new_key: &[u8]) -> QueuedOp {
         is_mutating: true,
         allowed_in_tx: true,
         abort_in_tx: false,
-        keys: Some(smallvec![
+        keys: Some(SmallVec::from([
             String::from_utf8_lossy(&session.public_key(old_key)).into_owned(),
             String::from_utf8_lossy(&session.public_key(new_key)).into_owned()
-        ]),
+        ])),
     }
 }
 
@@ -112,10 +112,10 @@ pub fn rename_nx(session: &Session, old_key: &[u8], new_key: &[u8]) -> QueuedOp 
         is_mutating: true,
         allowed_in_tx: true,
         abort_in_tx: false,
-        keys: Some(smallvec![
+        keys: Some(SmallVec::from([
             String::from_utf8_lossy(&session.public_key(old_key)).into_owned(),
             String::from_utf8_lossy(&session.public_key(new_key)).into_owned()
-        ]),
+        ])),
     }
 }
 

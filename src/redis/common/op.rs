@@ -127,7 +127,7 @@ pub struct QueuedOp {
     /// `EXECABORT`, matching Redis semantics.
     pub abort_in_tx: bool,
     /// Keys this op reads or writes, for WATCH intersection at EXEC time.
-    pub keys: Option<SmallVec<[String; 2]>>,
+    pub keys: Option<SmallVec<String, 2>>,
 }
 
 /// A [`DbOp`] with no database effect, used for wire-only commands such as
