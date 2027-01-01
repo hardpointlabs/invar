@@ -32,6 +32,8 @@
 //!   doesn't fit becomes an int64. An int64 sum that doesn't fit is an error,
 //!   never rounded or wrapped. With a double, the sum is a double. Decimal128
 //!   isn't supported.
+//!   These rules, and where they depart from DocumentDB's, are in
+//!   `mongo/papertrail/experiments/DocumentDB/results/2027-01-01-pg17-1.2.0-inc`.
 //! * Paths are field names, or dotted names into embedded documents. Two
 //!   paths in one update can't be the same, or one a prefix of the other.
 //! * The `_id` can't be unset, or set to a different value.
