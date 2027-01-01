@@ -288,6 +288,13 @@ test("unique indexes on positions (U)", async (db) => {
     [{ "a.0.b": 1 }, { a: [{ b: 1 }] }, {}, true],
     [{ "x": 1, "a.0": 1 }, { x: 1 }, { x: 1, a: [1, 5] }, true],
     [{ "x": 1, "a.0": 1 }, { x: 1, a: [1, 5] }, { x: 1 }, false],
+    // ...unless they come after a null value and hold an array with a value
+    // beside that null, or an empty one (U11).
+    [{ "a.0": 1 }, { a: { "0": [0, null] } }, { a: [[0], null] }, false],
+    [{ "a.0": 1 }, { a: { "0": [0, null] } }, { a: [[1, 0], 5] }, false],
+    [{ "a.0": 1 }, { a: { "0": [0, null] } }, { a: [[1, 2], 5] }, true],
+    [{ "a.0": 1 }, { a: { "0": [0, null] } }, { a: [[0]] }, true],
+    [{ "x": 1, "a.0": 1 }, { x: 1, a: { "0": [0, null] } }, { x: 1, a: [[0], 5] }, false],
     // An empty array isn't null.
     [{ a: 1 }, {}, { a: [] }, true],
     [{ a: 1 }, { a: [] }, { a: [] }, false],

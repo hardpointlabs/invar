@@ -299,19 +299,21 @@ element:
 * `null` if there is no value;
 * *partly missing* if there is one but something was missing. An element that a numeric segment reads both
   by position and by field name counts as missing only by a reading that finds something;
-* if the values include both `null` and an element `[]`, the empty array, whole; and if they include a whole
-  array holding `null`, and something was missing, `null` too.
+* if the values include an element `[]`, and `null` or a whole array holding it, the empty array, whole;
+* if they include a whole array holding `null`, and something was missing, `null` too.
 
 A write that adds `null` also checks that no other document claims *partly missing*. A write that adds *partly
 missing* doesn't check for `null`, which gives the order above, except when building, and except for a `null`
-that is a value where the partly missing one has an empty array.
+that is a value where the partly missing one has an empty array, or a whole array holding a value that is
+beside the `null`: `{a: [[0], 5]}` after `{a: {"0": [0, null]}}`, under `a.0`.
 
 A compound index's claims are the cross product of its fields'. Only the first `null` or partly missing field
 makes the distinction; in later ones partly missing is `null`.
 
 **Existing data.** Before this RFC, a write that put an array in the middle of an indexed path failed, so its
-first version needed no change of format. Keying `[]` as `null` and claims do: index entries are now format 2,
-recorded in each index's definition. An index of format 1 isn't read, and writes to its collection fail with
+first version needed no change of format. Keying `[]` as `null` and claims do: index entries are now format 3,
+recorded in each index's definition. (Format 2 lacked the claims for values beside a `null`.) An index of an
+earlier format isn't read, and writes to its collection fail with
 an error that names it, rather than leave it wrong. Creating the same index again rebuilds it, and dropping it
 also works. Documents aren't affected. There is no automatic rebuild, as docdb is so far
 only on its development branch.
