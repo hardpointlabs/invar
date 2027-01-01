@@ -37,7 +37,7 @@ pub mod record;
 
 pub use collection::{Collection, Scan, ScanSpec, Stored};
 pub use error::{Error, IndexError};
-pub use gate::{CatalogGates, CatalogReadGuard, CatalogWriteGuard};
+pub use gate::{CatalogGates, CatalogMark, CatalogReadGuard, CatalogWriteGuard};
 pub use index::{
     keys_in_bounds, CreateIndex, Direction, Endpoint, EntryPosition, FieldBounds, IndexBounds,
     IndexDefinition, IndexField, IndexHit, IndexId, IndexOptions, IndexScan, IndexScanSpec,

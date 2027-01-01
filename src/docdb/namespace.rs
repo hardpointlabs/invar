@@ -19,7 +19,9 @@
 //! never see it:
 //!
 //! ```text
-//! 'S' ++ "insertion"   the insertion number counter's high-water mark
+//! 'S' ++ "insertion"          the insertion number counter's high-water mark
+//! 'S' ++ "transaction" ++ id   the number (i64 BE) of the last transaction
+//!                              that session `id` committed; expires
 //! ```
 //!
 //! # What exists
@@ -58,6 +60,12 @@ const INTERNAL: u8 = b'i';
 /// The key of the store's insertion number counter (see
 /// [`document::insertion::StoreInsertionNumbers`]).
 pub const INSERTION_COUNTER_KEY: &[u8] = b"Sinsertion";
+
+/// The key of a session's record of its last committed transaction (see
+/// [`crate::transaction`]).
+pub fn transaction_key(session: &[u8; 16]) -> Vec<u8> {
+    [b"Stransaction", &session[..]].concat()
+}
 
 /// Metadata byte on every docdb record.
 pub const RECORD_META: u8 = 1;

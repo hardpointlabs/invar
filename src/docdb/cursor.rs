@@ -22,6 +22,11 @@
 //! at a branch and a position within it; if any of its branches' indexes
 //! changes, everything up to there counts as returned.
 //!
+//! A cursor opened in a transaction (see [`crate::transaction`]) belongs to
+//! it. Its batches are read in the transaction, not from fresh snapshots, so
+//! only a `getMore` in the same transaction finds it, and it closes when the
+//! transaction ends.
+//!
 //! Cursors idle for longer than the idle timeout are dropped; a `getMore` for
 //! one then fails with `CursorNotFound`, like one for an id that never
 //! existed.
@@ -40,6 +45,7 @@ use crate::namespace::Namespace;
 use crate::plan::Access;
 use crate::projection::Projection;
 use crate::sort::SortSpec;
+use crate::transaction::TransactionId;
 
 /// How long a cursor can sit unused before it is dropped.
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
@@ -165,6 +171,8 @@ pub struct CursorState {
     pub remaining: Option<u64>,
     /// Applied to each document as it is returned.
     pub projection: Option<Projection>,
+    /// The transaction the cursor belongs to, if it was opened in one.
+    pub transaction: Option<TransactionId>,
 }
 
 struct Entry {
@@ -215,9 +223,15 @@ impl CursorRegistry {
 
     /// Takes a cursor out of the registry to produce a batch from it. Put it
     /// back with [`CursorRegistry::restore`] if it isn't exhausted. While it's
-    /// out, another `getMore` for it finds nothing.
-    pub fn take(&self, id: i64) -> Option<CursorState> {
-        self.lock().remove(&id).map(|e| e.state)
+    /// out, another `getMore` for it finds nothing. Nor does one from outside
+    /// the transaction the cursor belongs to, or in a transaction it doesn't
+    /// belong to.
+    pub fn take(&self, id: i64, transaction: Option<TransactionId>) -> Option<CursorState> {
+        let mut cursors = self.lock();
+        if cursors.get(&id)?.state.transaction != transaction {
+            return None;
+        }
+        cursors.remove(&id).map(|e| e.state)
     }
 
     pub fn restore(&self, id: i64, state: CursorState) {
@@ -236,9 +250,16 @@ impl CursorRegistry {
     }
 
     /// Closes every cursor whose namespace satisfies `pred`, as dropping a
-    /// collection or database does to the cursors on it.
+    /// collection or database does to the cursors on it. Except those of a
+    /// transaction, whose snapshot still has the collection.
     pub fn kill_where(&self, pred: impl Fn(&Namespace) -> bool) {
-        self.lock().retain(|_, e| !pred(&e.state.ns));
+        self.lock()
+            .retain(|_, e| e.state.transaction.is_some() || !pred(&e.state.ns));
+    }
+
+    /// Closes the cursors of a transaction that has ended.
+    pub fn kill_transaction(&self, id: TransactionId) {
+        self.lock().retain(|_, e| e.state.transaction != Some(id));
     }
 
     /// Locks the registry, first dropping cursors idle past the timeout.
@@ -266,6 +287,7 @@ mod tests {
             })),
             remaining: None,
             projection: None,
+            transaction: None,
         }
     }
 
@@ -274,15 +296,15 @@ mod tests {
         let reg = CursorRegistry::default();
         let id = reg.open(state());
         assert!(id > 0);
-        let s = reg.take(id).unwrap();
+        let s = reg.take(id, None).unwrap();
         assert!(
-            reg.take(id).is_none(),
+            reg.take(id, None).is_none(),
             "taken cursors are out of the registry"
         );
         reg.restore(id, s);
         assert!(reg.kill(id));
         assert!(!reg.kill(id));
-        assert!(reg.take(id).is_none());
+        assert!(reg.take(id, None).is_none());
     }
 
     #[test]
@@ -297,6 +319,6 @@ mod tests {
         let reg = CursorRegistry::new(Duration::from_millis(20));
         let id = reg.open(state());
         std::thread::sleep(Duration::from_millis(40));
-        assert!(reg.take(id).is_none());
+        assert!(reg.take(id, None).is_none());
     }
 }

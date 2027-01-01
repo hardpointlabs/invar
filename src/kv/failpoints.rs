@@ -23,6 +23,7 @@
 //! | `kv.commit.before` | a transaction's commit, before the backend commits |
 //! | `kv.commit.after` | a transaction's commit, once the backend has acknowledged it at the store's [`AckLevel`](crate::kv::AckLevel) |
 //! | `docdb.write.after_commit` | a docdb write command, after its transaction commits, before the reply |
+//! | `docdb.transaction.after_commit` | `commitTransaction`, after the transaction commits, before the reply |
 //! | `document.insertion.reserve.after_commit` | the insertion number counter, after a block's reservation commits, before its numbers are handed out |
 //! | `document.insertion.next.after` | a record's creation, after it takes an insertion number, before its transaction commits |
 //!

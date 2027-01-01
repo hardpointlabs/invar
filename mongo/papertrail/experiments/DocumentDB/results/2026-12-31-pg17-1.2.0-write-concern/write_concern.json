@@ -1,0 +1,1385 @@
+[
+  {
+    "id": "W01",
+    "command": {
+      "insert": "c",
+      "documents": [
+        {
+          "_id": "W01"
+        }
+      ],
+      "writeConcern": {}
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "W01-there",
+    "command": {
+      "count": "c",
+      "query": {
+        "_id": "W01"
+      }
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "W02",
+    "command": {
+      "insert": "c",
+      "documents": [
+        {
+          "_id": "W02"
+        }
+      ],
+      "writeConcern": {
+        "w": {
+          "$numberInt": "0"
+        }
+      }
+    },
+    "reply": {
+      "ok": {
+        "$numberInt": "1"
+      }
+    }
+  },
+  {
+    "id": "W02-there",
+    "command": {
+      "count": "c",
+      "query": {
+        "_id": "W02"
+      }
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "W03",
+    "command": {
+      "insert": "c",
+      "documents": [
+        {
+          "_id": "W03"
+        }
+      ],
+      "writeConcern": {
+        "w": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "W03-there",
+    "command": {
+      "count": "c",
+      "query": {
+        "_id": "W03"
+      }
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "W04",
+    "command": {
+      "insert": "c",
+      "documents": [
+        {
+          "_id": "W04"
+        }
+      ],
+      "writeConcern": {
+        "w": "majority"
+      }
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "W04-there",
+    "command": {
+      "count": "c",
+      "query": {
+        "_id": "W04"
+      }
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "W05",
+    "command": {
+      "insert": "c",
+      "documents": [
+        {
+          "_id": "W05"
+        }
+      ],
+      "writeConcern": {
+        "w": {
+          "$numberInt": "2"
+        }
+      }
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "W05-there",
+    "command": {
+      "count": "c",
+      "query": {
+        "_id": "W05"
+      }
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "W06",
+    "command": {
+      "insert": "c",
+      "documents": [
+        {
+          "_id": "W06"
+        }
+      ],
+      "writeConcern": {
+        "w": {
+          "$numberInt": "50"
+        }
+      }
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "W06-there",
+    "command": {
+      "count": "c",
+      "query": {
+        "_id": "W06"
+      }
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "W07",
+    "command": {
+      "insert": "c",
+      "documents": [
+        {
+          "_id": "W07"
+        }
+      ],
+      "writeConcern": {
+        "w": {
+          "$numberInt": "51"
+        }
+      }
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "W07-there",
+    "command": {
+      "count": "c",
+      "query": {
+        "_id": "W07"
+      }
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "W08",
+    "command": {
+      "insert": "c",
+      "documents": [
+        {
+          "_id": "W08"
+        }
+      ],
+      "writeConcern": {
+        "w": {
+          "$numberInt": "-1"
+        }
+      }
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "W08-there",
+    "command": {
+      "count": "c",
+      "query": {
+        "_id": "W08"
+      }
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "W09",
+    "command": {
+      "insert": "c",
+      "documents": [
+        {
+          "_id": "W09"
+        }
+      ],
+      "writeConcern": {
+        "w": "someTag"
+      }
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "W09-there",
+    "command": {
+      "count": "c",
+      "query": {
+        "_id": "W09"
+      }
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "W10",
+    "command": {
+      "insert": "c",
+      "documents": [
+        {
+          "_id": "W10"
+        }
+      ],
+      "writeConcern": {
+        "w": {
+          "dc": {
+            "$numberInt": "1"
+          }
+        }
+      }
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "W10-there",
+    "command": {
+      "count": "c",
+      "query": {
+        "_id": "W10"
+      }
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "W11",
+    "command": {
+      "insert": "c",
+      "documents": [
+        {
+          "_id": "W11"
+        }
+      ],
+      "writeConcern": {
+        "w": true
+      }
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "W11-there",
+    "command": {
+      "count": "c",
+      "query": {
+        "_id": "W11"
+      }
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "W12",
+    "command": {
+      "insert": "c",
+      "documents": [
+        {
+          "_id": "W12"
+        }
+      ],
+      "writeConcern": {
+        "w": null
+      }
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "W12-there",
+    "command": {
+      "count": "c",
+      "query": {
+        "_id": "W12"
+      }
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "J01",
+    "command": {
+      "insert": "c",
+      "documents": [
+        {
+          "_id": "J01"
+        }
+      ],
+      "writeConcern": {
+        "j": true
+      }
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "J01-there",
+    "command": {
+      "count": "c",
+      "query": {
+        "_id": "J01"
+      }
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "J02",
+    "command": {
+      "insert": "c",
+      "documents": [
+        {
+          "_id": "J02"
+        }
+      ],
+      "writeConcern": {
+        "j": false
+      }
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "J02-there",
+    "command": {
+      "count": "c",
+      "query": {
+        "_id": "J02"
+      }
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "J03",
+    "command": {
+      "insert": "c",
+      "documents": [
+        {
+          "_id": "J03"
+        }
+      ],
+      "writeConcern": {
+        "j": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "J03-there",
+    "command": {
+      "count": "c",
+      "query": {
+        "_id": "J03"
+      }
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "J04",
+    "command": {
+      "insert": "c",
+      "documents": [
+        {
+          "_id": "J04"
+        }
+      ],
+      "writeConcern": {
+        "j": "yes"
+      }
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "J04-there",
+    "command": {
+      "count": "c",
+      "query": {
+        "_id": "J04"
+      }
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "J05",
+    "command": {
+      "insert": "c",
+      "documents": [
+        {
+          "_id": "J05"
+        }
+      ],
+      "writeConcern": {
+        "w": "majority",
+        "j": false
+      }
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "J05-there",
+    "command": {
+      "count": "c",
+      "query": {
+        "_id": "J05"
+      }
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "J06",
+    "command": {
+      "insert": "c",
+      "documents": [
+        {
+          "_id": "J06"
+        }
+      ],
+      "writeConcern": {
+        "w": {
+          "$numberInt": "0"
+        },
+        "j": true
+      }
+    },
+    "reply": {
+      "ok": {
+        "$numberInt": "1"
+      }
+    }
+  },
+  {
+    "id": "J06-there",
+    "command": {
+      "count": "c",
+      "query": {
+        "_id": "J06"
+      }
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "T01",
+    "command": {
+      "insert": "c",
+      "documents": [
+        {
+          "_id": "T01"
+        }
+      ],
+      "writeConcern": {
+        "w": "majority",
+        "wtimeout": {
+          "$numberInt": "5000"
+        }
+      }
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "T01-there",
+    "command": {
+      "count": "c",
+      "query": {
+        "_id": "T01"
+      }
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "T02",
+    "command": {
+      "insert": "c",
+      "documents": [
+        {
+          "_id": "T02"
+        }
+      ],
+      "writeConcern": {
+        "w": {
+          "$numberInt": "1"
+        },
+        "wtimeout": {
+          "$numberInt": "0"
+        }
+      }
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "T02-there",
+    "command": {
+      "count": "c",
+      "query": {
+        "_id": "T02"
+      }
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "T03",
+    "command": {
+      "insert": "c",
+      "documents": [
+        {
+          "_id": "T03"
+        }
+      ],
+      "writeConcern": {
+        "w": {
+          "$numberInt": "1"
+        },
+        "wtimeout": {
+          "$numberInt": "-1"
+        }
+      }
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "T03-there",
+    "command": {
+      "count": "c",
+      "query": {
+        "_id": "T03"
+      }
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "T04",
+    "command": {
+      "insert": "c",
+      "documents": [
+        {
+          "_id": "T04"
+        }
+      ],
+      "writeConcern": {
+        "w": {
+          "$numberInt": "1"
+        },
+        "wtimeout": "soon"
+      }
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "T04-there",
+    "command": {
+      "count": "c",
+      "query": {
+        "_id": "T04"
+      }
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "T05",
+    "command": {
+      "insert": "c",
+      "documents": [
+        {
+          "_id": "T05"
+        }
+      ],
+      "writeConcern": {
+        "w": {
+          "$numberInt": "2"
+        },
+        "wtimeout": {
+          "$numberInt": "100"
+        }
+      }
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "T05-there",
+    "command": {
+      "count": "c",
+      "query": {
+        "_id": "T05"
+      }
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "T06",
+    "command": {
+      "insert": "c",
+      "documents": [
+        {
+          "_id": "T06"
+        }
+      ],
+      "writeConcern": {
+        "w": {
+          "$numberInt": "1"
+        },
+        "wtimeout": {
+          "$numberDouble": "1.5"
+        }
+      }
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "T06-there",
+    "command": {
+      "count": "c",
+      "query": {
+        "_id": "T06"
+      }
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "X01",
+    "command": {
+      "insert": "c",
+      "documents": [
+        {
+          "_id": "X01"
+        }
+      ],
+      "writeConcern": "majority"
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "X01-there",
+    "command": {
+      "count": "c",
+      "query": {
+        "_id": "X01"
+      }
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "X02",
+    "command": {
+      "insert": "c",
+      "documents": [
+        {
+          "_id": "X02"
+        }
+      ],
+      "writeConcern": null
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "X02-there",
+    "command": {
+      "count": "c",
+      "query": {
+        "_id": "X02"
+      }
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "X03",
+    "command": {
+      "insert": "c",
+      "documents": [
+        {
+          "_id": "X03"
+        }
+      ],
+      "writeConcern": {
+        "w": {
+          "$numberInt": "1"
+        },
+        "bogus": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "X03-there",
+    "command": {
+      "count": "c",
+      "query": {
+        "_id": "X03"
+      }
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "C01",
+    "command": {
+      "update": "c",
+      "updates": [
+        {
+          "q": {
+            "_id": "W03"
+          },
+          "u": {
+            "$set": {
+              "v": {
+                "$numberInt": "1"
+              }
+            }
+          }
+        }
+      ],
+      "writeConcern": {
+        "w": "someTag",
+        "j": "yes"
+      }
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "1"
+      },
+      "n": {
+        "$numberInt": "1"
+      }
+    }
+  },
+  {
+    "id": "C02",
+    "command": {
+      "delete": "c",
+      "deletes": [
+        {
+          "q": {
+            "_id": "none"
+          },
+          "limit": {
+            "$numberInt": "1"
+          }
+        }
+      ],
+      "writeConcern": {
+        "w": "someTag",
+        "j": "yes"
+      }
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "0"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "C03",
+    "command": {
+      "findAndModify": "c",
+      "query": {
+        "_id": "W03"
+      },
+      "update": {
+        "$set": {
+          "v": {
+            "$numberInt": "2"
+          }
+        }
+      },
+      "writeConcern": {
+        "w": "someTag",
+        "j": "yes"
+      }
+    },
+    "reply": {
+      "lastErrorObject": {
+        "n": {
+          "$numberInt": "1"
+        },
+        "updatedExisting": true
+      },
+      "value": {
+        "_id": "W03",
+        "v": {
+          "$numberInt": "1"
+        }
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "C04",
+    "command": {
+      "create": "made",
+      "writeConcern": {
+        "w": "someTag",
+        "j": "yes"
+      }
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "C05",
+    "command": {
+      "find": "c",
+      "filter": {
+        "_id": "W03"
+      },
+      "writeConcern": {
+        "w": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "write_concern_exp.c",
+        "firstBatch": [
+          {
+            "_id": "W03",
+            "v": {
+              "$numberInt": "2"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "C06",
+    "command": {
+      "insert": "c",
+      "documents": [
+        {
+          "_id": "W03"
+        }
+      ],
+      "writeConcern": {
+        "w": "majority",
+        "j": true
+      }
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "0"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "writeErrors": [
+        {
+          "index": {
+            "$numberInt": "0"
+          },
+          "code": {
+            "$numberInt": "11000"
+          },
+          "errmsg": "Duplicate key violation on the requested collection: Index '_id_'"
+        }
+      ]
+    }
+  },
+  {
+    "id": "TX1",
+    "insertWriteConcern": null,
+    "commitWriteConcern": null,
+    "reply": "committed"
+  },
+  {
+    "id": "TX1-there",
+    "command": {
+      "count": "c",
+      "query": {
+        "_id": "TX1"
+      }
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "TX2",
+    "insertWriteConcern": null,
+    "commitWriteConcern": {
+      "w": "majority",
+      "wtimeout": {
+        "$numberInt": "10000"
+      },
+      "j": true
+    },
+    "reply": "committed"
+  },
+  {
+    "id": "TX2-there",
+    "command": {
+      "count": "c",
+      "query": {
+        "_id": "TX2"
+      }
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "TX3",
+    "insertWriteConcern": {
+      "j": true
+    },
+    "commitWriteConcern": null,
+    "reply": "committed"
+  },
+  {
+    "id": "TX3-there",
+    "command": {
+      "count": "c",
+      "query": {
+        "_id": "TX3"
+      }
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "TX4",
+    "insertWriteConcern": null,
+    "commitWriteConcern": {
+      "w": {
+        "$numberInt": "2"
+      },
+      "wtimeout": {
+        "$numberInt": "100"
+      }
+    },
+    "reply": "committed"
+  },
+  {
+    "id": "TX4-there",
+    "command": {
+      "count": "c",
+      "query": {
+        "_id": "TX4"
+      }
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  }
+]

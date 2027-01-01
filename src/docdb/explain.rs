@@ -64,6 +64,7 @@ pub async fn explain(ctx: &Context, cmd: Command<'_>) -> Result<Document, Comman
         db: cmd.db,
         body: inner,
         sequences: &[],
+        transaction: None,
     })?;
 
     let collection = ctx.collection(&find.ns);
