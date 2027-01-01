@@ -38,7 +38,8 @@ This RFC makes docdb read paths through arrays as DocumentDB does:
 * **`$set` and `$unset`** accept numeric segments as array positions.
 * **Aggregation expressions** (`"$a.b"`) map over arrays, as DocumentDB's do.
 
-There is no new command and no change to the record or index entry formats.
+There is no new command and no change to the record format. The index format changes: indexes created before
+have to be created again (see "Existing data").
 
 
 # Motivation
@@ -67,7 +68,9 @@ A dotted path is read one step at a time:
   aren't documents (numbers, strings, `null`, arrays) contribute nothing.
 * On anything else (a number, a string, `null`), the path finds *missing*.
 * The last step's value is what the path finds. If that value is an array, conditions see both the whole
-  array and each of its elements, one level deep, as they do today.
+  array and each of its elements, one level deep, as they do today. If the last step took that array by its
+  position in another (`a.0` in `{a: [[1, 2]]}`), they see only the whole array (W01 to W08 of the
+  divergences experiment, see Sources).
 
 So a path can find several values, and *missing* several times, or nothing at all:
 
@@ -94,6 +97,8 @@ today:
   [{b: [1, 3]}]}`. Two paths through one array needn't hold in the same element: `{"a.b": 1, "a.c": 1}`
   matches `{a: [{b: 1, c: 2}, {b: 2, c: 1}]}`. Tying conditions to one element is `$elemMatch`, which stays
   unsupported.
+* NaN is in a range only if the range's bound is NaN: `{$lt: 5}` doesn't match it, and `{$gte: NaN}` matches
+  nothing else.
 
 **Numeric segments.** A segment that is a canonical array index (`0`, or digits with no leading zero) does
 two things when it meets an array. It takes the element at that position, if there is one. It also acts as
@@ -104,17 +109,32 @@ element taken by position that is neither a document nor an array contributes no
 `00` and `-1` are field names only. On a document, `0` is always a field name.
 
 **Sort** orders by the same values the index would hold for the document. In ascending order that is the
-least of them, and in descending order the greatest. *Missing*, and a path that finds nothing, sort as
-`null`. So `{a: [{b: 2}, {b: 1}]}` sorts as 1 ascending and as 2 descending.
+least of them, and in descending order the greatest. *Missing*, a path that finds nothing, an empty
+array, and an array taken by its position all sort as `null`. So `{a: [{b: 2}, {b: 1}]}` sorts as 1 ascending
+and as 2 descending.
 
 **`distinct`** returns each distinct value the path found, with arrays at the end of the path expanded one
-level. *Missing* contributes nothing.
+level. *Missing*, and an array taken by its position, contribute nothing.
 
 **Indexes** on `a.b` are now accepted when `a` holds arrays. A document's keys are the values its path
-found: arrays at the end expanded, and `[]` keyed as the empty array entry, as today. It also gets a `null`
-key if the path found *missing* anywhere, or found nothing at all. Meeting an array anywhere on the path
-makes the field multikey. A unique index therefore treats `{}`, `{a: [{c: 1}]}`, `{a: []}` and `{a: [1,
-2]}` as duplicates of one another (U05–U08, U11–U16), as DocumentDB does.
+found, with arrays at the end expanded. An array that sorts as `null` is keyed as `null`. The document also
+gets a `null` key if the path found *missing* anywhere, or found nothing at all. Meeting an array anywhere on
+the path makes the field multikey.
+
+**Unique indexes** refuse two documents with a value in common, as DocumentDB does. What counts as in common
+is close to sharing a key, but not the same:
+
+* `{}`, `{a: [{c: 1}]}`, `{a: []}` and `{a: [1, 2]}` all find no `a.b`, so they are duplicates of one another
+  (U05–U08, U11–U16).
+* An empty array at the end of the path isn't `null`, although it sorts as `null`: under `{a: 1}`, `{a: []}`
+  and `{}` can both be there. Two empty arrays can't.
+* An array taken by position counts as a whole: under `{"a.0": 1}`, `{a: [[1, 2]]}` clashes with itself and not
+  with `{a: [1]}`.
+* A document with a value, but where some elements on the way have none (`{a: [{b: 1}, 5]}` under `a.b`, `{a:
+  [1, 5]}` under `a.0`), is *partly missing*. It clashes with any other partly missing document. With a
+  document that is `null` or lacks the field, **the order matters**: it is accepted if that one is already
+  there, but that one is refused if the partly missing one came first. Building an index refuses the pair
+  either way.
 
 A compound index may have **several fields through the same array**. `{"a.b": 1, "a.c": 1}` over `{a: [{b:
 1, c: 2}, {b: 2, c: 1}]}` holds every pair of a `b` and a `c` from the document: `(1, 2)`, `(1, 1)`, `(2,
@@ -176,7 +196,8 @@ included. The resolver gives canonical-index names their second meaning when the
 
 ```text
 walk(value, steps):
-  no steps left           → found(value)
+  no steps left           → found(value), or positional(value) if value is an array the last step took
+                              by its position
   document                → its field steps[0]: walk(field, rest); if absent, found(missing)
   array                   → if steps[0] is a canonical index i < len and element i is a document or array
                               (or rest is empty): walk(element i, rest)
@@ -184,7 +205,8 @@ walk(value, steps):
   anything else           → found(missing)
 ```
 
-The resolver calls a visitor with each `Found::Value(&Bson)` or `Found::Missing`, and reports whether it
+The resolver calls a visitor with each `Found::Value(&Bson)`, `Found::Positional(&Bson)` (an array that
+stands for itself only, not its elements) or `Found::Missing`, and reports whether it
 met an array (including an array value at the end), and which arrays, by their place in the document, for
 the compound index rule below. A visitor means no allocation on the common path. A
 canonical index is `0` or digits without a leading zero that fit in `usize`. Longer digit strings are field
@@ -207,7 +229,9 @@ canonical index.
 
 * `$eq v`: some `Value(x)` equals `v` as a whole or by an element of an array `x`; or `v` is `null` and
   something was `Missing`.
-* `$gt`, `$gte`, `$lt`, `$lte`: as `$eq`, per value; `Missing` counts as `null` (today's rule).
+* `$gt`, `$gte`, `$lt`, `$lte`: as `$eq`, per value; `Missing` counts as `null` (today's rule). If either
+  side is NaN, both must be, and the operator inclusive.
+* A `Positional` array counts as a whole only, in all of these.
 * `$in`: any operand's `$eq`. `$exists: b`: whether any `Value` was found, equals `b`.
 * `$ne`, `$nin`, `$not`: the negation of `$eq`, `$in` and the inner conditions, over the same values.
 
@@ -217,8 +241,8 @@ unchanged: `_id` can't be an array.
 ## Sort
 
 `SortSpec::key` takes the keys extraction would build for the path (below), as values. Ascending takes the
-least and descending the greatest, by `compare_values`, with `null` for the `null` key and the empty
-array entry below `null`, as today. Extraction and sort share one function that lists a path's key
+least and descending the greatest, by `compare_values`, with `null` for the `null` key, which
+arrays with no element to key them by have too. Extraction and sort share one function that lists a path's key
 values, so they can't drift. The planner's sort rule (an index provides a sort only with its multikey
 fields unbounded, and a multikey document is met at its least key going forward and its greatest going
 backward) stays correct unchanged: it now holds for paths through arrays as well.
@@ -226,14 +250,15 @@ backward) stays correct unchanged: it now holds for paths through arrays as well
 ## `distinct`
 
 Each `Value(x)`: the elements of `x` if it is a non-empty array, nothing for `[]`, else `x`. This is
-today's rule, applied to every value found. `Missing` contributes nothing (D04).
+today's rule, applied to every value found. `Missing` contributes nothing (D04),
+nor does `Positional`.
 
 ## Index extraction
 
 `extract.rs` keeps its shape and uses the resolver:
 
-* A field's keys are each `Value` (arrays expanded, `[]` as the empty array entry), plus one `null` key if
-  anything was `Missing` or nothing was found (`missing_as_null`, which docdb always sets; without it, the
+* A field's keys are each `Value` (arrays expanded, `[]` and a `Positional` array as `null`), plus one
+  `null` key if anything was `Missing` or nothing was found (`missing_as_null`, which docdb always sets; without it, the
   missing key). They are de-duplicated per document, as today.
 * `multikey[field]` is set if the resolver met an array, as today for an array at the end.
 * A document's keys are the cross product of its fields' keys, as today. If more than one field met an
@@ -257,9 +282,39 @@ of a compound index (an equality prefix, then a range). For `{"a.b": 1, "a.c": 1
 pairs that share an element (correlated keys) would lose such documents. Correlated keys need conditions
 tied to one element, which `$elemMatch` would add.
 
-**Existing data.** Before this change, a write that put an array in the middle of an indexed path failed.
-So no index today holds a document this change would key differently, and no migration or format change
-is needed. An index created afterwards over a collection with such documents builds normally.
+### Claims: what a unique index compares
+
+Keys can't decide what a unique index refuses, because `[]` shares a key with `null` and doesn't clash with it.
+So a unique index stores two sets of entries:
+
+```text
+I ++ 02 ++ <idx> ++ <key> ++ <doc id>  → 00             what reads scan, as for any index
+I ++ 03 ++ <idx> ++ <claim>            → 01 ++ <doc id>  unique only: what is refused twice
+```
+
+A document's claims for a field come from the same walk as its keys, which also records what was missing per
+element:
+
+* each value, arrays at the end expanded; `[]` and positional arrays as themselves, whole;
+* `null` if there is no value;
+* *partly missing* if there is one but something was missing. An element that a numeric segment reads both
+  by position and by field name counts as missing only by a reading that finds something;
+* if the values include both `null` and an element `[]`, the empty array, whole; and if they include a whole
+  array holding `null`, and something was missing, `null` too.
+
+A write that adds `null` also checks that no other document claims *partly missing*. A write that adds *partly
+missing* doesn't check for `null`, which gives the order above, except when building, and except for a `null`
+that is a value where the partly missing one has an empty array.
+
+A compound index's claims are the cross product of its fields'. Only the first `null` or partly missing field
+makes the distinction; in later ones partly missing is `null`.
+
+**Existing data.** Before this RFC, a write that put an array in the middle of an indexed path failed, so its
+first version needed no change of format. Keying `[]` as `null` and claims do: index entries are now format 2,
+recorded in each index's definition. An index of format 1 isn't read, and writes to its collection fail with
+an error that names it, rather than leave it wrong. Creating the same index again rebuilds it, and dropping it
+also works. Documents aren't affected. There is no automatic rebuild, as docdb is so far
+only on its development branch.
 
 ## The planner
 
@@ -341,6 +396,8 @@ message (`BadValue`) for compound indexes. Inserts and updates that a unique ind
 
 ## Testing
 
+* **Differential**, `tests/docdb_differential.rs`: generated reads, and unique indexes over generated
+  documents, compared with DocumentDB.
 * **Deno**, `test/docdb_array_paths_test.ts`: the experiment's data and cases, with DocumentDB's answers,
   except the departures below, which assert docdb's answer and name the case. Each filter runs three ways:
   scanned (`$natural`), through a multikey index, and on a collection without indexes. Each sort runs both
@@ -369,6 +426,8 @@ message (`BadValue`) for compound indexes. Inserts and updates that a unique ind
 * **Surprising `null` matches with numeric segments.** `{"a.0.b": null}` matches `{a: [{b: 1}]}` (N12),
   and an ascending sort on `a.0.b` puts such documents first. This is DocumentDB's filter behaviour, kept
   for compatibility.
+* **Unique indexes cost a second entry per value**, and whether they accept a partly missing document next to
+  a `null` one depends on which came first. That is DocumentDB's behaviour, kept for compatibility.
 * **Compound indexes over one array grow quadratically.** `{"lines.sku": 1, "lines.qty": 1}` holds up to
   one entry per pair of distinct values, so a document with 1,000 lines can have up to a million entries.
   Most of them pair values from different elements. They're needed because filters match that way, but
@@ -418,7 +477,15 @@ observations are kept apart.
   `array_paths.ts`. It is the source of every case id cited here (F.., N.., O.., P.., D.., G.., I.., U..,
   W..). The resolver's rule is a reading of those cases, checked with a prototype against all of them;
   DocumentDB doesn't document it.
-* **Decisions** by the maintainer: this RFC covers projection, positional updates and aggregation
+* **DocumentDB experiment**, observed, in
+  `mongo/papertrail/experiments/DocumentDB/results/2027-01-01-pg17-1.2.0-divergences`: the same build, driven
+  by `divergences.ts`. It is the source of the rules for empty arrays, NaN, arrays taken by position, and
+  unique indexes. Its case ids are its own (its U01 isn't the other experiment's).
+* **Generated comparison**, observed: `tests/docdb_differential.rs` runs generated reads and unique indexes
+  against both servers.
+* **Decisions** by the maintainer: where docdb first differed from DocumentDB, it follows it in how an empty
+  array sorts, which ranges NaN is in, what a numeric segment landing on an array stands for, and what unique
+  indexes on such paths refuse. This RFC covers projection, positional updates and aggregation
   expressions as well as filters; numeric segments follow DocumentDB; compound indexes over two arrays
   are rejected, and over one array are allowed; the resolver is shared only by what an index read must
   agree with (filters, sort, `distinct`, extraction); the behaviour changes for existing data are
@@ -434,6 +501,12 @@ observations are kept apart.
     scan does and its index doesn't (I16).
   * **Compound indexes over two arrays**: two fields that meet different arrays in one document are
     rejected (I14, I15). Through one array they're accepted, as in DocumentDB (I12, I13).
+  * **Unique indexes, later writes**: with `{_id: 1}` and then `{_id: 2, a: [1, 5]}` under unique `a.0`,
+    DocumentDB refuses any later update of the first, even of another field (T03 of the divergences
+    experiment). docdb checks only claims a write adds, so it accepts it.
+  * **Compound unique indexes** where more than one field is `null` or partly missing: DocumentDB's answers
+    depend on the fields' order and directions, and on what the collection held before (U06 to U10 there), so
+    docdb has one rule of its own. The same goes for two paths that start with the same field.
   * **Error codes**: `BadValue` where DocumentDB uses 28, 9, 34 (updates) and 31249 (projection).
   * **`$group` keys**: unchanged from the aggregate RFC. `{a: null}` and `{a: 5}` group under `null` by
     `"$a.b"`, where DocumentDB gives them a group with no `_id` (G01).

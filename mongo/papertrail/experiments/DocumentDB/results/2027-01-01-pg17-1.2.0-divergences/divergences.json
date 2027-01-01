@@ -1,0 +1,2689 @@
+[
+  {
+    "id": "S01",
+    "about": "x ascending",
+    "command": {
+      "find": "s",
+      "filter": {},
+      "sort": {
+        "x": {
+          "$numberInt": "1"
+        },
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "divergences_exp.s",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "2"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "3"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "4"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "9"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "7"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "8"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "5"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "6"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "S02",
+    "about": "x descending",
+    "command": {
+      "find": "s",
+      "filter": {},
+      "sort": {
+        "x": {
+          "$numberInt": "-1"
+        },
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "divergences_exp.s",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "6"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "9"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "5"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "8"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "7"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "2"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "3"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "4"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "R01",
+    "about": "x: {\"$lt\":5}",
+    "command": {
+      "find": "r",
+      "filter": {
+        "x": {
+          "$lt": {
+            "$numberInt": "5"
+          }
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "divergences_exp.r",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "2"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "3"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "4"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "R02",
+    "about": "x: {\"$lte\":{\"$numberDouble\":\"Infinity\"}}",
+    "command": {
+      "find": "r",
+      "filter": {
+        "x": {
+          "$lte": {
+            "$numberDouble": "Infinity"
+          }
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "divergences_exp.r",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "2"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "3"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "4"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "R03",
+    "about": "x: {\"$gt\":{\"$numberDouble\":\"-Infinity\"}}",
+    "command": {
+      "find": "r",
+      "filter": {
+        "x": {
+          "$gt": {
+            "$numberDouble": "-Infinity"
+          }
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "divergences_exp.r",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "2"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "4"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "R04",
+    "about": "x: {\"$gte\":{\"$numberDouble\":\"-Infinity\"}}",
+    "command": {
+      "find": "r",
+      "filter": {
+        "x": {
+          "$gte": {
+            "$numberDouble": "-Infinity"
+          }
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "divergences_exp.r",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "2"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "3"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "4"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "R05",
+    "about": "x: {\"$gte\":{\"$numberDouble\":\"NaN\"}}",
+    "command": {
+      "find": "r",
+      "filter": {
+        "x": {
+          "$gte": {
+            "$numberDouble": "NaN"
+          }
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "divergences_exp.r",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "4"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "R06",
+    "about": "x: {\"$lte\":{\"$numberDouble\":\"NaN\"}}",
+    "command": {
+      "find": "r",
+      "filter": {
+        "x": {
+          "$lte": {
+            "$numberDouble": "NaN"
+          }
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "divergences_exp.r",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "4"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "R07",
+    "about": "x: {\"$gt\":{\"$numberDouble\":\"NaN\"}}",
+    "command": {
+      "find": "r",
+      "filter": {
+        "x": {
+          "$gt": {
+            "$numberDouble": "NaN"
+          }
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "divergences_exp.r",
+        "firstBatch": []
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "R08",
+    "about": "x: {\"$lt\":{\"$numberDouble\":\"NaN\"}}",
+    "command": {
+      "find": "r",
+      "filter": {
+        "x": {
+          "$lt": {
+            "$numberDouble": "NaN"
+          }
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "divergences_exp.r",
+        "firstBatch": []
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "R09",
+    "about": "x: {\"$eq\":{\"$numberDouble\":\"NaN\"}}",
+    "command": {
+      "find": "r",
+      "filter": {
+        "x": {
+          "$eq": {
+            "$numberDouble": "NaN"
+          }
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "divergences_exp.r",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "4"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "R10",
+    "about": "x: {\"$gte\":{\"$numberDouble\":\"NaN\"},\"$lt\":5}",
+    "command": {
+      "find": "r",
+      "filter": {
+        "x": {
+          "$gte": {
+            "$numberDouble": "NaN"
+          },
+          "$lt": {
+            "$numberInt": "5"
+          }
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "divergences_exp.r",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "4"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "R11",
+    "about": "x: {\"$not\":{\"$lt\":5}}",
+    "command": {
+      "find": "r",
+      "filter": {
+        "x": {
+          "$not": {
+            "$lt": {
+              "$numberInt": "5"
+            }
+          }
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "divergences_exp.r",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "5"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "R12",
+    "about": "x: {\"$ne\":{\"$numberDouble\":\"NaN\"}}",
+    "command": {
+      "find": "r",
+      "filter": {
+        "x": {
+          "$ne": {
+            "$numberDouble": "NaN"
+          }
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "divergences_exp.r",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "2"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "3"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "5"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "W01",
+    "about": "{\"a.0\":1}",
+    "command": {
+      "find": "w",
+      "filter": {
+        "a.0": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "divergences_exp.w",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "2"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "3"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "W02",
+    "about": "{\"a.0\":{\"$gt\":0}}",
+    "command": {
+      "find": "w",
+      "filter": {
+        "a.0": {
+          "$gt": {
+            "$numberInt": "0"
+          }
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "divergences_exp.w",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "2"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "3"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "W03",
+    "about": "{\"a.0\":[1,2]}",
+    "command": {
+      "find": "w",
+      "filter": {
+        "a.0": [
+          {
+            "$numberInt": "1"
+          },
+          {
+            "$numberInt": "2"
+          }
+        ]
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "divergences_exp.w",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "3"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "W04",
+    "about": "{\"a.0\":{\"$in\":[[1,2],2]}}",
+    "command": {
+      "find": "w",
+      "filter": {
+        "a.0": {
+          "$in": [
+            [
+              {
+                "$numberInt": "1"
+              },
+              {
+                "$numberInt": "2"
+              }
+            ],
+            {
+              "$numberInt": "2"
+            }
+          ]
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "divergences_exp.w",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "3"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "W05",
+    "about": "{\"a.0\":[]}",
+    "command": {
+      "find": "w",
+      "filter": {
+        "a.0": []
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "divergences_exp.w",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "6"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "W06",
+    "about": "{\"a.0\":null}",
+    "command": {
+      "find": "w",
+      "filter": {
+        "a.0": null
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "divergences_exp.w",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "7"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "W07",
+    "about": "{\"a.0\":{\"$ne\":1}}",
+    "command": {
+      "find": "w",
+      "filter": {
+        "a.0": {
+          "$ne": {
+            "$numberInt": "1"
+          }
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "divergences_exp.w",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "4"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "5"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "6"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "7"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "W08",
+    "about": "{\"a.0\":{\"$exists\":true}}",
+    "command": {
+      "find": "w",
+      "filter": {
+        "a.0": {
+          "$exists": true
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "divergences_exp.w",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "2"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "3"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "4"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "5"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "6"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "W09",
+    "about": "{\"a.0.b\":1}",
+    "command": {
+      "find": "w",
+      "filter": {
+        "a.0.b": {
+          "$numberInt": "1"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "divergences_exp.w",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "5"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "W10",
+    "about": "{\"a.0.1\":2}",
+    "command": {
+      "find": "w",
+      "filter": {
+        "a.0.1": {
+          "$numberInt": "2"
+        }
+      },
+      "sort": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "divergences_exp.w",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "3"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "W11",
+    "about": "distinct a.0",
+    "command": {
+      "distinct": "w",
+      "key": "a.0"
+    },
+    "reply": {
+      "values": [
+        {
+          "$numberInt": "1"
+        },
+        {
+          "$numberInt": "2"
+        }
+      ],
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "W12",
+    "about": "a.0 ascending",
+    "command": {
+      "find": "w",
+      "filter": {},
+      "sort": {
+        "a.0": {
+          "$numberInt": "1"
+        },
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "divergences_exp.w",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "4"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "5"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "6"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "7"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "2"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "3"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "W13",
+    "about": "a.0 descending",
+    "command": {
+      "find": "w",
+      "filter": {},
+      "sort": {
+        "a.0": {
+          "$numberInt": "-1"
+        },
+        "_id": {
+          "$numberInt": "1"
+        }
+      },
+      "projection": {
+        "_id": {
+          "$numberInt": "1"
+        }
+      }
+    },
+    "reply": {
+      "cursor": {
+        "id": {
+          "$numberLong": "0"
+        },
+        "ns": "divergences_exp.w",
+        "firstBatch": [
+          {
+            "_id": {
+              "$numberInt": "3"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "2"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "4"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "5"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "6"
+            }
+          },
+          {
+            "_id": {
+              "$numberInt": "7"
+            }
+          }
+        ]
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "U01",
+    "about": "unique: '.' accepted, 'X' 11000",
+    "key": {
+      "a": {
+        "$numberInt": "1"
+      }
+    },
+    "documents": [
+      {},
+      {
+        "a": null
+      },
+      {
+        "a": []
+      },
+      {
+        "a": [
+          []
+        ]
+      },
+      {
+        "a": [
+          {
+            "$numberInt": "1"
+          },
+          []
+        ]
+      },
+      {
+        "a": [
+          null,
+          []
+        ]
+      },
+      {
+        "a": [
+          null,
+          {
+            "$numberInt": "1"
+          }
+        ]
+      },
+      {
+        "a": [
+          [
+            null
+          ]
+        ]
+      }
+    ],
+    "accepted": [
+      "XX...XX.",
+      "XX...XX.",
+      "..X..X..",
+      "...XXX..",
+      "...XXXX.",
+      "XXXXXXX.",
+      "XX..XXX.",
+      ".......X"
+    ]
+  },
+  {
+    "id": "U02",
+    "about": "unique: '.' accepted, 'X' 11000",
+    "key": {
+      "a.0": {
+        "$numberInt": "1"
+      }
+    },
+    "documents": [
+      {},
+      {
+        "a": [
+          null
+        ]
+      },
+      {
+        "a": {
+          "0": null
+        }
+      },
+      {
+        "a": {
+          "0": [
+            null
+          ]
+        }
+      },
+      {
+        "a": [
+          {
+            "$numberInt": "1"
+          }
+        ]
+      },
+      {
+        "a": [
+          {
+            "$numberInt": "1"
+          },
+          {
+            "$numberInt": "2"
+          }
+        ]
+      },
+      {
+        "a": [
+          {
+            "$numberInt": "3"
+          },
+          {
+            "$numberInt": "5"
+          }
+        ]
+      },
+      {
+        "a": [
+          []
+        ]
+      },
+      {
+        "a": [
+          [],
+          {
+            "$numberInt": "5"
+          }
+        ]
+      },
+      {
+        "a": {
+          "0": []
+        }
+      },
+      {
+        "a": [
+          [
+            {
+              "$numberInt": "1"
+            },
+            {
+              "$numberInt": "2"
+            }
+          ]
+        ]
+      },
+      {
+        "a": [
+          [
+            {
+              "$numberInt": "2"
+            },
+            {
+              "$numberInt": "1"
+            }
+          ]
+        ]
+      },
+      {
+        "a": {
+          "0": [
+            {
+              "$numberInt": "1"
+            },
+            {
+              "$numberInt": "2"
+            }
+          ]
+        }
+      },
+      {
+        "a": [
+          [
+            null
+          ]
+        ]
+      },
+      {
+        "a": [
+          [
+            null
+          ],
+          {
+            "$numberInt": "5"
+          }
+        ]
+      },
+      {
+        "a": [
+          [
+            []
+          ],
+          {
+            "$numberInt": "5"
+          }
+        ]
+      }
+    ],
+    "accepted": [
+      "XXXX..........X.",
+      "XXXX....X.....X.",
+      "XXXX....X.....X.",
+      "XXXX....X....XX.",
+      "....XX......X...",
+      "XXXXXXX.X...X.XX",
+      "XXXX.XX.X.....XX",
+      ".......XXX......",
+      "XXXX.XXXXX....XX",
+      ".......XXX......",
+      "..........X.X...",
+      "...........X....",
+      "....XX....X.X...",
+      "...X.........XX.",
+      "XXXX.XX.X....XXX",
+      "XXXX.XX.X.....XX"
+    ]
+  },
+  {
+    "id": "U03",
+    "about": "unique: '.' accepted, 'X' 11000",
+    "key": {
+      "a.1": {
+        "$numberInt": "1"
+      }
+    },
+    "documents": [
+      {},
+      {
+        "a": {
+          "$numberInt": "0"
+        }
+      },
+      {
+        "a": [
+          {
+            "$numberInt": "1"
+          }
+        ]
+      },
+      {
+        "a": [
+          {
+            "$numberInt": "0"
+          },
+          {
+            "$numberInt": "1"
+          }
+        ]
+      },
+      {
+        "a": [
+          {
+            "$numberInt": "0"
+          },
+          [
+            {
+              "$numberInt": "2"
+            }
+          ]
+        ]
+      },
+      {
+        "a": {
+          "1": [
+            {
+              "$numberInt": "2"
+            }
+          ]
+        }
+      },
+      {
+        "a": {
+          "1": [
+            [
+              {
+                "$numberInt": "2"
+              }
+            ]
+          ]
+        }
+      },
+      {
+        "a": [
+          {
+            "$numberInt": "0"
+          },
+          []
+        ]
+      },
+      {
+        "a": [
+          {
+            "$numberInt": "0"
+          },
+          [
+            null
+          ]
+        ]
+      }
+    ],
+    "accepted": [
+      "XXX.....X",
+      "XXX.....X",
+      "XXX.....X",
+      "XXXXX..XX",
+      "XXXXXX.XX",
+      "....XX...",
+      "......X..",
+      "XXXXX..XX",
+      "XXXXX..XX"
+    ]
+  },
+  {
+    "id": "U04",
+    "about": "unique: '.' accepted, 'X' 11000",
+    "key": {
+      "a.b": {
+        "$numberInt": "1"
+      }
+    },
+    "documents": [
+      {},
+      {
+        "a": {
+          "b": null
+        }
+      },
+      {
+        "a": []
+      },
+      {
+        "a": [
+          {}
+        ]
+      },
+      {
+        "a": [
+          {
+            "b": {
+              "$numberInt": "1"
+            }
+          }
+        ]
+      },
+      {
+        "a": [
+          {
+            "b": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "$numberInt": "5"
+          }
+        ]
+      },
+      {
+        "a": [
+          {
+            "b": {
+              "$numberInt": "1"
+            }
+          },
+          {}
+        ]
+      },
+      {
+        "a": [
+          {
+            "b": []
+          }
+        ]
+      },
+      {
+        "a": [
+          {
+            "b": []
+          },
+          {
+            "$numberInt": "5"
+          }
+        ]
+      },
+      {
+        "a": [
+          {
+            "b": [
+              []
+            ]
+          },
+          {
+            "b": null
+          }
+        ]
+      }
+    ],
+    "accepted": [
+      "XXXX.....X",
+      "XXXX....XX",
+      "XXXX.....X",
+      "XXXX.....X",
+      "....XXX...",
+      "XXXXXXX.XX",
+      "XXXXXXX.XX",
+      ".......XXX",
+      "XXXX.XXXXX",
+      "XXXX...XXX"
+    ]
+  },
+  {
+    "id": "U05",
+    "about": "unique: '.' accepted, 'X' 11000",
+    "key": {
+      "a.0.b": {
+        "$numberInt": "1"
+      }
+    },
+    "documents": [
+      {},
+      {
+        "a": [
+          {
+            "b": {
+              "$numberInt": "1"
+            }
+          }
+        ]
+      },
+      {
+        "a": [
+          {
+            "0": {
+              "$numberInt": "5"
+            },
+            "b": {
+              "$numberInt": "1"
+            }
+          }
+        ]
+      },
+      {
+        "a": [
+          {
+            "b": {
+              "$numberInt": "1"
+            }
+          },
+          {
+            "0": {
+              "$numberInt": "5"
+            }
+          }
+        ]
+      },
+      {
+        "a": [
+          {
+            "0": {
+              "b": {
+                "$numberInt": "2"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "a": [
+          {
+            "0": [
+              {
+                "b": {
+                  "$numberInt": "1"
+                }
+              },
+              {
+                "$numberInt": "5"
+              }
+            ],
+            "b": {
+              "$numberInt": "1"
+            }
+          }
+        ]
+      },
+      {
+        "a": [
+          [
+            {
+              "b": {
+                "$numberInt": "1"
+              }
+            },
+            {
+              "$numberInt": "5"
+            }
+          ]
+        ]
+      }
+    ],
+    "accepted": [
+      "X......",
+      ".XXX.XX",
+      ".XXX.XX",
+      "XXXX.XX",
+      "....X..",
+      "XXXX.XX",
+      "XXXX.XX"
+    ]
+  },
+  {
+    "id": "U06",
+    "about": "unique: '.' accepted, 'X' 11000",
+    "key": {
+      "a.0": {
+        "$numberInt": "1"
+      },
+      "x": {
+        "$numberInt": "1"
+      }
+    },
+    "documents": [
+      {},
+      {
+        "a": [
+          null
+        ]
+      },
+      {
+        "a": [
+          {
+            "$numberInt": "7"
+          },
+          {
+            "$numberInt": "5"
+          }
+        ]
+      },
+      {
+        "a": [
+          [],
+          {
+            "$numberInt": "5"
+          }
+        ]
+      },
+      {
+        "x": null
+      },
+      {
+        "x": null,
+        "a": [
+          null
+        ]
+      },
+      {
+        "x": null,
+        "a": [
+          {
+            "$numberInt": "7"
+          },
+          {
+            "$numberInt": "5"
+          }
+        ]
+      },
+      {
+        "x": null,
+        "a": [
+          [],
+          {
+            "$numberInt": "5"
+          }
+        ]
+      },
+      {
+        "x": {
+          "$numberInt": "1"
+        }
+      },
+      {
+        "x": {
+          "$numberInt": "1"
+        },
+        "a": [
+          null
+        ]
+      },
+      {
+        "x": {
+          "$numberInt": "1"
+        },
+        "a": [
+          {
+            "$numberInt": "7"
+          },
+          {
+            "$numberInt": "5"
+          }
+        ]
+      },
+      {
+        "x": {
+          "$numberInt": "1"
+        },
+        "a": [
+          [],
+          {
+            "$numberInt": "5"
+          }
+        ]
+      }
+    ],
+    "accepted": [
+      "XX..XX......",
+      "XXXXXXXX....",
+      "XXXXXXXX....",
+      "XXXXXXXX....",
+      "XX..XX......",
+      "XXXXXXXX....",
+      "XXXXXXXX....",
+      "XXXXXXXX....",
+      "........XX..",
+      "........XX.X",
+      "........XXXX",
+      "........XXXX"
+    ]
+  },
+  {
+    "id": "U07",
+    "about": "unique: '.' accepted, 'X' 11000",
+    "key": {
+      "x": {
+        "$numberInt": "1"
+      },
+      "a.0": {
+        "$numberInt": "1"
+      }
+    },
+    "documents": [
+      {},
+      {
+        "a": [
+          null
+        ]
+      },
+      {
+        "a": [
+          {
+            "$numberInt": "7"
+          },
+          {
+            "$numberInt": "5"
+          }
+        ]
+      },
+      {
+        "a": [
+          [],
+          {
+            "$numberInt": "5"
+          }
+        ]
+      },
+      {
+        "x": null
+      },
+      {
+        "x": null,
+        "a": [
+          null
+        ]
+      },
+      {
+        "x": null,
+        "a": [
+          {
+            "$numberInt": "7"
+          },
+          {
+            "$numberInt": "5"
+          }
+        ]
+      },
+      {
+        "x": null,
+        "a": [
+          [],
+          {
+            "$numberInt": "5"
+          }
+        ]
+      },
+      {
+        "x": {
+          "$numberInt": "1"
+        }
+      },
+      {
+        "x": {
+          "$numberInt": "1"
+        },
+        "a": [
+          null
+        ]
+      },
+      {
+        "x": {
+          "$numberInt": "1"
+        },
+        "a": [
+          {
+            "$numberInt": "7"
+          },
+          {
+            "$numberInt": "5"
+          }
+        ]
+      },
+      {
+        "x": {
+          "$numberInt": "1"
+        },
+        "a": [
+          [],
+          {
+            "$numberInt": "5"
+          }
+        ]
+      }
+    ],
+    "accepted": [
+      "XXXXXXXX....",
+      "XXXXXXXX....",
+      "XXXXXXXX....",
+      "XXXXXXXX....",
+      "XXXXXXXX....",
+      "XXXXXXXX....",
+      "XXXXXXXX....",
+      "XXXXXXXX....",
+      "........XX..",
+      "........XX.X",
+      "........XXXX",
+      "........XXXX"
+    ]
+  },
+  {
+    "id": "U08",
+    "about": "unique: '.' accepted, 'X' 11000",
+    "key": {
+      "a.0": {
+        "$numberInt": "-1"
+      },
+      "x": {
+        "$numberInt": "1"
+      }
+    },
+    "documents": [
+      {},
+      {
+        "a": [
+          null
+        ]
+      },
+      {
+        "a": [
+          {
+            "$numberInt": "7"
+          },
+          {
+            "$numberInt": "5"
+          }
+        ]
+      },
+      {
+        "a": [
+          [],
+          {
+            "$numberInt": "5"
+          }
+        ]
+      },
+      {
+        "x": null
+      },
+      {
+        "x": null,
+        "a": [
+          null
+        ]
+      },
+      {
+        "x": null,
+        "a": [
+          {
+            "$numberInt": "7"
+          },
+          {
+            "$numberInt": "5"
+          }
+        ]
+      },
+      {
+        "x": null,
+        "a": [
+          [],
+          {
+            "$numberInt": "5"
+          }
+        ]
+      },
+      {
+        "x": {
+          "$numberInt": "1"
+        }
+      },
+      {
+        "x": {
+          "$numberInt": "1"
+        },
+        "a": [
+          null
+        ]
+      },
+      {
+        "x": {
+          "$numberInt": "1"
+        },
+        "a": [
+          {
+            "$numberInt": "7"
+          },
+          {
+            "$numberInt": "5"
+          }
+        ]
+      },
+      {
+        "x": {
+          "$numberInt": "1"
+        },
+        "a": [
+          [],
+          {
+            "$numberInt": "5"
+          }
+        ]
+      }
+    ],
+    "accepted": [
+      "XXXXXXXX....",
+      "XX.XXX.X....",
+      "XXXXXXXX....",
+      "XXXXXXXX....",
+      "XXXXXXXX....",
+      "XX.XXX.X....",
+      "XXXXXXXX....",
+      "XXXXXXXX....",
+      "........XX..",
+      "........XX.X",
+      "........XXXX",
+      "........XXXX"
+    ]
+  },
+  {
+    "id": "U09",
+    "about": "unique: '.' accepted, 'X' 11000",
+    "key": {
+      "x": {
+        "$numberInt": "-1"
+      },
+      "a.0": {
+        "$numberInt": "1"
+      }
+    },
+    "documents": [
+      {},
+      {
+        "a": [
+          null
+        ]
+      },
+      {
+        "a": [
+          {
+            "$numberInt": "7"
+          },
+          {
+            "$numberInt": "5"
+          }
+        ]
+      },
+      {
+        "a": [
+          [],
+          {
+            "$numberInt": "5"
+          }
+        ]
+      },
+      {
+        "x": null
+      },
+      {
+        "x": null,
+        "a": [
+          null
+        ]
+      },
+      {
+        "x": null,
+        "a": [
+          {
+            "$numberInt": "7"
+          },
+          {
+            "$numberInt": "5"
+          }
+        ]
+      },
+      {
+        "x": null,
+        "a": [
+          [],
+          {
+            "$numberInt": "5"
+          }
+        ]
+      },
+      {
+        "x": {
+          "$numberInt": "1"
+        }
+      },
+      {
+        "x": {
+          "$numberInt": "1"
+        },
+        "a": [
+          null
+        ]
+      },
+      {
+        "x": {
+          "$numberInt": "1"
+        },
+        "a": [
+          {
+            "$numberInt": "7"
+          },
+          {
+            "$numberInt": "5"
+          }
+        ]
+      },
+      {
+        "x": {
+          "$numberInt": "1"
+        },
+        "a": [
+          [],
+          {
+            "$numberInt": "5"
+          }
+        ]
+      }
+    ],
+    "accepted": [
+      "XXXXXXXX....",
+      "XXXXXXXX....",
+      "XXXXXXXX....",
+      "XXXXXXXX....",
+      "XX..XX......",
+      "XXXXXXXX....",
+      "XXXXXXXX....",
+      "XXXXXXXX....",
+      "........XX..",
+      "........XX.X",
+      "........XXXX",
+      "........XXXX"
+    ]
+  },
+  {
+    "id": "U10",
+    "about": "U06 in one collection",
+    "key": {
+      "a.0": {
+        "$numberInt": "1"
+      },
+      "x": {
+        "$numberInt": "1"
+      }
+    },
+    "documents": [
+      {},
+      {
+        "a": [
+          null
+        ]
+      },
+      {
+        "a": [
+          {
+            "$numberInt": "7"
+          },
+          {
+            "$numberInt": "5"
+          }
+        ]
+      },
+      {
+        "a": [
+          [],
+          {
+            "$numberInt": "5"
+          }
+        ]
+      },
+      {
+        "x": null
+      },
+      {
+        "x": null,
+        "a": [
+          null
+        ]
+      },
+      {
+        "x": null,
+        "a": [
+          {
+            "$numberInt": "7"
+          },
+          {
+            "$numberInt": "5"
+          }
+        ]
+      },
+      {
+        "x": null,
+        "a": [
+          [],
+          {
+            "$numberInt": "5"
+          }
+        ]
+      },
+      {
+        "x": {
+          "$numberInt": "1"
+        }
+      },
+      {
+        "x": {
+          "$numberInt": "1"
+        },
+        "a": [
+          null
+        ]
+      },
+      {
+        "x": {
+          "$numberInt": "1"
+        },
+        "a": [
+          {
+            "$numberInt": "7"
+          },
+          {
+            "$numberInt": "5"
+          }
+        ]
+      },
+      {
+        "x": {
+          "$numberInt": "1"
+        },
+        "a": [
+          [],
+          {
+            "$numberInt": "5"
+          }
+        ]
+      }
+    ],
+    "accepted": [
+      "XX..XX......",
+      "XX.XXX.X....",
+      "XXXXXXXX....",
+      "XXXXXXXX....",
+      "XX..XX......",
+      "XX.XXX.X....",
+      "XXXXXXXX....",
+      "XXXXXXXX....",
+      "........XX..",
+      "........XX.X",
+      "........XXXX",
+      "........XXXX"
+    ]
+  },
+  {
+    "id": "B01",
+    "about": "build a.0 over [{\"_id\":1},{\"_id\":2,\"a\":[1,5]}]",
+    "command": {
+      "createIndexes": "B01",
+      "indexes": [
+        {
+          "key": {
+            "a.0": {
+              "$numberInt": "1"
+            }
+          },
+          "name": "k",
+          "unique": true
+        }
+      ]
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "11000"
+        },
+        "codeName": "DuplicateKey",
+        "errmsg": "Duplicate key violation on the requested collection: Index 'k'"
+      }
+    }
+  },
+  {
+    "id": "B02",
+    "about": "build a.0 over [{\"_id\":1,\"a\":[1,5]},{\"_id\":2}]",
+    "command": {
+      "createIndexes": "B02",
+      "indexes": [
+        {
+          "key": {
+            "a.0": {
+              "$numberInt": "1"
+            }
+          },
+          "name": "k",
+          "unique": true
+        }
+      ]
+    },
+    "reply": {
+      "error": {
+        "code": {
+          "$numberInt": "11000"
+        },
+        "codeName": "DuplicateKey",
+        "errmsg": "Duplicate key violation on the requested collection: Index 'k'"
+      }
+    }
+  },
+  {
+    "id": "B03",
+    "about": "build a.0 over [{\"_id\":1,\"a\":[1]},{\"_id\":2}]",
+    "command": {
+      "createIndexes": "B03",
+      "indexes": [
+        {
+          "key": {
+            "a.0": {
+              "$numberInt": "1"
+            }
+          },
+          "name": "k",
+          "unique": true
+        }
+      ]
+    },
+    "reply": {
+      "raw": {
+        "defaultShard": {
+          "numIndexesBefore": {
+            "$numberInt": "1"
+          },
+          "numIndexesAfter": {
+            "$numberInt": "2"
+          },
+          "createdCollectionAutomatically": false,
+          "ok": {
+            "$numberInt": "1"
+          }
+        }
+      },
+      "ok": {
+        "$numberInt": "1"
+      }
+    }
+  },
+  {
+    "id": "T01",
+    "about": "insert {}",
+    "command": {
+      "insert": "t",
+      "documents": [
+        {
+          "_id": {
+            "$numberInt": "1"
+          }
+        }
+      ]
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "T02",
+    "about": "insert {a: [1, 5]}",
+    "command": {
+      "insert": "t",
+      "documents": [
+        {
+          "_id": {
+            "$numberInt": "2"
+          },
+          "a": [
+            {
+              "$numberInt": "1"
+            },
+            {
+              "$numberInt": "5"
+            }
+          ]
+        }
+      ]
+    },
+    "reply": {
+      "n": {
+        "$numberInt": "1"
+      },
+      "ok": {
+        "$numberDouble": "1.0"
+      }
+    }
+  },
+  {
+    "id": "T03",
+    "about": "$set y on {}",
+    "command": {
+      "update": "t",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "1"
+            }
+          },
+          "u": {
+            "$set": {
+              "y": {
+                "$numberInt": "1"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "0"
+      },
+      "n": {
+        "$numberInt": "0"
+      },
+      "writeErrors": [
+        {
+          "index": {
+            "$numberInt": "0"
+          },
+          "code": {
+            "$numberInt": "11000"
+          },
+          "errmsg": "Duplicate key violation on the requested collection: Index 'k'"
+        }
+      ]
+    }
+  },
+  {
+    "id": "T04",
+    "about": "$set y on {a: [1, 5]}",
+    "command": {
+      "update": "t",
+      "updates": [
+        {
+          "q": {
+            "_id": {
+              "$numberInt": "2"
+            }
+          },
+          "u": {
+            "$set": {
+              "y": {
+                "$numberInt": "1"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "reply": {
+      "ok": {
+        "$numberDouble": "1.0"
+      },
+      "nModified": {
+        "$numberInt": "1"
+      },
+      "n": {
+        "$numberInt": "1"
+      }
+    }
+  }
+]

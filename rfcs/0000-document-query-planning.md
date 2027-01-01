@@ -91,8 +91,9 @@ specific to docdb's semantics:
 * range operators match only values in the operand's type class;
 * a field holding an array matches if the whole array matches or any element does;
 * negations (`$ne`, `$nin`, `$not`, `$nor`) are the negation of that;
-* arrays sort by their smallest element ascending and largest descending, and an empty array sorts below
-  `null`.
+* arrays sort by their smallest element ascending and largest descending, and an empty array sorts as
+  `null`;
+* NaN is in a range only if the range's bound is NaN.
 
 A crate-level planner would need all of these as settings on a neutral `Predicate`. Getting any one of
 them wrong silently loses results, and with a single consumer there is nothing to check a neutral design
@@ -108,8 +109,8 @@ that invariant.
 Three pieces this design depends on landed ahead of the planner:
 
 * **Index order equals sort order** (#186). The encoding orders embedded documents by type, then name,
-  then value; binary data by length, then subtype, then bytes; and a field holding an empty array gets a
-  dedicated entry below every value. docdb tests compare the encoding with `sort.rs` over generated
+  then value; binary data by length, then subtype, then bytes; and a field holding an empty array gets
+  the entry of `null`, which it sorts as. docdb tests compare the encoding with `sort.rs` over generated
   values, and read a multikey index in key order against `SortSpec`.
 * **Filter comparisons equal index comparisons** (#187). Encodings are equal exactly when the filter's
   `values_equal` says so, order as `compare_scalars` does, and each type class `compare_scalars` orders is
@@ -194,7 +195,6 @@ pub enum Endpoint {
     Value { value: Value, inclusive: bool },
     StartOf(TypeClass),          // below every value of the class
     EndOf(TypeClass),            // above every value of the class
-    EmptyArray,                  // the entry of a field holding an empty array
     Min,                         // below everything
     Max,
 }
@@ -209,7 +209,6 @@ pub struct IndexBounds { pub fields: Vec<FieldBounds> }   // one per index field
 * `TypeClass` endpoints map to the encoding's type tags. They are how docdb says "numbers above 5" without
   knowing that numbers are tag `10`. #187's tests guarantee each class docdb's range operators use is one
   unbroken run. With `missing_as_null` (which docdb always sets) no entry has class `Missing`.
-* `EmptyArray` addresses the dedicated empty-array entry (#186), which is not the encoding of any value.
 * **Shape in this version.** Each field's bounds are a list of intervals, not one interval. Fields `0..k`
   may hold only point intervals (several, from `$in`), field `k` may hold any intervals, and fields after
   `k` must be `all()`. The scan walks the cross product of the point lists with field `k`'s intervals, one
@@ -266,7 +265,7 @@ impl IndexScan {
 For each entry in range order (descending for a `Backward` scan: the ranges last first, each read with
 `kv`'s reverse range iterator), `next`:
 
-1. reads the owning document id: the key's suffix for a non-unique index, the value for a unique one;
+1. reads the owning document id, the entry key's suffix;
 2. `tx.get`s the record, and skips it if it is absent, expired, or of another record type;
 3. computes `keys_in_bounds` for the document and **skips the entry unless its key is the first of
    them** (the last, for a `Backward` scan: the first met in scan order);
@@ -284,8 +283,8 @@ Step 3 does two jobs:
 Within one snapshot every live document is therefore yielded exactly once, at its first in-bounds key in
 scan order, in index order or its reverse. Read backward, a multikey document is met at its largest
 element, which is the element a descending sort orders it by. Documents with equal keys in a non-unique
-index are met in ascending id order forward and descending id order backward (a unique index has one
-document per key). A backward scan resumes before `resume_after`.
+index are met in ascending id order forward and descending id order backward (and so in a unique one, whose
+entries may share a key where the documents don't clash: see the array paths RFC's "Unique indexes"). A backward scan resumes before `resume_after`.
 
 `index_scan` returns `Error::IndexNotReady` unless the index is `Ready` in `tx`'s snapshot.
 
@@ -300,8 +299,8 @@ scan that updates what it finds cannot meet its own updates.
 
 ### Encoding contract
 
-The crate documents its ordering in `index/encoding.rs` and exposes `encode_value` and
-`encode_empty_array`. It does not decide whether its order matches any protocol's sort; docdb does, and
+The crate documents its ordering in `index/encoding.rs` and exposes
+`encode_value`. It does not decide whether its order matches any protocol's sort; docdb does, and
 #186/#187's tests hold it to that.
 
 ### Not in this addendum
@@ -334,9 +333,9 @@ has `multikey` set for that field.
 |---|---|
 | `$eq` scalar `v` | point `v`. For `null`, point `null` (missing folds to null) |
 | `$eq` embedded document `d` | point `d` |
-| `$eq` empty array `[]` | `EmptyArray` (a field holding `[]`) ∪ point `[]` (an element that is `[]`, as in `[[]]`) |
-| `$eq` non-empty array `A` | point `A[0]` (a field holding `A` has an entry for each element) ∪ point `A` (an element that is `A`) |
-| `$gt`/`$gte`/`$lt`/`$lte` `v` | from `v` to the end (or start) of `v`'s type class, inclusive as the operator says. A `null` operand stays within `Null` |
+| `$eq` empty array `[]` | point `null` (a field holding `[]`) ∪ point `[]` (an element that is `[]`, as in `[[]]`) |
+| `$eq` non-empty array `A` | point `A[0]` (a field holding `A` has an entry for each element) ∪ point `A` (an element that is `A`). On a path ending in a numeric segment, also point `null` (an array taken by position) |
+| `$gt`/`$gte`/`$lt`/`$lte` `v` | from `v` to the end (or start) of `v`'s type class, inclusive as the operator says. A `null` operand stays within `Null`. Number ranges leave out NaN, and a NaN bound is the point NaN if inclusive, else nothing |
 | two range conditions on one path | intersect them, **unless multikey**: `{s: {$gt: 5, $lt: 10}}` matches `{s: [1, 20]}`, which has no entry in (5, 10). On a multikey field use the first condition's interval only |
 | `$in [v…]` | union of the `$eq` intervals of each value |
 | `$exists: false` | point `null` (missing is keyed as null) |
@@ -697,7 +696,7 @@ Invar reads backward for both.
 * **Departs from the parent RFC.** The crate no longer offers `find`/`explain`, and a future `FT.*`
   consumer will write its own planner or extract a shared one from docdb's.
 * **The crate's API grows** (bounds, type classes, `keys_in_bounds`) and some encoding detail becomes
-  public: the type-class ranges and the empty-array entry.
+  public: the type-class ranges.
 * **The entry check costs work.** Every index hit re-extracts keys for that index, on top of the record
   read and the filter re-evaluation. A record read per hit is unavoidable until covered reads.
 * **Cursors over indexes are weaker** than today's `_id`-order cursors: documents that change between
