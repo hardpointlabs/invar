@@ -32,7 +32,10 @@ protect_breaking_commits = false
 filter_commits = false
 topo_order = false
 sort_commits = "oldest"
-tag_pattern = "v[0-9]+\\.[0-9]+\\.[0-9]+"
+# Stable tags only. Alphas are tagged off docdb, and counting one as the previous
+# release would put already released commits into master's next changelog. An
+# alpha's own notes therefore cover everything since the last stable release.
+tag_pattern = "^v[0-9]+\\.[0-9]+\\.[0-9]+$"
 commit_parsers = [
   { message = "^chore\\(release\\)", skip = true },
   { message = "^feat", group = "Features" },
