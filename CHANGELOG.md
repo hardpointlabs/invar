@@ -1,4 +1,57 @@
 
+# [1.1.12-alpha.1](https://github.com/hardpointlabs/invar/compare/v1.1.11...v1.1.12-alpha.1) (2027-01-02)
+
+### Bug Fixes
+
+* **document:** Order index keys the way docdb sorts ([51b80f8](https://github.com/hardpointlabs/invar/commit/51b80f805b3447e8040ff9df698cb97d1aab978c))
+* **docdb:** Match DocumentDB on empty arrays, NaN and positions ([cf57c50](https://github.com/hardpointlabs/invar/commit/cf57c50e109467c970ff3dfa6a39b8fba00f0728))
+* **docdb:** Refuse two more duplicates under unique array positions ([f059cce](https://github.com/hardpointlabs/invar/commit/f059cce21397eaece841a470e3cb19d2e9230e6e))
+
+
+### Features
+
+* **docdb:** Add update, findAndModify and find projections ([501fad8](https://github.com/hardpointlabs/invar/commit/501fad870805b819ff748d391e2ab9f19046b48d))
+* **document:** Add unique and non-unique ordered indexes ([c14fe7d](https://github.com/hardpointlabs/invar/commit/c14fe7df97628c36ae994b7929d04dd0814d124c))
+* **docdb:** Add createIndexes and listIndexes with unique indexes ([b647639](https://github.com/hardpointlabs/invar/commit/b6476393640b8cb21879ab430d320cc6804ca4f4))
+* **docdb:** Add dropIndexes ([6e57713](https://github.com/hardpointlabs/invar/commit/6e5771387270a1f2f6e4485185c4b07257235556))
+* **document:** Scan indexes within value bounds ([43708df](https://github.com/hardpointlabs/invar/commit/43708df116d68abf60aa5bb70556af9075f06f3c))
+* **docdb:** Plan find over indexes, with hint and explain ([705713c](https://github.com/hardpointlabs/invar/commit/705713cc2711cc204e3093db61a083f9d2eda3f5))
+* **docdb:** Plan write targets, with hint on update, delete and findAndModify ([2a84c72](https://github.com/hardpointlabs/invar/commit/2a84c72c74b14a6f67939081d290fabfd7f66e0b))
+* **docdb:** Answer $or with a union of index scans ([32f2bac](https://github.com/hardpointlabs/invar/commit/32f2bacfa4181fb612253855d73aeabf9a796984))
+* **docdb:** Plan an index that only provides the sort, from Axon's workload ([a0fffa1](https://github.com/hardpointlabs/invar/commit/a0fffa1538d4d75455dd4ab4a0ef242538ccfcd8))
+* **kv:** Reverse range iterators ([09c8146](https://github.com/hardpointlabs/invar/commit/09c814620f13b35497d4ac7ebed2599f4221fad4))
+* **docdb:** Read an index backward for a reversed sort ([90754ea](https://github.com/hardpointlabs/invar/commit/90754ea9ce998ebb7b5feba6b42bc8bb9e2a3dde))
+* **document:** Insertion numbers on every record ([d47a66c](https://github.com/hardpointlabs/invar/commit/d47a66c123b05db41fcfde4ada30a84e47467a36))
+* **docdb:** Aggregate and distinct ([9da3879](https://github.com/hardpointlabs/invar/commit/9da387932c74c288a872c945d5a39c5e2bcf0f15))
+* **docdb:** Create and buildInfo ([113a11a](https://github.com/hardpointlabs/invar/commit/113a11a38a3b37c267eda720733451378323854e))
+* **docdb:** Read dotted paths through arrays ([5c02bea](https://github.com/hardpointlabs/invar/commit/5c02bea2456ad805ffd169bd50b3daaa3055e8f8))
+* **docdb:** Support $inc in update and findAndModify ([de10f3c](https://github.com/hardpointlabs/invar/commit/de10f3c3b9b12bff44d658cde7638aff83f0f3e9))
+* **docdb:** Add sessions and multi-command transactions ([4d0c8dd](https://github.com/hardpointlabs/invar/commit/4d0c8dd20351c9d5a01645ff16532bdfcbf7e92e))
+* **docdb:** Let clients choose durability with write concern ([c42f61a](https://github.com/hardpointlabs/invar/commit/c42f61a34dbc2a66a173f289e8638ad891ce5246))
+
+
+### Rfc
+
+* **docdb:** Draft query planning addendum to the document storage RFC ([b5e2636](https://github.com/hardpointlabs/invar/commit/b5e26361511369d11b34714697b6b875faab8408))
+* **docdb:** Revise query planning addendum with decisions and landed work ([7618e57](https://github.com/hardpointlabs/invar/commit/7618e577e1959947d89cdc543a884661d0c9515d))
+* **docdb:** Add hint and explain, drop the range cap, record sources ([80b6d3e](https://github.com/hardpointlabs/invar/commit/80b6d3ed4899539df75058434a7bab0b92d44b3d))
+* **docdb:** Adopt DocumentDB's hint errors and explain shape ([674515a](https://github.com/hardpointlabs/invar/commit/674515a68fc162d4ae6c9f28bbda2c3ce79ce934))
+* **docdb:** Fail on bad hints on writes and report COLLSCAN ([0973a62](https://github.com/hardpointlabs/invar/commit/0973a62def3891502228730c5c54a127b6816769))
+* **docdb:** FindAndModify hints follow find's rules ([12bd91d](https://github.com/hardpointlabs/invar/commit/12bd91d4d6c32f3b2567f9637c9115db87cc5a66))
+* **docdb:** Single-document writes take the first match in plan order ([9380c40](https://github.com/hardpointlabs/invar/commit/9380c408edc7deb7e597d366c5fe696ddc7fa148))
+* **docdb:** Plan an $or as a union of index scans ([44ab37c](https://github.com/hardpointlabs/invar/commit/44ab37c3c79c9495fdd010d90becfdf062c5d738))
+* **docdb:** A minimal aggregate and distinct ([b8bde17](https://github.com/hardpointlabs/invar/commit/b8bde17773657f3f9376cb0e9e078f9ffa7705ce))
+* **docdb:** Record the aggregate RFC's decisions ([0f1714f](https://github.com/hardpointlabs/invar/commit/0f1714fb87495bee031fe5ac5eb6cb129dce0a40))
+* **document:** Insertion numbers on records, for $first ([1bc21e6](https://github.com/hardpointlabs/invar/commit/1bc21e6e7be9dc1f26261db04b86724ce4bd768c))
+* **document:** Check insertion-order durability with fail points ([4eb9101](https://github.com/hardpointlabs/invar/commit/4eb91013e9a2f0ff5216569067a7e79d9da42b64))
+* **docdb:** Create and buildInfo ([dbb522e](https://github.com/hardpointlabs/invar/commit/dbb522e638ccc0b6c60df6319189925f50888002))
+* **docdb:** Dotted paths through arrays ([19b6db5](https://github.com/hardpointlabs/invar/commit/19b6db5942937b44360c73c3cdf6a7eee4323916))
+* **docdb:** Allow compound indexes through one array ([8f33c68](https://github.com/hardpointlabs/invar/commit/8f33c680e582ea95f92b1008b3b6ed0a5f4c0d32))
+* **docdb:** Transactions over several commands ([9714bdb](https://github.com/hardpointlabs/invar/commit/9714bdb27e96a90252fe241116a858fe71b2a79b))
+* **docdb:** Follow DocumentDB on empty arrays, NaN and positions ([9732b0e](https://github.com/hardpointlabs/invar/commit/9732b0ec0454a1869a4bb1dedf131e9f0ba86072))
+* **docdb:** Refer to the document storage crate RFC as 0007 ([470e90a](https://github.com/hardpointlabs/invar/commit/470e90a8fd15c571d57325a2acaeeb2ad0897426))
+
+
 # [1.1.11](https://github.com/hardpointlabs/invar/compare/v1.1.10...v1.1.11) (2027-01-01)
 
 ### Bug Fixes
